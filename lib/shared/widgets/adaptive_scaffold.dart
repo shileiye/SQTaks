@@ -163,7 +163,7 @@ class AdaptiveScaffold extends ConsumerWidget {
                       if (!isPad) ...[
                         const SizedBox(width: 10),
                         Expanded(child: Text('神奇日程', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: c.text))),
-                        Text('v0.0.5', style: TextStyle(fontSize: 10, color: c.textSub)),
+                        Text('v0.0.6', style: TextStyle(fontSize: 10, color: c.textSub)),
                       ],
                     ],
                   ),

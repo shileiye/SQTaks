@@ -363,6 +363,8 @@ class AppDatabase {
       'lockscreen_detail': 'full', // full | private
       'close_to_tray': '1',
       'auto_sync_enabled': '1',
+      'auto_update_check': '1',
+      'update_prefer_mirrors': '1',
       'sync_mode': 'realtime', // realtime | scheduled
       'autostart': '0',
       'background_service': '0',

@@ -7,6 +7,7 @@ import '../../core/platform/desktop_integration.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../calendars/calendar_lists_dialog.dart';
+import 'update_section.dart';
 
 class SettingsView extends ConsumerWidget {
   const SettingsView({super.key});
@@ -142,8 +143,9 @@ class SettingsView extends ConsumerWidget {
                 child: const Text('清空数据')),
           ]),
         ]),
+        const UpdateSection(),
         const SizedBox(height: 20),
-        Text('神奇日程管理 v0.0.5 · 本地优先 · SQLite 统一存储',
+        Text('神奇日程管理 v0.0.6 · 本地优先 · SQLite 统一存储',
             textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: c.textSub)),
       ],
     );

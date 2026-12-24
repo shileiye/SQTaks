@@ -15,8 +15,8 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.0.5'
-  APP_BUILD: '5'
+  APP_VERSION: '0.0.6'
+  APP_BUILD: '6'
 
 jobs:
   test:
@@ -117,6 +117,11 @@ jobs:
           path: dist
       - name: List release assets
         run: ls -lh dist
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum "SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip" "SQTaks-v${{ env.APP_VERSION }}-android.apk" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -132,27 +137,32 @@ jobs:
 
             ### 下载
             - **Windows 桌面版（x64）**：`SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip`，解压后运行 `SQTaks.exe`
-            - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装（使用 debug 签名，仅供测试）
+            - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装
+            - 校验文件：`SHA256SUMS.txt`（应用内更新同时核对 GitHub API 资产摘要）
 
-            ### v0.0.5 更新内容
-            **问题修复**
-            - 修复群晖同步的多日全天日程在结束日之后仍显示、导致未来日历被同一日程「铺满」的问题；统一全天日程为 UTC 日期 + 排他结束日（DTEND）语义，往返编码不再扩张日期
-            - 修复 UTC / 本地时区混用导致同步日程显示时刻偏差与跨天判断异常；全天/定时日程在日历、日程、任务、时间线均按本地时区正确展示
-            - 修复关闭窗口未进入托盘的问题：启动即拦截关闭事件；托盘未就绪时先重试初始化，仍不可用则最小化保活而不是直接退出；Windows 右键托盘图标可正常弹出菜单
-            **定时自动同步**
-            - 新增应用级定时自动同步调度：可按 1–1440 分钟配置间隔，启动后立即同步一次并按周期双向拉取远端变更到本地，隐藏到托盘/后台仍生效
-            - 同步策略新增「定时自动同步远端变更到本地」开关；Android/iOS 后台周期任务同样执行远端同步
-            **联系人多通讯录与别名**
-            - 新增通讯录（地址簿）体系：联系人在列表与详情中展示所属通讯录标签，同一联系人可同时归属本地、系统与多个 CardDAV 通讯录
-            - CardDAV 自动发现账户下全部通讯录（识别只读通讯录，如群晖 Team Contacts），按地址簿维度增量同步与去重合并
-            - 支持将联系人同步到指定通讯录（单个调整归属 / 批量多选添加并立即同步）；取消远程通讯录归属会从远端删除该 vCard
-            - 远程日历清单与通讯录均支持创建本地别名（不改动服务端名称），展示时别名优先
-            **时间线重做**
-            - 统一时间线改为一条可无限上下拖动的垂直时间轴（以今天为原点前后各约 100 年惰性滚动），展示过去、现在、将来的全部日程与任务；今天节点显示当前时间，未排期任务可直接排入今天
-            **数据升级**
-            - SQLite schema v4 → v5 自动迁移：新增日历别名列、address_books / contact_books 表，按地址簿拆分联系人同步状态，保留历史联系人与同步归属
+            ### v0.0.6 更新内容
+            **设置页版本信息与关于与更新**
+            - 设置页新增「关于与更新」：展示应用名称、当前版本与构建号、运行平台（Windows x64 / Android / macOS / Linux / iOS）
+            - 按当前运行平台与版本查询 GitHub Releases 最新正式版并比较语义化版本，发现新版本后展示更新说明、文件大小与发布日期
+
+            **自动下载与安装更新**
+            - 一键「下载并安装」：流式下载显示进度/速度/当前线路，支持取消；下载后自动校验官方 SHA-256（API digest 或 SHA256SUMS.txt）
+            - Windows：解压更新 zip 到临时目录并校验内容，生成替换脚本，退出后自动覆盖安装目录并重启新版本；安装目录不可写时提前提示
+            - Android：通过 FileProvider 调起系统安装器；首次需授权「安装未知应用」，授权后可重试；v0.0.6 起使用固定测试签名证书，此后版本支持应用内覆盖升级
+            - macOS / Linux：检测平台对应资产并下载校验后引导手动安装；iOS 仅提示新版本并打开发行页
+            - 更新失败自动切换线路重试，并保留「查看发行页 / 手动下载」入口与错误原因说明
+
+            **国内加速线路与稳健性**
+            - 版本检测（API）与安装包下载分别配置多条国内加速线路，官方 GitHub 直连兜底：github.cnxiaobai.com、gh-proxy.org、v6.gh-proxy.org、ghproxy.net、gh-proxy.com、tvv.tw、fastgit.cc、xsadwsd.kdns.fr、ghproxy.oscode.top 等
+            - 单线路超时/HTTP 错误/文件长度或 SHA-256 不匹配自动切换下一条；记住上次成功线路优先使用
+            - 设置项：打开设置页自动检查更新（默认开）、优先使用国内加速线路（默认开，可关闭为直连优先）
+
+            **升级注意**
+            - v0.0.5 及更早的 Android 包使用每次构建临时 debug 签名，升级 v0.0.6 需先卸载旧版本一次后手动安装；v0.0.6 起签名固定，后续版本可在应用内直接下载覆盖升级
+            - Windows 从 v0.0.5 升级到 v0.0.6 需手动下载一次；v0.0.6 起支持应用内自动更新
           files: |
             dist/SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip
             dist/SQTaks-v${{ env.APP_VERSION }}-android.apk
+            dist/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

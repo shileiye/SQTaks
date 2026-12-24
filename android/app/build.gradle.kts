@@ -30,11 +30,21 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        // 固定测试签名（仅用于 GitHub 侧载发行版的自更新；正式上架请替换为私有签名并妥善保管）
+        create("sqtaksRelease") {
+            storeFile = file("sqtaks-test.p12")
+            storeType = "PKCS12"
+            storePassword = "sqtaks-test-2026"
+            keyAlias = "sqtaks"
+            keyPassword = "sqtaks-test-2026"
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // 固定同一签名证书，保证 v0.0.6 之后应用内更新可覆盖安装
+            signingConfig = signingConfigs.getByName("sqtaksRelease")
         }
     }
 }
