@@ -67,7 +67,7 @@ std::string ExtractIcs(const std::string& ics, const std::string& key) {
 }
 
 std::string Stamp(const wf::DateTime& dt) {
-  auto t = wf::clock::to_time_t(dt);
+  auto t = winrt::clock::to_time_t(dt);
   std::tm utc{};
   gmtime_s(&utc, &t);
   char buf[32];
@@ -89,7 +89,7 @@ wf::DateTime ParseStamp(const std::string& raw) {
     tm.tm_min = std::stoi(s.substr(11, 2));
     tm.tm_sec = std::stoi(s.substr(13, 2));
   }
-  return wf::clock::from_time_t(_mkgmtime(&tm));
+  return winrt::clock::from_time_t(_mkgmtime(&tm));
 }
 
 appt::AppointmentStore OpenStore() {
@@ -109,7 +109,7 @@ appt::AppointmentCalendar FirstCalendar(const appt::AppointmentStore& store) {
 std::string FetchEvents(int64_t from_ms, int64_t to_ms) {
   try {
     auto store = OpenStore();
-    auto from = wf::clock::from_time_t(static_cast<time_t>(from_ms / 1000));
+    auto from = winrt::clock::from_time_t(static_cast<time_t>(from_ms / 1000));
     auto span = std::chrono::seconds((to_ms - from_ms) / 1000);
     auto appts = store.FindAppointmentsAsync(from, span).get();
     std::string ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//MagicSchedule//Windows//ZH\r\n";
