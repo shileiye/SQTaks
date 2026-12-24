@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <memory>
 #include <sstream>
 #include <string>
 
@@ -92,7 +93,7 @@ AppointmentCalendar FirstCalendar(const AppointmentStore& store) {
   auto calendars = store.FindAppointmentCalendarsAsync().get();
   for (uint32_t i = 0; i < calendars.Size(); ++i) {
     auto cal = calendars.GetAt(i);
-    if (!cal.IsReadOnly()) return cal;
+    if (cal.CanCreateOrUpdateAppointments()) return cal;
   }
   return nullptr;
 }
@@ -137,8 +138,8 @@ std::string UpsertEvent(const std::string& ics) {
                                          start.time_since_epoch().count()) / 10000000LL);
     if (seconds <= 0) seconds = 3600;
     appt.Duration(std::chrono::seconds(seconds));
-    auto local_id = cal.SaveAppointmentAsync(appt).get();
-    return "win_" + winrt::to_string(local_id);
+    cal.SaveAppointmentAsync(appt).get();
+    return "win_" + winrt::to_string(appt.LocalId());
   } catch (...) {
     return "";
   }
