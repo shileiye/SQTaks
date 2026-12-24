@@ -25,6 +25,7 @@
 #pragma comment(lib, "ole32")
 
 namespace appt = winrt::Windows::ApplicationModel::Appointments;
+namespace wf = winrt::Windows::Foundation;
 
 namespace {
 
@@ -65,8 +66,8 @@ std::string ExtractIcs(const std::string& ics, const std::string& key) {
   return {};
 }
 
-std::string Stamp(const winrt::DateTime& dt) {
-  auto t = winrt::clock::to_time_t(dt);
+std::string Stamp(const wf::DateTime& dt) {
+  auto t = wf::clock::to_time_t(dt);
   std::tm utc{};
   gmtime_s(&utc, &t);
   char buf[32];
@@ -74,7 +75,7 @@ std::string Stamp(const winrt::DateTime& dt) {
   return buf;
 }
 
-winrt::DateTime ParseStamp(const std::string& raw) {
+wf::DateTime ParseStamp(const std::string& raw) {
   std::string s = raw.substr(0, raw.find(';'));
   if (!s.empty() && s.back() == 'Z') s.pop_back();
   std::tm tm{};
@@ -88,7 +89,7 @@ winrt::DateTime ParseStamp(const std::string& raw) {
     tm.tm_min = std::stoi(s.substr(11, 2));
     tm.tm_sec = std::stoi(s.substr(13, 2));
   }
-  return winrt::clock::from_time_t(_mkgmtime(&tm));
+  return wf::clock::from_time_t(_mkgmtime(&tm));
 }
 
 appt::AppointmentStore OpenStore() {
@@ -108,7 +109,7 @@ appt::AppointmentCalendar FirstCalendar(const appt::AppointmentStore& store) {
 std::string FetchEvents(int64_t from_ms, int64_t to_ms) {
   try {
     auto store = OpenStore();
-    auto from = winrt::clock::from_time_t(static_cast<time_t>(from_ms / 1000));
+    auto from = wf::clock::from_time_t(static_cast<time_t>(from_ms / 1000));
     auto span = std::chrono::seconds((to_ms - from_ms) / 1000);
     auto appts = store.FindAppointmentsAsync(from, span).get();
     std::string ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//MagicSchedule//Windows//ZH\r\n";
