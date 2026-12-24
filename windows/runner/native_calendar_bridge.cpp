@@ -24,9 +24,7 @@
 #pragma comment(lib, "propsys")
 #pragma comment(lib, "ole32")
 
-using namespace winrt;
-using namespace Windows::ApplicationModel::Appointments;
-using namespace Windows::Foundation;
+namespace appt = winrt::Windows::ApplicationModel::Appointments;
 
 namespace {
 
@@ -67,8 +65,8 @@ std::string ExtractIcs(const std::string& ics, const std::string& key) {
   return {};
 }
 
-std::string Stamp(const DateTime& dt) {
-  auto t = clock::to_time_t(dt);
+std::string Stamp(const winrt::DateTime& dt) {
+  auto t = winrt::clock::to_time_t(dt);
   std::tm utc{};
   gmtime_s(&utc, &t);
   char buf[32];
@@ -76,7 +74,7 @@ std::string Stamp(const DateTime& dt) {
   return buf;
 }
 
-DateTime ParseStamp(const std::string& raw) {
+winrt::DateTime ParseStamp(const std::string& raw) {
   std::string s = raw.substr(0, raw.find(';'));
   if (!s.empty() && s.back() == 'Z') s.pop_back();
   std::tm tm{};
@@ -90,15 +88,15 @@ DateTime ParseStamp(const std::string& raw) {
     tm.tm_min = std::stoi(s.substr(11, 2));
     tm.tm_sec = std::stoi(s.substr(13, 2));
   }
-  return clock::from_time_t(_mkgmtime(&tm));
+  return winrt::clock::from_time_t(_mkgmtime(&tm));
 }
 
-AppointmentStore OpenStore() {
-  return AppointmentManager::RequestStoreAsync(
-      AppointmentStoreAccessType::AppCalendarsReadWrite).get();
+appt::AppointmentStore OpenStore() {
+  return appt::AppointmentManager::RequestStoreAsync(
+      appt::AppointmentStoreAccessType::AppCalendarsReadWrite).get();
 }
 
-AppointmentCalendar FirstCalendar(const AppointmentStore& store) {
+appt::AppointmentCalendar FirstCalendar(const appt::AppointmentStore& store) {
   auto calendars = store.FindAppointmentCalendarsAsync().get();
   for (uint32_t i = 0; i < calendars.Size(); ++i) {
     auto cal = calendars.GetAt(i);
@@ -110,7 +108,7 @@ AppointmentCalendar FirstCalendar(const AppointmentStore& store) {
 std::string FetchEvents(int64_t from_ms, int64_t to_ms) {
   try {
     auto store = OpenStore();
-    auto from = clock::from_time_t(static_cast<time_t>(from_ms / 1000));
+    auto from = winrt::clock::from_time_t(static_cast<time_t>(from_ms / 1000));
     auto span = std::chrono::seconds((to_ms - from_ms) / 1000);
     auto appts = store.FindAppointmentsAsync(from, span).get();
     std::string ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//MagicSchedule//Windows//ZH\r\n";
@@ -136,19 +134,19 @@ std::string UpsertEvent(const std::string& ics) {
     auto store = OpenStore();
     auto cal = FirstCalendar(store);
     if (!cal) return "";
-    Appointment appt;
-    appt.Subject(winrt::to_hstring(ExtractIcs(ics, "SUMMARY")));
-    appt.Details(winrt::to_hstring(ExtractIcs(ics, "DESCRIPTION")));
-    appt.Location(winrt::to_hstring(ExtractIcs(ics, "LOCATION")));
+    appt::Appointment appointment;
+    appointment.Subject(winrt::to_hstring(ExtractIcs(ics, "SUMMARY")));
+    appointment.Details(winrt::to_hstring(ExtractIcs(ics, "DESCRIPTION")));
+    appointment.Location(winrt::to_hstring(ExtractIcs(ics, "LOCATION")));
     auto start = ParseStamp(ExtractIcs(ics, "DTSTART"));
     auto end = ParseStamp(ExtractIcs(ics, "DTEND"));
-    appt.StartTime(start);
+    appointment.StartTime(start);
     auto seconds = static_cast<int64_t>((end.time_since_epoch().count() -
                                          start.time_since_epoch().count()) / 10000000LL);
     if (seconds <= 0) seconds = 3600;
-    appt.Duration(std::chrono::seconds(seconds));
-    cal.SaveAppointmentAsync(appt).get();
-    return "win_" + winrt::to_string(appt.LocalId());
+    appointment.Duration(std::chrono::seconds(seconds));
+    cal.SaveAppointmentAsync(appointment).get();
+    return "win_" + winrt::to_string(appointment.LocalId());
   } catch (...) {
     return "";
   }
