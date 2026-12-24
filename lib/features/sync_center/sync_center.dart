@@ -148,6 +148,8 @@ class _AccountCard extends StatelessWidget {
                 Text('${(account['protocol'] as String? ?? '').toUpperCase()}  ·  ${account['base_url'] ?? NativeCalendarBridge.instance.platformLabel}',
                     maxLines: 1, overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 11, color: c.textSub)),
+                if ((account['allow_self_signed'] as int? ?? 1) == 1 && account['protocol'] != 'native')
+                  Text('已启用自签证书兼容', style: TextStyle(fontSize: 10, color: c.warning)),
                 if (account['last_error'] != null && (account['last_error'] as String).isNotEmpty)
                   Text('错误：${account['last_error']}', maxLines: 2,
                       style: TextStyle(fontSize: 10, color: c.danger)),
@@ -170,9 +172,11 @@ void _showAddDialog(BuildContext context, WidgetRef ref, String preset) async {
   final hostCtrl = TextEditingController();
   final userCtrl = TextEditingController();
   final passCtrl = TextEditingController();
+  bool allowSelfSigned = true;
   final c = colorsOf(context);
 
-  final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+  final ok = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(
+    builder: (ctx, setState) => AlertDialog(
     backgroundColor: c.surface,
     title: Text(isNative ? '启用系统日历双向同步' : isSynology ? '添加 Synology Calendar' : '添加同步账户'),
     content: SizedBox(
@@ -184,15 +188,14 @@ void _showAddDialog(BuildContext context, WidgetRef ref, String preset) async {
           if (!isNative) ...[
             TextField(controller: hostCtrl,
                 decoration: InputDecoration(labelText: isSynology ? 'NAS 地址或完整 CalDAV URL' : '服务器 URL',
-                    hintText: isSynology ? 'nas.example.com 或 https://nas.example.com:5001/caldav/user/' : 'https://...'),
-                onChanged: (_) {}),
+                    hintText: isSynology ? 'https://nas.example.com:5001/caldav/t1/' : 'https://...')),
             const SizedBox(height: 10),
             TextField(controller: userCtrl, decoration: const InputDecoration(labelText: '用户名（建议 ASCII）')),
             const SizedBox(height: 10),
             TextField(controller: passCtrl, obscureText: true,
                 decoration: const InputDecoration(labelText: '密码 / 应用专用密码')),
             if (isSynology) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
               Align(alignment: Alignment.centerLeft,
                   child: TextButton.icon(
                       onPressed: () {
@@ -203,11 +206,18 @@ void _showAddDialog(BuildContext context, WidgetRef ref, String preset) async {
                         }
                       },
                       icon: const Icon(Icons.auto_fix_high, size: 16),
-                      label: const Text('推断群晖 CalDAV 地址（5001 端口）'))),
-              Align(alignment: Alignment.centerLeft,
-                  child: Text('提示：以套件设置 → CalDAV 账号中复制的 URL 为准；不支持 QuickConnect。',
-                      style: TextStyle(fontSize: 11, color: c.textSub))),
+                      label: const Text('推断群晖 CalDAV 地址（默认 5001，保留自定义端口）'))),
             ],
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: allowSelfSigned,
+              onChanged: (v) => setState(() => allowSelfSigned = v ?? true),
+              title: Text('忽略证书校验（自签/内网证书）', style: TextStyle(fontSize: 12, color: c.text)),
+            ),
+            Align(alignment: Alignment.centerLeft,
+                child: Text('提示：以套件设置 → CalDAV 账号中复制的 URL 为准；不支持 QuickConnect。',
+                    style: TextStyle(fontSize: 11, color: c.textSub))),
           ] else
             Text('将请求 ${NativeCalendarBridge.instance.platformLabel} 访问权限，并实现日程双向同步。',
                 style: TextStyle(fontSize: 12, color: c.textSub)),
@@ -218,7 +228,7 @@ void _showAddDialog(BuildContext context, WidgetRef ref, String preset) async {
       TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
       FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
     ],
-  ));
+  )));
   if (ok != true) return;
   final id = const Uuid().v4();
   final protocol = isNative ? 'native' : isWebDav ? 'webdav' : 'caldav';
@@ -235,6 +245,7 @@ void _showAddDialog(BuildContext context, WidgetRef ref, String preset) async {
     'username': userCtrl.text.trim(),
     'secret_ref': 'sync_secret_$id',
     'enabled': 1,
+    'allow_self_signed': allowSelfSigned ? 1 : 0,
   });
   if (!isNative && passCtrl.text.isNotEmpty) {
     await ref.read(syncEngineProvider).saveSecret(id, passCtrl.text);

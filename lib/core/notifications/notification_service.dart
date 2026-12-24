@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
@@ -66,12 +67,16 @@ class NotificationService {
       macOS: darwin,
       windows: windows,
     );
-    await _plugin.initialize(settings, onDidReceiveNotificationResponse: (resp) {
+    if (!kIsWeb && Platform.isWindows) {
+      await _registerWindowsNotificationApp();
+    }
+    final ok = await _plugin.initialize(settings, onDidReceiveNotificationResponse: (resp) {
       final payload = resp.payload;
       if (payload != null && payload.isNotEmpty) {
         debugPrint('Notification tapped: $payload');
       }
     });
+    if (ok != true) debugPrint('Notification initialization reported false');
     if (!kIsWeb && Platform.isAndroid) {
       await _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
           ?.requestNotificationsPermission();
@@ -79,6 +84,18 @@ class NotificationService {
           ?.requestExactAlarmsPermission();
     }
     _initialized = true;
+  }
+
+  /// Windows 未打包桌面应用必须注册带 AUMID 的开始菜单快捷方式，
+  /// 否则 Toast / 锁屏 / 定时通知会被系统静默丢弃。
+  Future<void> _registerWindowsNotificationApp() async {
+    try {
+      final ok = await const MethodChannel('com.magicschedule/native_calendar')
+          .invokeMethod<bool>('registerNotificationApp');
+      debugPrint('Windows notification shortcut registered: $ok');
+    } catch (e) {
+      debugPrint('Windows notification shortcut registration failed: $e');
+    }
   }
 
   Future<void> initBackground() async {
@@ -132,23 +149,41 @@ class NotificationService {
             scheduled++;
           } catch (e) {
             debugPrint('Schedule notification skipped: $e');
-            return;
+            continue;
           }
         }
       }
     }
   }
 
-  Future<void> showTestNotification() async {
-    await init();
-    await _showAt(
-      id: 999999,
-      title: '神奇日程 · 通知测试',
-      body: '锁屏通知与定时提醒已就绪',
-      payload: 'test',
-      at: tz.TZDateTime.now(tz.local).add(const Duration(seconds: 2)),
-      highPriority: true,
-    );
+  /// 发送立即通知用于验证系统权限与锁屏展示；返回错误信息（成功返回 null）。
+  Future<String?> showTestNotification() async {
+    try {
+      await init();
+      final details = _notificationDetails(highPriority: true);
+      if (!kIsWeb && Platform.isWindows) {
+        await _plugin.show(
+          999999,
+          '神奇日程 · 通知测试',
+          '锁屏通知与定时提醒已就绪',
+          details,
+          payload: 'test',
+        );
+      } else {
+        await _plugin.zonedSchedule(
+          999999,
+          '神奇日程 · 通知测试',
+          '锁屏通知与定时提醒已就绪',
+          tz.TZDateTime.now(tz.local).add(const Duration(seconds: 2)),
+          details,
+          payload: 'test',
+          androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        );
+      }
+      return null;
+    } catch (e) {
+      return '$e';
+    }
   }
 
   Future<void> _showAt({
@@ -159,29 +194,41 @@ class NotificationService {
     required tz.TZDateTime at,
     bool highPriority = false,
   }) async {
-    final android = AndroidNotificationDetails(
-      highPriority ? _channelIdHigh : _channelId,
-      highPriority ? '锁屏重要提醒' : '日程与任务提醒',
-      channelDescription: '定时日程与任务提醒',
-      importance: highPriority ? Importance.high : Importance.defaultImportance,
-      priority: highPriority ? Priority.high : Priority.defaultPriority,
-      visibility: NotificationVisibility.public,
-      category: AndroidNotificationCategory.event,
-      icon: '@mipmap/ic_launcher',
-    );
-    const darwin = DarwinNotificationDetails(
-      presentAlert: true, presentBadge: true, presentSound: true,
-      interruptionLevel: InterruptionLevel.timeSensitive,
-    );
     await _plugin.zonedSchedule(
       id,
       title,
       body,
       at,
-      NotificationDetails(android: android, iOS: darwin, macOS: darwin),
+      _notificationDetails(highPriority: highPriority),
       payload: payload,
       androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
       matchDateTimeComponents: null,
+    );
+  }
+
+  NotificationDetails _notificationDetails({required bool highPriority}) {
+    const darwin = DarwinNotificationDetails(
+      presentAlert: true, presentBadge: true, presentSound: true,
+      interruptionLevel: InterruptionLevel.timeSensitive,
+    );
+    const windows = WindowsNotificationDetails(
+      duration: WindowsNotificationDuration.long,
+      scenario: WindowsNotificationScenario.urgent,
+    );
+    return NotificationDetails(
+      android: AndroidNotificationDetails(
+        highPriority ? _channelIdHigh : _channelId,
+        highPriority ? '锁屏重要提醒' : '日程与任务提醒',
+        channelDescription: '定时日程与任务提醒',
+        importance: highPriority ? Importance.high : Importance.defaultImportance,
+        priority: highPriority ? Priority.high : Priority.defaultPriority,
+        visibility: NotificationVisibility.public,
+        category: AndroidNotificationCategory.event,
+        icon: '@mipmap/ic_launcher',
+      ),
+      iOS: darwin,
+      macOS: darwin,
+      windows: windows,
     );
   }
 

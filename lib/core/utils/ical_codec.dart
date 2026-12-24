@@ -1,8 +1,13 @@
+import 'package:timezone/data/latest_all.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
+
 import '../models/schedule_item.dart';
 
-/// RFC5545 iCalendar 序列化和解析：支持 VEVENT / VTODO / VALARM / RRULE。
+/// RFC5545 iCalendar 序列化和解析：支持 VEVENT / VTODO / VALARM / RRULE / TZID。
 /// 用于 WebDAV 文件同步与 CalDAV 资源读写。
 class ICalCodec {
+  static bool _tzLoaded = false;
+
   static String encodeCalendar(List<ScheduleItem> items, {String name = '神奇日程管理'}) {
     final buf = StringBuffer()
       ..writeln('BEGIN:VCALENDAR')
@@ -82,9 +87,9 @@ class ICalCodec {
       if (uid == null || uid.isEmpty) return;
       final kind = component == 'VEVENT' ? ItemKind.event : ItemKind.task;
       final allDay = props['_allDay'] == '1';
-      final start = _parseDate(props['DTSTART']);
-      final end = _parseDate(props['DTEND']);
-      final due = _parseDate(props['DUE']);
+      final start = _parseDate(props['DTSTART'], props['DTSTART_PARAMS']);
+      final end = _parseDate(props['DTEND'], props['DTEND_PARAMS']);
+      final due = _parseDate(props['DUE'], props['DUE_PARAMS']);
       final statusRaw = props['STATUS'] ?? '';
       final status = statusRaw == 'COMPLETED'
           ? ItemStatus.done
@@ -108,8 +113,8 @@ class ICalCodec {
         priority: _priorityFromIcal(props['PRIORITY']),
         rrule: props['RRULE'],
         parentUid: props['RELATED-TO'],
-        createdAt: _parseDate(props['DTSTAMP']) ?? now,
-        updatedAt: now,
+        createdAt: _parseDate(props['DTSTAMP'], props['DTSTAMP_PARAMS']) ?? now,
+        updatedAt: _parseDate(props['LAST-MODIFIED'], props['LAST-MODIFIED_PARAMS']) ?? now,
         alarmMinutes: alarms.isEmpty ? const [] : List.unmodifiable(alarms),
       ));
     }
@@ -142,6 +147,7 @@ class ICalCodec {
         if (name == 'DTSTART' && left.toUpperCase().contains('VALUE=DATE')) {
           props['_allDay'] = '1';
         }
+        if (left.contains(';')) props['${name}_PARAMS'] = left;
         props[name] = value;
       }
     }
@@ -161,21 +167,40 @@ class ICalCodec {
   static String _dateStamp(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
 
-  static DateTime? _parseDate(String? raw) {
+  static DateTime? _parseDate(String? raw, [String? params]) {
     if (raw == null || raw.isEmpty) return null;
     final s = raw.trim();
     final dateOnly = RegExp(r'^(\d{4})(\d{2})(\d{2})$').firstMatch(s);
     if (dateOnly != null) {
-      return DateTime.utc(int.parse(dateOnly.group(1)!), int.parse(dateOnly.group(2)!), int.parse(dateOnly.group(3)!));
+      return DateTime.utc(
+        int.parse(dateOnly.group(1)!), int.parse(dateOnly.group(2)!), int.parse(dateOnly.group(3)!));
     }
     final full = RegExp(r'^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z?$').firstMatch(s);
-    if (full != null) {
-      return DateTime.utc(
-        int.parse(full.group(1)!), int.parse(full.group(2)!), int.parse(full.group(3)!),
-        int.parse(full.group(4)!), int.parse(full.group(5)!), int.parse(full.group(6)!),
-      );
+    if (full == null) return null;
+    final year = int.parse(full.group(1)!);
+    final month = int.parse(full.group(2)!);
+    final day = int.parse(full.group(3)!);
+    final hour = int.parse(full.group(4)!);
+    final minute = int.parse(full.group(5)!);
+    final second = int.parse(full.group(6)!);
+    if (s.endsWith('Z')) {
+      return DateTime.utc(year, month, day, hour, minute, second);
     }
-    return null;
+    final tzidMatch = RegExp(r'TZID=([^;]+)', caseSensitive: false).firstMatch(params ?? '');
+    if (tzidMatch != null) {
+      final tzid = tzidMatch.group(1)!.replaceAll('"', '').trim();
+      if (!_tzLoaded) {
+        tzdata.initializeTimeZones();
+        _tzLoaded = true;
+      }
+      try {
+        final location = tz.getLocation(tzid);
+        return tz.TZDateTime(location, year, month, day, hour, minute, second).toUtc();
+      } catch (_) {
+        // 未知 TZID 时按本地时区解释
+      }
+    }
+    return DateTime(year, month, day, hour, minute, second).toUtc();
   }
 
   static String _escape(String s) => s.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll(',', '\\,').replaceAll(';', '\\;');

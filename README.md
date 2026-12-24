@@ -5,7 +5,7 @@
 [![Build & Release](https://github.com/shileiye/SQTaks/actions/workflows/release.yml/badge.svg)](https://github.com/shileiye/SQTaks/actions/workflows/release.yml)
 [![Release](https://img.shields.io/github/v/release/shileiye/SQTaks)](https://github.com/shileiye/SQTaks/releases)
 
-## 功能特性（v0.0.1）
+## 功能特性（v0.0.2）
 
 - **首页日历视图**：支持 日 / 周 / 月 / 年 切换，含全天行、当前时间指示线、重复规则展开
 - **多视图**：日程视图、任务视图（智能清单 / 优先级 / 完成态）、统一时间线视图（日程与定时任务同轴展示 + 待排任务池）
@@ -22,8 +22,8 @@
 
 | 平台 | 产物 | 说明 |
 |---|---|---|
-| Windows x64 | `SQTaks-v0.0.1-windows-x64.zip` | 解压后运行 `magic_schedule.exe` |
-| Android | `SQTaks-v0.0.1-android.apk` | 通用 APK，debug 签名仅供测试 |
+| Windows x64 | `SQTaks-v0.0.2-windows-x64.zip` | 解压后运行 `magic_schedule.exe` |
+| Android | `SQTaks-v0.0.2-android.apk` | 通用 APK，debug 签名仅供测试 |
 
 ## 本地开发
 
@@ -50,8 +50,8 @@ Android 构建需 JDK 17 与 Android SDK；iOS / macOS 需 Xcode。
 发布新版本：
 
 ```bash
-git tag v0.0.1
-git push origin v0.0.1
+git tag v0.0.2
+git push origin v0.0.2
 ```
 
 ## 项目结构

@@ -15,8 +15,8 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.0.1'
-  APP_BUILD: '1'
+  APP_VERSION: '0.0.2'
+  APP_BUILD: '2'
 
 jobs:
   test:
@@ -126,13 +126,13 @@ jobs:
           draft: false
           prerelease: false
           body: |
-            ## 神奇日程管理 v0.0.1
+            ## 神奇日程管理 v${{ env.APP_VERSION }}
 
             本地优先、跨平台日程与任务管理器首个可测试版本。
 
             ### 下载
-            - **Windows 桌面版（x64）**：`SQTaks-v0.0.1-windows-x64.zip`，解压后运行 `magic_schedule.exe`
-            - **Android 版**：`SQTaks-v0.0.1-android.apk`，侧载安装（使用 debug 签名，仅供测试）
+            - **Windows 桌面版（x64）**：`SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip`，解压后运行 `magic_schedule.exe`
+            - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装（使用 debug 签名，仅供测试）
 
             ### 主要功能
             - 首页日历视图（周 / 月 / 年 / 日切换），日程视图、任务视图、统一时间线视图
@@ -141,7 +141,7 @@ jobs:
             - 系统原生日历双向同步（Windows / Android / macOS / iOS）
             - 定时通知与锁屏通知、后台周期同步
           files: |
-            dist/SQTaks-v0.0.1-windows-x64.zip
-            dist/SQTaks-v0.0.1-android.apk
+            dist/SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip
+            dist/SQTaks-v${{ env.APP_VERSION }}-android.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

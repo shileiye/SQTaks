@@ -197,19 +197,11 @@ class AdaptiveScaffold extends ConsumerWidget {
                       ],
                       const Spacer(),
                       if (onSearchChanged != null)
-                        SizedBox(
+                        _SearchField(
                           width: isPad ? 150 : 210,
-                          height: 34,
-                          child: TextField(
-                            controller: TextEditingController(text: searchQuery ?? ''),
-                            onChanged: onSearchChanged,
-                            style: TextStyle(fontSize: 12, color: c.text),
-                            decoration: InputDecoration(
-                              hintText: '搜索日程或任务',
-                              prefixIcon: Icon(Icons.search, size: 16, color: c.textSub),
-                              isDense: true,
-                            ),
-                          ),
+                          textColor: c.text,
+                          iconColor: c.textSub,
+                          onChanged: onSearchChanged,
                         ),
                       const SizedBox(width: 10),
                       StatusChip(
@@ -242,6 +234,53 @@ class AdaptiveScaffold extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// 独立有状态搜索框：保持 TextEditingController / FocusNode 实例稳定，
+/// 避免父组件 setState 重建时输入框失焦。
+class _SearchField extends StatefulWidget {
+  final double width;
+  final Color textColor;
+  final Color iconColor;
+  final ValueChanged<String>? onChanged;
+  const _SearchField({
+    required this.width,
+    required this.textColor,
+    required this.iconColor,
+    required this.onChanged,
+  });
+
+  @override
+  State<_SearchField> createState() => _SearchFieldState();
+}
+
+class _SearchFieldState extends State<_SearchField> {
+  final TextEditingController _controller = TextEditingController();
+  final FocusNode _focusNode = FocusNode();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: widget.width,
+        height: 34,
+        child: TextField(
+          controller: _controller,
+          focusNode: _focusNode,
+          onChanged: widget.onChanged,
+          style: TextStyle(fontSize: 12, color: widget.textColor),
+          decoration: InputDecoration(
+            hintText: '搜索日程或任务',
+            prefixIcon: Icon(Icons.search, size: 16, color: widget.iconColor),
+            isDense: true,
+          ),
+        ),
+      );
 }
 
 class _Logo extends StatelessWidget {

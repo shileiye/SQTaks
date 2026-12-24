@@ -6,6 +6,7 @@ import 'package:magic_schedule/core/models/schedule_item.dart';
 import 'package:magic_schedule/core/providers/app_providers.dart';
 import 'package:magic_schedule/core/theme/app_theme.dart';
 import 'package:magic_schedule/features/calendar/calendar_view.dart';
+import 'package:magic_schedule/shared/widgets/adaptive_scaffold.dart';
 import 'package:magic_schedule/shared/widgets/common.dart';
 
 void main() {
@@ -103,6 +104,54 @@ void main() {
     expect(find.text('全天'), findsOneWidget);
     expect(find.text('神奇日程 UI 走查'), findsWidgets);
   });
+  testWidgets('搜索框连续输入不失焦', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(ProviderScope(
+      overrides: [settingsProvider.overrideWith(_FakeSettings.new)],
+      child: MaterialApp(
+        theme: AppTheme.build('clear_sky', ThemeMode.light),
+        home: const _SearchHost(),
+      ),
+    ));
+    await tester.pump();
+
+    final field = find.byType(TextField);
+    expect(field, findsOneWidget);
+    await tester.tap(field);
+    await tester.pump();
+    await tester.enterText(field, 'a');
+    await tester.pump();
+    expect(FocusScope.of(tester.element(field)).hasFocus, isTrue);
+    await tester.enterText(field, 'ab');
+    await tester.pump();
+    expect(find.text('ab'), findsOneWidget);
+    expect(FocusScope.of(tester.element(field)).hasFocus, isTrue);
+  });
+}
+
+class _SearchHost extends StatefulWidget {
+  const _SearchHost();
+  @override
+  State<_SearchHost> createState() => _SearchHostState();
+}
+
+class _SearchHostState extends State<_SearchHost> {
+  String _query = '';
+  @override
+  Widget build(BuildContext context) => AdaptiveScaffold(
+        view: AppView.calendar,
+        onViewChanged: (_) {},
+        onQuickAdd: () {},
+        title: '日历',
+        anchor: DateTime.now(),
+        searchQuery: _query,
+        onSearchChanged: (q) => setState(() => _query = q),
+        child: const SizedBox.shrink(),
+      );
 }
 
 class _FakeSettings extends SettingsNotifier {

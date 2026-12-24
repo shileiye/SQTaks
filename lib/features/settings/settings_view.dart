@@ -84,7 +84,14 @@ class SettingsView extends ConsumerWidget {
               value: settings['lockscreen_detail'] != 'private', c: c,
               onChanged: (v) => actions.updateSetting('lockscreen_detail', v ? 'full' : 'private')),
           OutlinedButton.icon(
-              onPressed: () => NotificationService.instance.showTestNotification(),
+              onPressed: () async {
+                final err = await NotificationService.instance.showTestNotification();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(err == null ? '测试通知已发送，请查看通知中心或锁屏' : '通知失败：$err'),
+                  ));
+                }
+              },
               icon: const Icon(Icons.notifications_active_outlined, size: 18),
               label: const Text('发送测试通知')),
         ]),

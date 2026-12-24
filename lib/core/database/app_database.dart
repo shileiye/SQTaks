@@ -13,7 +13,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
 
-  static const int schemaVersion = 1;
+  static const int schemaVersion = 2;
 
   Future<Database> get database async {
     final existing = _db;
@@ -102,6 +102,7 @@ class AppDatabase {
             username TEXT,
             secret_ref TEXT NOT NULL,
             enabled INTEGER NOT NULL DEFAULT 1,
+            allow_self_signed INTEGER NOT NULL DEFAULT 1,
             last_sync_at INTEGER,
             last_error TEXT
           )
@@ -111,6 +112,7 @@ class AppDatabase {
             account_id TEXT NOT NULL,
             item_uid TEXT NOT NULL,
             remote_etag TEXT,
+            remote_href TEXT,
             local_hash TEXT,
             last_synced_at INTEGER,
             conflict_payload TEXT,
@@ -121,7 +123,10 @@ class AppDatabase {
         await _seedDefaults(db);
       },
       onUpgrade: (db, oldV, newV) async {
-        // 预留迁移入口；v0.0.1 仅 schemaVersion=1
+        if (oldV < 2) {
+          await db.execute('ALTER TABLE sync_accounts ADD COLUMN allow_self_signed INTEGER NOT NULL DEFAULT 1');
+          await db.execute('ALTER TABLE sync_state ADD COLUMN remote_href TEXT');
+        }
       },
     );
   }

@@ -3,6 +3,11 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 #include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <propkey.h>
+#include <propsys.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.ApplicationModel.Appointments.h>
@@ -14,6 +19,9 @@
 #include <string>
 
 #pragma comment(lib, "windowsapp")
+#pragma comment(lib, "shell32")
+#pragma comment(lib, "propsys")
+#pragma comment(lib, "ole32")
 
 using namespace winrt;
 using namespace Windows::ApplicationModel::Appointments;
@@ -159,6 +167,55 @@ bool DeleteEvent(const std::string& uid) {
   }
 }
 
+// Windows Toast / 锁屏 / 定时通知要求未打包应用具备与 AUMID 绑定的开始菜单快捷方式。
+bool RegisterNotificationApp() {
+  const std::wstring aumid = L"MagicSchedule.Desktop.App";
+  ::SetCurrentProcessExplicitAppUserModelID(aumid.c_str());
+
+  wchar_t app_data[MAX_PATH] = {};
+  if (FAILED(::SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, app_data))) {
+    return false;
+  }
+  const std::wstring dir =
+      std::wstring(app_data) + L"\\Microsoft\\Windows\\Start Menu\\Programs";
+  ::CreateDirectoryW(dir.c_str(), nullptr);
+  const std::wstring link = dir + L"\\神奇日程管理.lnk";
+
+  wchar_t exe[MAX_PATH] = {};
+  if (::GetModuleFileNameW(nullptr, exe, MAX_PATH) == 0) return false;
+  std::wstring exe_dir(exe);
+  const auto pos = exe_dir.find_last_of(L"\\/");
+  if (pos != std::wstring::npos) exe_dir = exe_dir.substr(0, pos);
+
+  IShellLinkW* shell_link = nullptr;
+  if (FAILED(::CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&shell_link)))) {
+    return false;
+  }
+  shell_link->SetPath(exe);
+  shell_link->SetWorkingDirectory(exe_dir.c_str());
+  shell_link->SetDescription(L"神奇日程管理");
+
+  IPropertyStore* props = nullptr;
+  if (SUCCEEDED(shell_link->QueryInterface(IID_PPV_ARGS(&props)))) {
+    PROPVARIANT pv;
+    ::PropVariantInit(&pv);
+    if (SUCCEEDED(::InitPropVariantFromString(aumid.c_str(), &pv))) {
+      props->SetValue(PKEY_AppUserModel_ID, pv);
+      props->Commit();
+    }
+    ::PropVariantClear(&pv);
+    props->Release();
+  }
+
+  IPersistFile* persist = nullptr;
+  const bool saved = SUCCEEDED(shell_link->QueryInterface(IID_PPV_ARGS(&persist))) &&
+                     SUCCEEDED(persist->Save(link.c_str(), TRUE));
+  if (persist) persist->Release();
+  shell_link->Release();
+  return saved;
+}
+
 }  // namespace
 
 void RegisterNativeCalendarBridge(flutter::BinaryMessenger* messenger) {
@@ -183,7 +240,9 @@ void RegisterNativeCalendarBridge(flutter::BinaryMessenger* messenger) {
       if (auto v = std::get_if<std::string>(&it->second)) return *v;
       return {};
     };
-    if (call.method_name() == "requestPermission") {
+    if (call.method_name() == "registerNotificationApp") {
+      result->Success(flutter::EncodableValue(RegisterNotificationApp()));
+    } else if (call.method_name() == "requestPermission") {
       try {
         auto store = OpenStore();
         result->Success(flutter::EncodableValue(true));
