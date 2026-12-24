@@ -1,0 +1,369 @@
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../models/schedule_item.dart';
+
+/// 本地唯一事实源：业务数据、日历图层、同步账户与全部配置统一存放于同一 SQLite 库。
+/// 账户密码只存安全存储的引用键 secret_ref，绝不落库。
+class AppDatabase {
+  AppDatabase._();
+  static final AppDatabase instance = AppDatabase._();
+  Database? _db;
+
+  static const int schemaVersion = 1;
+
+  Future<Database> get database async {
+    final existing = _db;
+    if (existing != null && existing.isOpen) return existing;
+    _db = await _open();
+    return _db!;
+  }
+
+  Future<Database> _open() async {
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+    }
+    final dir = await getApplicationSupportDirectory();
+    await Directory(dir.path).create(recursive: true);
+    final path = p.join(dir.path, 'magic_schedule.db');
+    return openDatabase(
+      path,
+      version: schemaVersion,
+      onConfigure: (db) async {
+        await db.execute('PRAGMA foreign_keys = ON');
+        await db.execute('PRAGMA journal_mode = WAL');
+        await db.execute('PRAGMA synchronous = NORMAL');
+      },
+      onCreate: (db, version) async {
+        await db.execute('''
+          CREATE TABLE items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            uid TEXT NOT NULL UNIQUE,
+            kind TEXT NOT NULL CHECK(kind IN ('event','task')),
+            title TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            location TEXT DEFAULT '',
+            calendar_id TEXT NOT NULL,
+            start_at INTEGER,
+            end_at INTEGER,
+            due_at INTEGER,
+            all_day INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'todo',
+            priority INTEGER NOT NULL DEFAULT 0,
+            rrule TEXT,
+            parent_uid TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            color_hex TEXT,
+            version INTEGER NOT NULL DEFAULT 1,
+            deleted INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          )
+        ''');
+        await db.execute('CREATE INDEX idx_items_time ON items(kind, deleted, start_at, due_at)');
+        await db.execute('CREATE INDEX idx_items_cal ON items(calendar_id, deleted)');
+        await db.execute('CREATE INDEX idx_items_due ON items(kind, deleted, due_at)');
+        await db.execute('''
+          CREATE TABLE calendars (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            color_hex TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            source_type TEXT NOT NULL,
+            source_account TEXT,
+            external_url TEXT,
+            visible INTEGER NOT NULL DEFAULT 1,
+            sync_enabled INTEGER NOT NULL DEFAULT 1,
+            ctag TEXT,
+            last_synced_at INTEGER
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE alarms (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_uid TEXT NOT NULL,
+            trigger_minutes INTEGER NOT NULL,
+            action TEXT NOT NULL DEFAULT 'notification',
+            delivered_at INTEGER
+          )
+        ''');
+        await db.execute('CREATE INDEX idx_alarms_uid ON alarms(item_uid)');
+        await db.execute('''
+          CREATE TABLE sync_accounts (
+            id TEXT PRIMARY KEY,
+            protocol TEXT NOT NULL,
+            provider TEXT,
+            display_name TEXT NOT NULL,
+            base_url TEXT,
+            username TEXT,
+            secret_ref TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            last_sync_at INTEGER,
+            last_error TEXT
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE sync_state (
+            account_id TEXT NOT NULL,
+            item_uid TEXT NOT NULL,
+            remote_etag TEXT,
+            local_hash TEXT,
+            last_synced_at INTEGER,
+            conflict_payload TEXT,
+            PRIMARY KEY(account_id, item_uid)
+          )
+        ''');
+        await db.execute('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+        await _seedDefaults(db);
+      },
+      onUpgrade: (db, oldV, newV) async {
+        // 预留迁移入口；v0.0.1 仅 schemaVersion=1
+      },
+    );
+  }
+
+  static Future<void> _seedDefaults(Database db) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final calendars = <List<Object?>>[
+      ['local_work', '工作日程', '#2563EB', 'event', 'local', null, null, 1, 1, null, null],
+      ['local_personal', '个人生活', '#16806A', 'event', 'local', null, null, 1, 1, null, null],
+      ['local_family', '家庭提醒', '#C2790A', 'event', 'local', null, null, 1, 1, null, null],
+      ['local_reading', '阅读清单', '#B45373', 'event', 'local', null, null, 1, 1, null, null],
+      ['tasks_work', '工作任务', '#2563EB', 'task', 'local', null, null, 1, 1, null, null],
+      ['tasks_personal', '个人任务', '#16806A', 'task', 'local', null, null, 1, 1, null, null],
+    ];
+    for (final c in calendars) {
+      await db.insert('calendars', {
+        'id': c[0], 'name': c[1], 'color_hex': c[2], 'kind': c[3],
+        'source_type': c[4], 'visible': c[7], 'sync_enabled': c[8],
+      });
+    }
+    final settings = <String, String>{
+      'theme_id': 'clear_sky',
+      'brightness': 'system', // system | light | dark
+      'week_start': '1',
+      'default_view': 'week',
+      'sync_interval_minutes': '15',
+      'background_enabled': '1',
+      'notifications_enabled': '1',
+      'lockscreen_detail': 'full', // full | private
+      'work_start_hour': '8',
+      'work_end_hour': '18',
+      'seeded_demo': '1',
+      'last_open_at': '$now',
+    };
+    for (final e in settings.entries) {
+      await db.insert('settings', {'key': e.key, 'value': e.value});
+    }
+    // 首启动示例数据，便于人工测试与体验（可在设置中一键清空）
+    await _seedDemoItems(db);
+  }
+
+  static Future<void> _seedDemoItems(Database db) async {
+    final d = DateTime.now();
+    DateTime at(int dayOffset, int hour, int minute) =>
+        DateTime(d.year, d.month, d.day + dayOffset, hour, minute).toUtc();
+    final rows = <ScheduleItem>[
+      ScheduleItem.create(kind: ItemKind.event, title: '周会 · 产品迭代', calendarId: 'local_work', startAt: at(-3, 9, 0), endAt: at(-3, 10, 0), alarmMinutes: const [15]),
+      ScheduleItem.create(kind: ItemKind.event, title: 'Synology 同步方案评审', calendarId: 'local_work', startAt: at(-2, 10, 0), endAt: at(-2, 11, 30), location: '会议室 B', alarmMinutes: const [15]),
+      ScheduleItem.create(kind: ItemKind.event, title: '牙科复查', calendarId: 'local_personal', startAt: at(-1, 14, 0), endAt: at(-1, 15, 0), alarmMinutes: const [30]),
+      ScheduleItem.create(kind: ItemKind.event, title: '晨间需求梳理', calendarId: 'local_work', startAt: at(0, 9, 30), endAt: at(0, 10, 30), alarmMinutes: const [15]),
+      ScheduleItem.create(kind: ItemKind.event, title: '神奇日程 UI 走查', calendarId: 'local_reading', startAt: at(0, 15, 0), endAt: at(0, 16, 30), location: '会议室 B', alarmMinutes: const [15]),
+      ScheduleItem.create(kind: ItemKind.event, title: '晚餐 · 与林蔚', calendarId: 'local_personal', startAt: at(0, 18, 30), endAt: at(0, 19, 30), alarmMinutes: const [30]),
+      ScheduleItem.create(kind: ItemKind.event, title: '健身 · 力量训练', calendarId: 'local_personal', startAt: at(1, 11, 0), endAt: at(1, 12, 0), alarmMinutes: const [15]),
+      ScheduleItem.create(kind: ItemKind.event, title: '家庭采购', calendarId: 'local_family', startAt: at(2, 10, 0), endAt: at(2, 11, 0), alarmMinutes: const [60]),
+      ScheduleItem.create(kind: ItemKind.event, title: '阅读日', calendarId: 'local_reading', startAt: at(3, 0, 0), endAt: at(3, 23, 59), allDay: true, alarmMinutes: const []),
+      ScheduleItem.create(kind: ItemKind.task, title: '完成 Synology Calendar 同步向导', calendarId: 'tasks_work', startAt: at(0, 14, 0), dueAt: at(0, 18, 0), priority: 3, alarmMinutes: const [30]),
+      ScheduleItem.create(kind: ItemKind.task, title: '整理同步冲突日志', calendarId: 'tasks_work', startAt: at(0, 16, 0), dueAt: at(0, 17, 0), priority: 1, alarmMinutes: const [15]),
+      ScheduleItem.create(kind: ItemKind.task, title: '补充 PAD 布局断点测试', calendarId: 'tasks_work', dueAt: at(1, 18, 0), priority: 2, alarmMinutes: const [60]),
+      ScheduleItem.create(kind: ItemKind.task, title: '家庭采购清单核对', calendarId: 'tasks_personal', dueAt: at(2, 20, 0), priority: 2, alarmMinutes: const []),
+      ScheduleItem.create(kind: ItemKind.task, title: '整理年度账单', calendarId: 'tasks_personal', priority: 0, alarmMinutes: const []),
+    ];
+    for (final item in rows) {
+      await db.insert('items', item.toMap(), conflictAlgorithm: ConflictAlgorithm.ignore);
+      for (final m in item.alarmMinutes) {
+        await db.insert('alarms', {'item_uid': item.uid, 'trigger_minutes': m});
+      }
+    }
+  }
+
+  // ---------- 配置 ----------
+  Future<String> getSetting(String key, String fallback) async {
+    final db = await database;
+    final rows = await db.query('settings', where: 'key = ?', whereArgs: [key], limit: 1);
+    return rows.isEmpty ? fallback : rows.first['value'] as String;
+  }
+
+  Future<void> setSetting(String key, String value) async {
+    final db = await database;
+    await db.insert('settings', {'key': key, 'value': value},
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<Map<String, String>> allSettings() async {
+    final db = await database;
+    final rows = await db.query('settings');
+    return {for (final r in rows) r['key'] as String: r['value'] as String};
+  }
+
+  // ---------- 日历 / 清单 ----------
+  Future<List<Map<String, Object?>>> getCalendars({String? kind}) async {
+    final db = await database;
+    if (kind == null) return db.query('calendars', orderBy: 'kind, id');
+    return db.query('calendars', where: 'kind = ?', whereArgs: [kind], orderBy: 'id');
+  }
+
+  Future<void> upsertCalendar(Map<String, Object?> cal) async {
+    final db = await database;
+    await db.insert('calendars', cal, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> setCalendarVisible(String id, bool visible) async {
+    final db = await database;
+    await db.update('calendars', {'visible': visible ? 1 : 0}, where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ---------- 条目 CRUD ----------
+  Future<List<ScheduleItem>> getItems({
+    DateTime? from,
+    DateTime? to,
+    List<String>? calendarIds,
+    ItemKind? kind,
+    bool includeDeleted = false,
+  }) async {
+    final db = await database;
+    final clauses = <String>[];
+    final args = <Object?>[];
+    if (!includeDeleted) clauses.add('deleted = 0');
+    if (kind != null) {
+      clauses.add('kind = ?');
+      args.add(kind.value);
+    }
+    if (calendarIds != null && calendarIds.isNotEmpty) {
+      clauses.add('calendar_id IN (${List.filled(calendarIds.length, '?').join(',')})');
+      args.addAll(calendarIds);
+    }
+    if (from != null) {
+      clauses.add('(COALESCE(start_at, due_at, created_at) >= ? OR end_at >= ?)');
+      args.add(from.millisecondsSinceEpoch);
+      args.add(from.millisecondsSinceEpoch);
+    }
+    if (to != null) {
+      clauses.add('COALESCE(start_at, due_at, created_at) <= ?');
+      args.add(to.millisecondsSinceEpoch);
+    }
+    final where = clauses.isEmpty ? null : clauses.join(' AND ');
+    final rows = await db.query('items',
+        where: where,
+        whereArgs: args.isEmpty ? null : args,
+        orderBy: 'COALESCE(start_at, due_at, created_at) ASC');
+    final items = rows.map(ScheduleItem.fromMap).toList();
+    if (items.isEmpty) return items;
+    final alarmRows = await db.query('alarms', where: 'item_uid IN (${List.filled(items.length, '?').join(',')})',
+        whereArgs: items.map((i) => i.uid).toList());
+    final alarmMap = <String, List<int>>{};
+    for (final r in alarmRows) {
+      alarmMap.putIfAbsent(r['item_uid'] as String, () => []).add(r['trigger_minutes'] as int);
+    }
+    return items.map((i) => i.copyWith(alarmMinutes: alarmMap[i.uid] ?? const [])).toList();
+  }
+
+  Future<ScheduleItem?> getItemByUid(String uid) async {
+    final db = await database;
+    final rows = await db.query('items', where: 'uid = ?', whereArgs: [uid], limit: 1);
+    if (rows.isEmpty) return null;
+    final item = ScheduleItem.fromMap(rows.first);
+    final alarms = await getAlarms(uid);
+    return item.copyWith(alarmMinutes: alarms);
+  }
+
+  Future<List<int>> getAlarms(String uid) async {
+    final db = await database;
+    final rows = await db.query('alarms', where: 'item_uid = ?', whereArgs: [uid]);
+    return rows.map((r) => r['trigger_minutes'] as int).toList();
+  }
+
+  Future<void> saveItem(ScheduleItem item, {bool bumpVersion = true}) async {
+    final db = await database;
+    final toSave = bumpVersion
+        ? item.copyWith(version: item.version + 1, updatedAt: DateTime.now().toUtc())
+        : item;
+    await db.transaction((txn) async {
+      await txn.insert('items', toSave.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
+      await txn.delete('alarms', where: 'item_uid = ?', whereArgs: [toSave.uid]);
+      for (final m in toSave.alarmMinutes) {
+        await txn.insert('alarms', {'item_uid': toSave.uid, 'trigger_minutes': m});
+      }
+    });
+  }
+
+  Future<void> deleteItem(String uid, {bool hard = false}) async {
+    final db = await database;
+    if (hard) {
+      await db.transaction((txn) async {
+        await txn.delete('items', where: 'uid = ?', whereArgs: [uid]);
+        await txn.delete('alarms', where: 'item_uid = ?', whereArgs: [uid]);
+      });
+    } else {
+      final existing = await getItemByUid(uid);
+      if (existing == null) return;
+      await saveItem(existing.copyWith(
+        deleted: true,
+        version: existing.version + 1,
+        updatedAt: DateTime.now().toUtc(),
+      ), bumpVersion: false);
+    }
+  }
+
+  Future<void> toggleDone(ScheduleItem item) async {
+    final next = item.status == ItemStatus.done ? ItemStatus.todo : ItemStatus.done;
+    await saveItem(item.copyWith(status: next));
+  }
+
+  /// 测试与设置页可重置演示数据。
+  Future<void> clearAllItems() async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('items');
+      await txn.delete('alarms');
+      await txn.delete('sync_state');
+    });
+  }
+
+  // ---------- 同步账户 / 状态 ----------
+  Future<List<Map<String, Object?>>> getSyncAccounts() async {
+    final db = await database;
+    return db.query('sync_accounts', orderBy: 'display_name');
+  }
+
+  Future<void> upsertSyncAccount(Map<String, Object?> account) async {
+    final db = await database;
+    await db.insert('sync_accounts', account, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> setSyncAccountError(String id, String? error) async {
+    final db = await database;
+    await db.update('sync_accounts', {'last_error': error},
+        where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> deleteSyncAccount(String id) async {
+    final db = await database;
+    await db.delete('sync_accounts', where: 'id = ?', whereArgs: [id]);
+    await db.delete('sync_state', where: 'account_id = ?', whereArgs: [id]);
+  }
+
+  Future<List<Map<String, Object?>>> getSyncStates(String accountId) async {
+    final db = await database;
+    return db.query('sync_state', where: 'account_id = ?', whereArgs: [accountId]);
+  }
+
+  Future<void> upsertSyncState(Map<String, Object?> state) async {
+    final db = await database;
+    await db.insert('sync_state', state, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+}

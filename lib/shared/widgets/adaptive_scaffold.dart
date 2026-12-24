@@ -1,0 +1,405 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/database/app_database.dart';
+import '../../core/providers/app_providers.dart';
+import '../../core/theme/app_theme.dart';
+import 'common.dart';
+
+enum AppView { calendar, agenda, tasks, timeline, sync, settings }
+
+extension AppViewX on AppView {
+  String get label => switch (this) {
+        AppView.calendar => '日历',
+        AppView.agenda => '日程',
+        AppView.tasks => '任务',
+        AppView.timeline => '时间线',
+        AppView.sync => '同步',
+        AppView.settings => '设置',
+      };
+  IconData get icon => switch (this) {
+        AppView.calendar => Icons.calendar_month_outlined,
+        AppView.agenda => Icons.view_agenda_outlined,
+        AppView.tasks => Icons.checklist_outlined,
+        AppView.timeline => Icons.timeline_outlined,
+        AppView.sync => Icons.sync_outlined,
+        AppView.settings => Icons.settings_outlined,
+      };
+}
+
+class AdaptiveScaffold extends ConsumerWidget {
+  final AppView view;
+  final ValueChanged<AppView> onViewChanged;
+  final VoidCallback onQuickAdd;
+  final Widget child;
+  final String title;
+  final List<Widget>? actions;
+  final Widget? rightPanel;
+  final int? calendarMode; // 0=日 1=周 2=月 3=年
+  final ValueChanged<int>? onCalendarModeChanged;
+  final DateTime anchor;
+  final VoidCallback? onToday;
+  final VoidCallback? onPrev;
+  final VoidCallback? onNext;
+  final String? searchQuery;
+  final ValueChanged<String>? onSearchChanged;
+
+  const AdaptiveScaffold({
+    super.key,
+    required this.view,
+    required this.onViewChanged,
+    required this.onQuickAdd,
+    required this.child,
+    required this.title,
+    this.actions,
+    this.rightPanel,
+    this.calendarMode,
+    this.onCalendarModeChanged,
+    required this.anchor,
+    this.onToday,
+    this.onPrev,
+    this.onNext,
+    this.searchQuery,
+    this.onSearchChanged,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final width = MediaQuery.sizeOf(context).width;
+    final isMobile = width < 600;
+    final isPad = width >= 600 && width < 1100;
+    final c = colorsOf(context);
+    final syncState = ref.watch(syncControllerProvider);
+    final settings = ref.watch(settingsProvider).value ?? const {};
+
+    final navItems = <AppView>[
+      AppView.calendar, AppView.timeline, AppView.tasks, AppView.agenda, AppView.sync, AppView.settings
+    ];
+
+    if (isMobile) {
+      return Scaffold(
+        backgroundColor: c.bg,
+        appBar: AppBar(
+          backgroundColor: c.surface,
+          surfaceTintColor: Colors.transparent,
+          title: Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: c.text)),
+          actions: [
+            if (view == AppView.calendar && calendarMode != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: _ModeSwitch(
+                  mode: calendarMode!,
+                  background: c.surfaceAlt,
+                  primary: c.primary,
+                  text: c.textSub,
+                  onChanged: onCalendarModeChanged,
+                  compact: true,
+                ),
+              ),
+            ...?actions,
+          ],
+        ),
+        floatingActionButton: FloatingActionButton(
+          onPressed: onQuickAdd,
+          backgroundColor: c.primary,
+          foregroundColor: c.onPrimary,
+          child: const Icon(Icons.add),
+        ),
+        bottomNavigationBar: NavigationBar(
+          height: 68,
+          backgroundColor: c.surface,
+          indicatorColor: c.surfaceAlt,
+          selectedIndex: navItems.indexOf(view) >= 4 ? 0 : navItems.indexOf(view).clamp(0, 3),
+          onDestinationSelected: (i) => onViewChanged(navItems[i]),
+          destinations: navItems.sublist(0, 4).map((v) =>
+              NavigationDestination(icon: Icon(v.icon), label: v.label)).toList(),
+        ),
+        body: SafeArea(child: child),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: c.bg,
+      body: Row(
+        children: [
+          SizedBox(
+            width: isPad ? 72 : 240,
+            child: Container(
+              color: c.sidebar,
+              padding: EdgeInsets.symmetric(vertical: 16, horizontal: isPad ? 8 : 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      _Logo(color: c.primary),
+                      if (!isPad) ...[
+                        const SizedBox(width: 10),
+                        Expanded(child: Text('神奇日程', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: c.text))),
+                        Text('v0.0.1', style: TextStyle(fontSize: 10, color: c.textSub)),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  FilledButton.icon(
+                    onPressed: onQuickAdd,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: isPad ? const SizedBox.shrink() : const Text('新建日程'),
+                    style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
+                  ),
+                  const SizedBox(height: 18),
+                  for (final v in [AppView.calendar, AppView.agenda, AppView.tasks, AppView.timeline, AppView.sync, AppView.settings])
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: _NavItem(
+                        view: v,
+                        selected: view == v,
+                        compact: isPad,
+                        primary: c.primary,
+                        surface: c.surface,
+                        text: c.text,
+                        textSub: c.textSub,
+                        onTap: () => onViewChanged(v),
+                      ),
+                    ),
+                  const Spacer(),
+                  _CalendarLegend(c: c, compact: isPad),
+                  const SizedBox(height: 12),
+                  _SyncBadge(c: c, compact: isPad, state: syncState, settings: settings),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: Column(
+              children: [
+                Container(
+                  height: 64,
+                  color: c.surface,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      Text(title, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: c.text)),
+                      const SizedBox(width: 12),
+                      _ArrowButton(icon: Icons.chevron_left, color: c.textSub, onTap: onPrev),
+                      if (onToday != null)
+                        TextButton(onPressed: onToday, child: Text('今天', style: TextStyle(color: c.primary))),
+                      _ArrowButton(icon: Icons.chevron_right, color: c.textSub, onTap: onNext),
+                      if (view == AppView.calendar && calendarMode != null) ...[
+                        const SizedBox(width: 12),
+                        _ModeSwitch(
+                          mode: calendarMode!,
+                          background: c.surfaceAlt,
+                          primary: c.primary,
+                          text: c.textSub,
+                          onChanged: onCalendarModeChanged,
+                        ),
+                      ],
+                      const Spacer(),
+                      if (onSearchChanged != null)
+                        SizedBox(
+                          width: isPad ? 150 : 210,
+                          height: 34,
+                          child: TextField(
+                            controller: TextEditingController(text: searchQuery ?? ''),
+                            onChanged: onSearchChanged,
+                            style: TextStyle(fontSize: 12, color: c.text),
+                            decoration: InputDecoration(
+                              hintText: '搜索日程或任务',
+                              prefixIcon: Icon(Icons.search, size: 16, color: c.textSub),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      const SizedBox(width: 10),
+                      StatusChip(
+                        label: syncState.running ? '同步中…' : (settings['last_sync_label'] ?? '已同步'),
+                        color: syncState.running ? c.warning : c.success,
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        tooltip: '立即同步',
+                        onPressed: () => ref.read(syncControllerProvider.notifier).syncAll(),
+                        icon: Icon(Icons.sync, size: 19, color: c.textSub),
+                      ),
+                      ...?actions,
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Expanded(child: child),
+                      if (rightPanel != null && !isPad && width >= 1280)
+                        SizedBox(width: 320, child: rightPanel),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Logo extends StatelessWidget {
+  final Color color;
+  const _Logo({required this.color});
+  @override
+  Widget build(BuildContext context) => Container(
+        width: 32, height: 32,
+        decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(9)),
+        child: const Icon(Icons.calendar_today, size: 17, color: Colors.white),
+      );
+}
+
+class _NavItem extends StatelessWidget {
+  final AppView view;
+  final bool selected;
+  final bool compact;
+  final Color primary, surface, text, textSub;
+  final VoidCallback onTap;
+  const _NavItem({required this.view, required this.selected, required this.compact,
+    required this.primary, required this.surface, required this.text, required this.textSub, required this.onTap});
+  @override
+  Widget build(BuildContext context) => InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: compact ? Alignment.center : Alignment.centerLeft,
+          decoration: BoxDecoration(
+            color: selected ? surface : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
+            children: [
+              Icon(view.icon, size: 18, color: selected ? primary : textSub),
+              if (!compact) ...[
+                const SizedBox(width: 10),
+                Text(view.label, style: TextStyle(fontSize: 13,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    color: selected ? primary : text)),
+              ],
+            ],
+          ),
+        ),
+      );
+}
+
+class _ModeSwitch extends StatelessWidget {
+  final int mode;
+  final Color background, primary, text;
+  final ValueChanged<int>? onChanged;
+  final bool compact;
+  const _ModeSwitch({required this.mode, required this.background, required this.primary,
+    required this.text, required this.onChanged, this.compact = false});
+  @override
+  Widget build(BuildContext context) => Container(
+        height: 32,
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(8)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final e in ['日', '周', '月', '年'].asMap().entries)
+              InkWell(
+                onTap: () => onChanged?.call(e.key),
+                child: Container(
+                  width: compact ? 30 : 40,
+                  height: 26,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: e.key == mode ? primary : Colors.transparent,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(e.value, style: TextStyle(fontSize: 12,
+                      fontWeight: e.key == mode ? FontWeight.w600 : FontWeight.w400,
+                      color: e.key == mode ? Colors.white : text)),
+                ),
+              ),
+          ],
+        ),
+      );
+}
+
+class _ArrowButton extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final VoidCallback? onTap;
+  const _ArrowButton({required this.icon, required this.color, this.onTap});
+  @override
+  Widget build(BuildContext context) => InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(7),
+        child: Container(width: 28, height: 28, alignment: Alignment.center,
+            child: Icon(icon, size: 19, color: color)),
+      );
+}
+
+class _CalendarLegend extends ConsumerWidget {
+  final ScheduleColors c;
+  final bool compact;
+  const _CalendarLegend({required this.c, required this.compact});
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cals = ref.watch(calendarsProvider).value ?? [];
+    if (compact) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('我的日历', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c.textSub)),
+        const SizedBox(height: 8),
+        for (final cal in cals.take(6))
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: InkWell(
+              onTap: () => AppDatabase.instance.setCalendarVisible(
+                  cal['id'] as String, (cal['visible'] as int? ?? 1) == 0),
+              child: Row(
+                children: [
+                  Container(width: 10, height: 10,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: c.calendarColor(cal['color_hex'] as String?, 0))),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(cal['name'] as String,
+                      style: TextStyle(fontSize: 12, color: (cal['visible'] as int? ?? 1) == 1 ? c.text : c.textSub))),
+                  if ((cal['visible'] as int? ?? 1) == 1)
+                    Icon(Icons.check, size: 13, color: c.success),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _SyncBadge extends StatelessWidget {
+  final ScheduleColors c;
+  final bool compact;
+  final SyncState state;
+  final Map<String, String> settings;
+  const _SyncBadge({required this.c, required this.compact, required this.state, required this.settings});
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(8)),
+        child: Row(
+          children: [
+            Icon(Icons.cloud_done_outlined, size: 14, color: c.success),
+            if (!compact) ...[
+              const SizedBox(width: 6),
+              Expanded(child: Text('本地 SQLite · 同步就绪',
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10, color: c.textSub))),
+            ],
+          ],
+        ),
+      );
+}
