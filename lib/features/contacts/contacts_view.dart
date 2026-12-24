@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/contact.dart';
+import '../../core/platform/native_contacts.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/common.dart';
@@ -35,12 +36,21 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
   final FocusNode _searchFocus = FocusNode();
   String _query = '';
   String? _selectedUid;
+  bool _syncingSystem = false;
 
   @override
   void dispose() {
     _search.dispose();
     _searchFocus.dispose();
     super.dispose();
+  }
+
+  Future<void> _syncSystemContacts() async {
+    setState(() => _syncingSystem = true);
+    final result = await ref.read(syncControllerProvider.notifier).syncSystemContacts();
+    if (!mounted) return;
+    setState(() => _syncingSystem = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result.toString())));
   }
 
   @override
@@ -95,6 +105,9 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
             }
           },
           onAdd: () => showContactEditorDialog(context),
+          showSystemSync: NativeContactsBridge.instance.isSupported,
+          syncingSystem: _syncingSystem,
+          onSyncSystem: _syncSystemContacts,
         );
 
         if (!twoPane) return listPanel;
@@ -134,6 +147,9 @@ class _ContactListPanel extends StatelessWidget {
   final ValueChanged<String> onQueryChanged;
   final ValueChanged<Contact> onSelect;
   final VoidCallback onAdd;
+  final bool showSystemSync;
+  final bool syncingSystem;
+  final VoidCallback onSyncSystem;
 
   const _ContactListPanel({
     required this.contacts,
@@ -148,6 +164,9 @@ class _ContactListPanel extends StatelessWidget {
     required this.onQueryChanged,
     required this.onSelect,
     required this.onAdd,
+    this.showSystemSync = false,
+    this.syncingSystem = false,
+    required this.onSyncSystem,
   });
 
   @override
@@ -168,6 +187,19 @@ class _ContactListPanel extends StatelessWidget {
                     const SizedBox(width: 6),
                     Text('$total 位', style: TextStyle(fontSize: 11, color: c.textSub)),
                     const Spacer(),
+                    if (showSystemSync)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: IconButton(
+                          tooltip: '同步系统通讯录',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: syncingSystem ? null : onSyncSystem,
+                          icon: syncingSystem
+                              ? const SizedBox(
+                                  width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+                              : Icon(Icons.sync_alt, size: 18, color: c.primary),
+                        ),
+                      ),
                     FilledButton.tonalIcon(
                       onPressed: onAdd,
                       icon: const Icon(Icons.person_add_alt_1_outlined, size: 16),

@@ -14,7 +14,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
 
-  static const int schemaVersion = 3;
+  static const int schemaVersion = 4;
 
   Future<Database> get database async {
     final existing = _db;
@@ -142,6 +142,11 @@ class AppDatabase {
             'sync_enabled': 1,
           }, conflictAlgorithm: ConflictAlgorithm.ignore);
         }
+        if (oldV < 4) {
+          // v0.0.4：系统通讯录绑定 ID，避免手机系统通讯录与本地/CardDAV 重复
+          await db.execute('ALTER TABLE contacts ADD COLUMN native_id TEXT');
+          await db.execute('ALTER TABLE contacts ADD COLUMN native_sync_hash TEXT');
+        }
       },
     );
   }
@@ -167,6 +172,8 @@ class AppDatabase {
         sync_events INTEGER NOT NULL DEFAULT 1,
         version INTEGER NOT NULL DEFAULT 1,
         deleted INTEGER NOT NULL DEFAULT 0,
+        native_id TEXT,
+        native_sync_hash TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )
@@ -211,6 +218,10 @@ class AppDatabase {
       'background_enabled': '1',
       'notifications_enabled': '1',
       'lockscreen_detail': 'full', // full | private
+      'close_to_tray': '1',
+      'sync_mode': 'realtime', // realtime | scheduled
+      'autostart': '0',
+      'background_service': '0',
       'work_start_hour': '8',
       'work_end_hour': '18',
       'seeded_demo': '1',
@@ -539,6 +550,35 @@ class AppDatabase {
           )
         : contact;
     await db.insert('contacts', toSave.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  /// 仅记录系统通讯录绑定 ID，不改动联系人版本/更新时间，避免触发无意义的远端推送。
+  Future<void> updateContactNativeId(String uid, String? nativeId) async {
+    final db = await database;
+    await db.update('contacts', {'native_id': nativeId},
+        where: 'uid = ?', whereArgs: [uid]);
+  }
+
+  /// 记录系统通讯录绑定元数据（不修改版本/更新时间，不触发远端推送）。
+  Future<void> updateContactNativeMeta(String uid,
+      {String? nativeId,
+      bool clearNativeId = false,
+      String? nativeSyncHash,
+      bool clearNativeSyncHash = false}) async {
+    final db = await database;
+    final fields = <String, Object?>{};
+    if (clearNativeId) {
+      fields['native_id'] = null;
+    } else if (nativeId != null) {
+      fields['native_id'] = nativeId;
+    }
+    if (clearNativeSyncHash) {
+      fields['native_sync_hash'] = null;
+    } else if (nativeSyncHash != null) {
+      fields['native_sync_hash'] = nativeSyncHash;
+    }
+    if (fields.isEmpty) return;
+    await db.update('contacts', fields, where: 'uid = ?', whereArgs: [uid]);
   }
 
   Future<void> deleteContact(String uid, {bool hard = false}) async {

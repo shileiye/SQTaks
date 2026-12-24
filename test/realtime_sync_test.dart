@@ -91,4 +91,27 @@ void main() {
     expect(fake.calls, greaterThanOrEqualTo(1));
     await container.read(syncControllerProvider.notifier).flushRealtime();
   });
+
+  test('定时同步模式：本地修改立即落库但不立即推送，手动/定时同步才推送', () async {
+    await AppDatabase.instance.setSetting('sync_mode', 'scheduled');
+    addTearDown(() => AppDatabase.instance.setSetting('sync_mode', 'realtime'));
+    final fake = _FakeEngine();
+    final container = ProviderContainer(
+      overrides: [syncEngineProvider.overrideWithValue(fake)],
+    );
+    addTearDown(container.dispose);
+    final item = ScheduleItem.create(
+      kind: ItemKind.task,
+      title: '定时同步验证',
+      calendarId: 'caldav_demo',
+      dueAt: DateTime.utc(2026, 12, 26, 10),
+      alarmMinutes: const [],
+    );
+    await container.read(itemActionsProvider).save(item);
+    expect((await AppDatabase.instance.getItemByUid(item.uid))?.title, '定时同步验证');
+    await Future<void>.delayed(const Duration(milliseconds: 650));
+    expect(fake.calls, 0, reason: '定时模式下修改不应立即推送');
+    await container.read(syncControllerProvider.notifier).syncAll();
+    expect(fake.calls, greaterThanOrEqualTo(1), reason: '手动/定时同步应推送累积变更');
+  });
 }

@@ -29,6 +29,15 @@ namespace wf = winrt::Windows::Foundation;
 
 namespace {
 
+std::string WideToUtf8(const wchar_t* w) {
+  if (!w) return {};
+  int len = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+  if (len <= 1) return {};
+  std::string out(static_cast<size_t>(len - 1), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w, -1, out.data(), len, nullptr, nullptr);
+  return out;
+}
+
 std::string EscapeIcs(const std::string& s) {
   std::string out;
   for (char c : s) {
@@ -255,6 +264,8 @@ void RegisterNativeCalendarBridge(flutter::BinaryMessenger* messenger) {
       result->Success(flutter::EncodableValue(UpsertEvent(getStr("ics"))));
     } else if (call.method_name() == "deleteEvent") {
       result->Success(flutter::EncodableValue(DeleteEvent(getStr("uid"))));
+    } else if (call.method_name() == "launchArgs") {
+      result->Success(flutter::EncodableValue(WideToUtf8(GetCommandLineW())));
     } else {
       result->NotImplemented();
     }

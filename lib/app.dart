@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/models/schedule_item.dart';
+import 'core/navigation/navigation_provider.dart';
 import 'core/notifications/notification_service.dart';
+import 'core/platform/desktop_shell_service.dart';
 import 'core/providers/app_providers.dart';
 import 'core/theme/app_theme.dart';
 import 'core/utils/date_utils.dart';
@@ -57,24 +61,54 @@ class HomeShell extends ConsumerStatefulWidget {
 }
 
 class _HomeShellState extends ConsumerState<HomeShell> {
-  AppView _view = AppView.calendar;
   int _calendarMode = 1; // 默认周视图
   DateTime _anchor = DateTime.now();
   TaskBucket _taskBucket = TaskBucket.today;
   int _timelineDays = 1;
   String _query = '';
+  Timer? _syncTimer;
+  int? _syncTimerMinutes;
+
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       NotificationService.instance.scheduleUpcomingAlarms();
+      DesktopShellService.instance.init(
+        onNavigate: (v) {
+          if (mounted) ref.read(appViewProvider.notifier).state = v;
+        },
+        startHidden: DesktopShellService.instance.startHiddenRequested,
+      );
+      _configureSyncTimer(ref.read(settingsProvider).value ?? const {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _syncTimer?.cancel();
+    super.dispose();
+  }
+
+  /// 定时同步/轮询：按同步间隔执行一次双向同步（实时模式下用于轮询远端，定时模式下用于统一同步）。
+  void _configureSyncTimer(Map<String, String> settings) {
+    final minutes = (int.tryParse(settings['sync_interval_minutes'] ?? '15') ?? 15).clamp(1, 1440);
+    // 间隔未变化时不重置计时器，避免频繁设置刷新导致周期同步被不断延后
+    if (_syncTimer != null && _syncTimerMinutes == minutes) return;
+    _syncTimer?.cancel();
+    _syncTimerMinutes = minutes;
+    _syncTimer = Timer.periodic(Duration(minutes: minutes), (_) {
+      if (!mounted) return;
+      final accounts = ref.read(syncAccountsProvider).value ?? const [];
+      if (accounts.isEmpty) return;
+      unawaited(ref.read(syncControllerProvider.notifier).syncAll());
     });
   }
 
   void _shift(int delta) {
     setState(() {
-      _anchor = switch (_view) {
+      _anchor = switch (ref.read(appViewProvider)) {
         AppView.calendar => switch (_calendarMode) {
             0 => DateUtilsX.addDays(_anchor, delta),
             1 => DateUtilsX.addDays(_anchor, 7 * delta),
@@ -96,7 +130,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   }
 
   Future<void> _handleDayTap(DateTime day) async {
-    if (_view == AppView.calendar && _calendarMode == 2) {
+    if (ref.read(appViewProvider) == AppView.calendar && _calendarMode == 2) {
       setState(() {
         _anchor = day;
         _calendarMode = 0;
@@ -108,8 +142,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   Future<void> _handleItemTap(ScheduleItem item) => _openEditor(item: item);
 
-  String _titleText() {
-    return switch (_view) {
+  String _titleText(AppView view) {
+    return switch (view) {
       AppView.calendar => switch (_calendarMode) {
           0 => '${DateUtilsX.monthTitle(_anchor)} ${_anchor.day}日',
           1 => formatRange(DateUtilsX.startOfWeek(_anchor),
@@ -135,14 +169,22 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final c = colorsOf(context);
+    final view = ref.watch(appViewProvider);
+    ref.listen<AsyncValue<Map<String, String>>>(settingsProvider, (prev, next) {
+      final v = next.value;
+      if (v != null) _configureSyncTimer(v);
+    });
     final itemsAsync = ref.watch(itemsProvider);
     final cals = ref.watch(calendarsProvider).value ?? [];
     final weekStart = ref.watch(weekStartProvider).value ?? 1;
+    final visibleIds = ref.watch(visibleCalendarIdsProvider).toSet();
     final width = MediaQuery.sizeOf(context).width;
     final compact = width < 600;
 
     final items = itemsAsync.value ?? [];
-    final filtered = items.where((i) {
+    // 清单禁用（未勾选）后，日历/日程/任务/时间线/今日聚焦均不显示对应清单内容
+    final visibleItems = items.where((i) => visibleIds.contains(i.calendarId)).toList();
+    final filtered = visibleItems.where((i) {
       if (_query.isEmpty) return true;
       return i.title.toLowerCase().contains(_query.toLowerCase()) ||
           i.description.toLowerCase().contains(_query.toLowerCase());
@@ -154,7 +196,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final Widget body = itemsAsync.when(
       loading: () => const LoadingSkeleton(),
       error: (e, _) => EmptyState(title: '读取本地数据失败', subtitle: '$e'),
-      data: (_) => switch (_view) {
+      data: (_) => switch (view) {
         AppView.calendar => CalendarView(
             anchor: _anchor, mode: _calendarMode, items: filtered, weekStart: weekStart,
             compact: compact, onDayTap: _handleDayTap,
@@ -181,14 +223,14 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     );
 
     final today = DateTime.now();
-    final todayItems = itemsOnDay(items, today);
+    final todayItems = itemsOnDay(visibleItems, today);
     final now = DateTime.now();
     final nextEvent = todayItems.firstWhere(
         (i) => i.kind == ItemKind.event && i.startAt != null && i.startAt!.isAfter(now),
         orElse: () => todayItems.firstWhere((i) => i.kind == ItemKind.event,
-            orElse: () => items.isNotEmpty ? items.first : ScheduleItem.create(
+            orElse: () => visibleItems.isNotEmpty ? visibleItems.first : ScheduleItem.create(
                 kind: ItemKind.event, title: '暂无日程', calendarId: 'local_work')));
-    final Widget? rightPanel = _view == AppView.calendar && width >= 1280
+    final Widget? rightPanel = view == AppView.calendar && width >= 1280
         ? Container(
             padding: const EdgeInsets.all(16),
             color: c.surface,
@@ -229,18 +271,18 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         : null;
 
     return AdaptiveScaffold(
-      view: _view,
-      onViewChanged: (v) => setState(() => _view = v),
+      view: view,
+      onViewChanged: (v) => ref.read(appViewProvider.notifier).state = v,
       onQuickAdd: () {
-        if (_view == AppView.contacts) {
+        if (view == AppView.contacts) {
           showContactEditorDialog(context);
         } else {
-          _openEditor(kind: _view == AppView.tasks ? ItemKind.task : ItemKind.event);
+          _openEditor(kind: view == AppView.tasks ? ItemKind.task : ItemKind.event);
         }
       },
-      title: _titleText(),
+      title: _titleText(view),
       rightPanel: rightPanel,
-      calendarMode: _view == AppView.calendar ? _calendarMode : null,
+      calendarMode: view == AppView.calendar ? _calendarMode : null,
       onCalendarModeChanged: (m) => setState(() => _calendarMode = m),
       anchor: _anchor,
       onToday: () => setState(() => _anchor = DateTime.now()),
@@ -249,7 +291,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       searchQuery: _query,
       onSearchChanged: (q) => setState(() => _query = q),
       actions: [
-        if (_view == AppView.timeline)
+        if (view == AppView.timeline)
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: DropdownButton<int>(

@@ -163,7 +163,7 @@ class AdaptiveScaffold extends ConsumerWidget {
                       if (!isPad) ...[
                         const SizedBox(width: 10),
                         Expanded(child: Text('神奇日程', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: c.text))),
-                        Text('v0.0.3', style: TextStyle(fontSize: 10, color: c.textSub)),
+                        Text('v0.0.4', style: TextStyle(fontSize: 10, color: c.textSub)),
                       ],
                     ],
                   ),
@@ -189,9 +189,9 @@ class AdaptiveScaffold extends ConsumerWidget {
                         onTap: () => onViewChanged(v),
                       ),
                     ),
-                  const Spacer(),
-                  _CalendarLegend(c: c, compact: isPad),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
+                  Expanded(child: _CalendarLegend(c: c, compact: isPad)),
+                  const SizedBox(height: 8),
                   _SyncBadge(c: c, compact: isPad, state: syncState, lastSyncAt: latestSync),
                 ],
               ),
@@ -413,11 +413,8 @@ class _CalendarLegend extends ConsumerWidget {
   const _CalendarLegend({required this.c, required this.compact});
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final cals = (ref.watch(calendarsProvider).value ?? [])
-        .where((cal) => cal['kind'] == 'event')
-        .take(5)
-        .toList();
     if (compact) return const SizedBox.shrink();
+    final cals = ref.watch(calendarsProvider).value ?? const <Map<String, Object?>>[];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -441,39 +438,67 @@ class _CalendarLegend extends ConsumerWidget {
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        for (final cal in cals)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: InkWell(
-              onTap: () => ref.read(calendarActionsProvider).toggleVisible(
-                  cal['id'] as String, (cal['visible'] as int? ?? 1) == 0),
-              child: Row(
-                children: [
-                  Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: c.calendarColor(cal['color_hex'] as String?, 0),
-                      )),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      cal['name'] as String,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 12,
-                          color: (cal['visible'] as int? ?? 1) == 1 ? c.text : c.textSub),
-                    ),
+        const SizedBox(height: 6),
+        Expanded(
+          child: cals.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text('暂无日历清单', style: TextStyle(fontSize: 11, color: c.textSub)),
+                )
+              : Scrollbar(
+                  child: ListView.builder(
+                    key: const Key('calendar-legend-list'),
+                    padding: EdgeInsets.zero,
+                    primary: false,
+                    itemExtent: 30,
+                    itemCount: cals.length,
+                    itemBuilder: (context, index) {
+                      final cal = cals[index];
+                      final visible = (cal['visible'] as int? ?? 1) == 1;
+                      final isTask = cal['kind'] == 'task';
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () => ref
+                            .read(calendarActionsProvider)
+                            .toggleVisible(cal['id'] as String, !visible),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 10,
+                              height: 10,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: c.calendarColor(cal['color_hex'] as String?, 0),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            if (isTask) ...[
+                              Icon(Icons.checklist, size: 11, color: c.textSub),
+                              const SizedBox(width: 3),
+                            ],
+                            Expanded(
+                              child: Text(
+                                cal['name'] as String,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: visible ? c.text : c.textSub,
+                                  decoration: visible ? null : TextDecoration.lineThrough,
+                                ),
+                              ),
+                            ),
+                            if (visible)
+                              Icon(Icons.check, size: 13, color: c.success)
+                            else
+                              Icon(Icons.circle_outlined, size: 11, color: c.divider),
+                          ],
+                        ),
+                      );
+                    },
                   ),
-                  if ((cal['visible'] as int? ?? 1) == 1)
-                    Icon(Icons.check, size: 13, color: c.success),
-                ],
-              ),
-            ),
-          ),
+                ),
+        ),
       ],
     );
   }

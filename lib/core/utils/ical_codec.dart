@@ -27,6 +27,7 @@ class ICalCodec {
       ..writeln('BEGIN:${isEvent ? 'VEVENT' : 'VTODO'}')
       ..writeln('UID:${item.uid}')
       ..writeln('DTSTAMP:${_utcStamp(item.createdAt)}')
+      ..writeln('LAST-MODIFIED:${_utcStamp(item.updatedAt)}')
       ..writeln('SUMMARY:${_escape(item.title)}')
       ..writeln('DESCRIPTION:${_escape(item.description)}');
     if (item.location.isNotEmpty) buf.writeln('LOCATION:${_escape(item.location)}');
@@ -114,7 +115,9 @@ class ICalCodec {
         rrule: props['RRULE'],
         parentUid: props['RELATED-TO'],
         createdAt: _parseDate(props['DTSTAMP'], props['DTSTAMP_PARAMS']) ?? now,
-        updatedAt: _parseDate(props['LAST-MODIFIED'], props['LAST-MODIFIED_PARAMS']) ?? now,
+        updatedAt: _parseDate(props['LAST-MODIFIED'], props['LAST-MODIFIED_PARAMS']) ??
+            _parseDate(props['DTSTAMP'], props['DTSTAMP_PARAMS']) ??
+            now,
         alarmMinutes: alarms.isEmpty ? const [] : List.unmodifiable(alarms),
       ));
     }

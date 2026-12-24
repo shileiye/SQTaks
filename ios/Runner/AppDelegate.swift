@@ -1,6 +1,7 @@
 import Flutter
 import UIKit
 import EventKit
+import Contacts
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -90,8 +91,181 @@ final class NativeCalendarBridge {
                     result(true)
                 } catch { result(false) }
             } else { result(false) }
+        case "requestContactsPermission":
+            CNContactStore().requestAccess(for: .contacts) { granted, _ in
+                DispatchQueue.main.async { result(granted) }
+            }
+        case "fetchContacts":
+            fetchSystemContacts(result)
+        case "upsertContact":
+            guard let args = call.arguments as? [String: Any] else { return result(nil) }
+            upsertSystemContact(args, result)
         default:
             result(FlutterMethodNotImplemented)
+        }
+    }
+
+    // MARK: - 系统通讯录（Contacts）双向桥接
+
+    private var contactKeys: [CNKeyDescriptor] {
+        [
+            CNContactIdentifierKey as CNKeyDescriptor,
+            CNContactGivenNameKey as CNKeyDescriptor,
+            CNContactFamilyNameKey as CNKeyDescriptor,
+            CNContactOrganizationNameKey as CNKeyDescriptor,
+            CNContactJobTitleKey as CNKeyDescriptor,
+            CNContactPhoneNumbersKey as CNKeyDescriptor,
+            CNContactEmailAddressesKey as CNKeyDescriptor,
+            CNContactBirthdayKey as CNKeyDescriptor,
+        ]
+    }
+
+    private func contactLabel(_ label: String?, phone: Bool) -> String {
+        if label == CNLabelWork { return "work" }
+        if label == CNLabelHome { return "home" }
+        return phone ? "cell" : "other"
+    }
+
+    private func birthdayString(_ comps: DateComponents?) -> String? {
+        guard let c = comps, let m = c.month, let d = c.day else { return nil }
+        if let y = c.year { return String(format: "%04d-%02d-%02d", y, m, d) }
+        return String(format: "--%02d-%02d", m, d)
+    }
+
+    private func parseBirthday(_ raw: String) -> DateComponents? {
+        let s = raw.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("--") {
+            let digits = s.dropFirst(2).replacingOccurrences(of: "-", with: "")
+            guard digits.count == 4, let m = Int(digits.prefix(2)), let d = Int(digits.suffix(2)) else { return nil }
+            var c = DateComponents(); c.month = m; c.day = d; return c
+        }
+        let digits = s.replacingOccurrences(of: "-", with: "")
+        if digits.count == 8, let y = Int(digits.prefix(4)),
+           let m = Int(digits.dropFirst(4).prefix(2)),
+           let d = Int(digits.suffix(2)) {
+            var c = DateComponents(); c.year = y; c.month = m; c.day = d; return c
+        }
+        return nil
+    }
+
+    private func fetchSystemContacts(_ result: @escaping FlutterResult) {
+        let store = CNContactStore()
+        let status = CNContactStore.authorizationStatus(for: .contacts)
+        if status == .denied || status == .restricted {
+            return result(FlutterError(code: "PERMISSION", message: "Contacts permission denied", details: nil))
+        }
+        var list: [[String: Any]] = []
+        let request = CNContactFetchRequest(keysToFetch: contactKeys)
+        request.sortOrder = .userDefault
+        do {
+            try store.enumerateContacts(with: request) { c, _ in
+                let phones: [[String: Any]] = c.phoneNumbers.map { item in
+                    ["value": item.value.stringValue, "type": self.contactLabel(item.label, phone: true)]
+                }
+                let emails: [[String: Any]] = c.emailAddresses.map { item in
+                    ["value": item.value as String, "type": self.contactLabel(item.label, phone: false)]
+                }
+                let name = [c.familyName, c.givenName].filter { !$0.isEmpty }.joined()
+                var item: [String: Any] = [
+                    "id": c.identifier,
+                    "displayName": name.isEmpty ? c.organizationName : name,
+                    "givenName": c.givenName,
+                    "familyName": c.familyName,
+                    "phones": phones,
+                    "emails": emails,
+                    "company": c.organizationName,
+                    "title": c.jobTitle,
+                    "note": "",
+                    "updatedAt": NSNull(),
+                ]
+                if let b = self.birthdayString(c.birthday) {
+                    item["birthday"] = b
+                } else {
+                    item["birthday"] = NSNull()
+                }
+                list.append(item)
+            }
+            result(list)
+        } catch {
+            result(FlutterError(code: "CONTACTS_FETCH", message: error.localizedDescription, details: nil))
+        }
+    }
+
+    private func applySystemContact(_ c: CNMutableContact, _ args: [String: Any]) {
+        let displayName = (args["displayName"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let given = (args["givenName"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let family = (args["familyName"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        if !given.isEmpty || !family.isEmpty {
+            c.givenName = given
+            c.familyName = family
+        } else if !displayName.isEmpty {
+            c.givenName = displayName
+            c.familyName = ""
+        }
+        c.organizationName = args["company"] as? String ?? ""
+        c.jobTitle = args["title"] as? String ?? ""
+        var phones: [CNLabeledValue<CNPhoneNumber>] = []
+        for raw in (args["phones"] as? [[String: Any]] ?? []) {
+            let v = (raw["value"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            if v.isEmpty { continue }
+            let type = raw["type"] as? String ?? "cell"
+            let label = type == "work" ? CNLabelWork : (type == "home" ? CNLabelHome : CNLabelPhoneNumberMobile)
+            phones.append(CNLabeledValue(label: label, value: CNPhoneNumber(stringValue: v)))
+        }
+        c.phoneNumbers = phones
+        var emails: [CNLabeledValue<NSString>] = []
+        for raw in (args["emails"] as? [[String: Any]] ?? []) {
+            let v = (raw["value"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            if v.isEmpty { continue }
+            let type = raw["type"] as? String ?? "home"
+            let label = type == "work" ? CNLabelWork : (type == "home" ? CNLabelHome : CNLabelOther)
+            emails.append(CNLabeledValue(label: label, value: v as NSString))
+        }
+        c.emailAddresses = emails
+        if let b = args["birthday"] as? String, let comps = parseBirthday(b) {
+            c.birthday = comps
+        } else {
+            c.birthday = nil
+        }
+    }
+
+    private func upsertSystemContact(_ args: [String: Any], _ result: @escaping FlutterResult) {
+        let store = CNContactStore()
+        let save = CNSaveRequest()
+        var target: CNMutableContact
+        var isExisting = false
+        if let nid = args["nativeId"] as? String, !nid.isEmpty,
+           let existing = try? store.unifiedContact(withIdentifier: nid, keysToFetch: contactKeys),
+           let mutable = existing.mutableCopy() as? CNMutableContact {
+            target = mutable
+            save.update(target)
+            isExisting = true
+        } else {
+            target = CNMutableContact()
+            save.add(target, toContainerWithIdentifier: nil)
+        }
+        applySystemContact(target, args)
+        do {
+            try store.execute(save)
+            if isExisting {
+                result(target.identifier)
+            } else if !target.identifier.isEmpty {
+                result(target.identifier)
+            } else {
+                let phone = (args["phones"] as? [[String: Any]] ?? []).compactMap { $0["value"] as? String }.first ?? ""
+                let name = (args["displayName"] as? String ?? "")
+                let predicate = phone.isEmpty
+                    ? CNContact.predicateForContacts(matchingName: name)
+                    : CNContact.predicateForContacts(matching: CNPhoneNumber(stringValue: phone))
+                let found = (try? store.unifiedContacts(matching: predicate, keysToFetch: contactKeys)) ?? []
+                if let id = found.first?.identifier {
+                    result(id)
+                } else {
+                    result(nil)
+                }
+            }
+        } catch {
+            result(FlutterError(code: "CONTACTS_SAVE", message: error.localizedDescription, details: nil))
         }
     }
 

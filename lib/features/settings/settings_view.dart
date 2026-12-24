@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/database/app_database.dart';
 import '../../core/notifications/notification_service.dart';
+import '../../core/platform/desktop_integration.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../calendars/calendar_lists_dialog.dart';
@@ -77,6 +78,28 @@ class SettingsView extends ConsumerWidget {
               value: settings['background_enabled'] != '0', c: c,
               onChanged: (v) => actions.updateSetting('background_enabled', v ? '1' : '0')),
         ]),
+        if (DesktopIntegration.isDesktop)
+          _Section(title: '启动与后台', c: c, children: [
+            _SwitchRow(
+                title: '关闭窗口时最小化到托盘',
+                subtitle: '开启后点击关闭仅隐藏到托盘，后台继续同步与提醒；左键托盘恢复原页面，右键可设置或退出',
+                value: settings['close_to_tray'] != '0',
+                c: c,
+                onChanged: (v) => actions.updateSetting('close_to_tray', v ? '1' : '0')),
+            _SwitchRow(
+                title: '开机启动',
+                subtitle: '登录系统后自动以 --autostart 启动到托盘，不弹出主窗口',
+                value: settings['autostart'] == '1',
+                c: c,
+                onChanged: (v) => _toggleDesktop(context, ref, 'autostart', v)),
+            if (DesktopIntegration.isWindows)
+              _SwitchRow(
+                  title: '后台同步服务（无需打开主界面）',
+                  subtitle: '注册 Windows 计划任务，登录后在后台常驻并按同步策略定时同步；与「开机启动」互斥',
+                  value: settings['background_service'] == '1',
+                  c: c,
+                  onChanged: (v) => _toggleDesktop(context, ref, 'background_service', v)),
+          ]),
         _Section(title: '通知与锁屏', c: c, children: [
           _SwitchRow(title: '启用定时通知', subtitle: '按条目提醒时间在后台准点触发',
               value: settings['notifications_enabled'] != '0', c: c,
@@ -120,7 +143,7 @@ class SettingsView extends ConsumerWidget {
           ]),
         ]),
         const SizedBox(height: 20),
-        Text('神奇日程管理 v0.0.3 · 本地优先 · SQLite 统一存储',
+        Text('神奇日程管理 v0.0.4 · 本地优先 · SQLite 统一存储',
             textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: c.textSub)),
       ],
     );
@@ -197,4 +220,42 @@ class _SwitchRow extends StatelessWidget {
           Switch(value: value, onChanged: onChanged),
         ]),
       );
+}
+
+
+Future<void> _toggleDesktop(BuildContext context, WidgetRef ref, String key, bool value) async {
+  final actions = ref.read(itemActionsProvider);
+  final current = ref.read(settingsProvider).value ?? const <String, String>{};
+  try {
+    if (key == 'autostart') {
+      if (value && current['background_service'] == '1') {
+        final off = await DesktopIntegration.instance.setBackgroundService(false);
+        if (off.ok) await actions.updateSetting('background_service', '0');
+      }
+      final res = await DesktopIntegration.instance.setAutoStart(value);
+      if (res.ok) {
+        await actions.updateSetting('autostart', value ? '1' : '0');
+        return;
+      }
+      if (context.mounted) _showSettingError(context, '开机启动设置失败：${res.message ?? '未知错误'}');
+    } else if (key == 'background_service') {
+      if (value && current['autostart'] == '1') {
+        final off = await DesktopIntegration.instance.setAutoStart(false);
+        if (off.ok) await actions.updateSetting('autostart', '0');
+      }
+      final res = await DesktopIntegration.instance.setBackgroundService(value);
+      if (res.ok) {
+        await actions.updateSetting('background_service', value ? '1' : '0');
+        return;
+      }
+      if (context.mounted) _showSettingError(context, '后台同步服务设置失败：${res.message ?? '未知错误'}');
+    }
+  } catch (e) {
+    if (context.mounted) _showSettingError(context, '设置失败：$e');
+  }
+}
+
+void _showSettingError(BuildContext context, String message) {
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
 }

@@ -9,9 +9,12 @@ import '../models/schedule_item.dart';
 import '../notifications/notification_service.dart';
 import '../sync/contact_schedule_sync.dart';
 import '../sync/sync_engine.dart';
+import '../sync/system_contact_sync.dart';
 
 final dbProvider = Provider<AppDatabase>((ref) => AppDatabase.instance);
 final syncEngineProvider = Provider<SyncEngine>((ref) => SyncEngine());
+final systemContactSyncProvider =
+    Provider<SystemContactSyncService>((ref) => SystemContactSyncService());
 
 /// 同步版本号：每次同步/本地变更后递增，驱动所有数据 Provider 刷新。
 final syncRevisionProvider = StateProvider<int>((ref) => 0);
@@ -82,17 +85,38 @@ class SyncController extends Notifier<SyncState> {
 
   void _invalidateAll() {
     ref.read(syncRevisionProvider.notifier).state++;
-    ref.invalidate(settingsProvider);
   }
 
-  /// 实时同步：本地变更立即落库并刷新界面后，防抖 300ms 将变更推送到所有远端同步源。
-  /// [beforeSync] 用于先完成与本次变更直接相关的远端元数据操作（如 MKCALENDAR / PROPPATCH / DELETE）。
+  /// 增删改实时同步：本地落库并刷新界面后排队。
+  /// - 实时同步模式：防抖 300ms 推送全部远端同步源；
+  /// - 定时同步模式：仅入队，等到下一个定时周期或手动同步时执行。
+  /// [beforeSync] 用于远端元数据操作（如 MKCALENDAR / PROPPATCH / DELETE）。
   void triggerRealtime({Future<void> Function()? beforeSync}) {
     if (beforeSync != null) _preTasks.add(beforeSync);
+    unawaited(_scheduleRealtimeIfAllowed());
+  }
+
+  Future<void> _scheduleRealtimeIfAllowed() async {
+    String mode = 'realtime';
+    try {
+      mode = await AppDatabase.instance.getSetting('sync_mode', 'realtime');
+    } catch (_) {}
+    if (mode == 'scheduled') return;
     _timer?.cancel();
     _timer = Timer(const Duration(milliseconds: 300), () {
       unawaited(_runRealtime());
     });
+  }
+
+  Future<void> _drainPreTasks(List<String> messages) async {
+    while (_preTasks.isNotEmpty) {
+      final task = _preTasks.removeAt(0);
+      try {
+        await task();
+      } catch (e) {
+        messages.add('$e');
+      }
+    }
   }
 
   Future<void> _runRealtime() async {
@@ -106,14 +130,7 @@ class SyncController extends Notifier<SyncState> {
     final engine = ref.read(syncEngineProvider);
     final messages = <String>[];
     try {
-      while (_preTasks.isNotEmpty) {
-        final task = _preTasks.removeAt(0);
-        try {
-          await task();
-        } catch (e) {
-          messages.add('$e');
-        }
-      }
+      await _drainPreTasks(messages);
       final accounts = await AppDatabase.instance.getSyncAccounts();
       final enabled = accounts.where((a) => (a['enabled'] as int? ?? 1) == 1).toList();
       for (final acc in enabled) {
@@ -155,14 +172,27 @@ class SyncController extends Notifier<SyncState> {
     if (_syncing) return;
     _syncing = true;
     state = SyncState(running: true, message: '正在同步…', lastRun: state.lastRun);
+    final messages = <String>[];
     try {
+      await _drainPreTasks(messages);
       final result = await ref.read(syncEngineProvider).syncAll();
-      state = SyncState(running: false, message: result.toString(), lastRun: DateTime.now());
+      messages.add(result.toString());
+      state = SyncState(running: false, message: messages.join('\n'), lastRun: DateTime.now());
     } finally {
       _syncing = false;
       _invalidateAll();
       unawaited(NotificationService.instance.scheduleUpcomingAlarms());
     }
+  }
+
+  /// 同步手机系统通讯录：系统 ↔ 软件（随后触发 CardDAV 实时同步，使系统联系人进入云端）。
+  Future<SystemContactSyncResult> syncSystemContacts() async {
+    final result = await ref.read(systemContactSyncProvider).sync();
+    if (result.ok) {
+      ref.read(syncRevisionProvider.notifier).state++;
+      triggerRealtime();
+    }
+    return result;
   }
 
   Future<void> syncOne(Map<String, Object?> account) async {

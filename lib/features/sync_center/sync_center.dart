@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/database/app_database.dart';
 import '../../core/platform/native_calendar.dart';
+import '../../core/platform/native_contacts.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/sync/sync_engine.dart';
 import '../../core/theme/app_theme.dart';
@@ -20,6 +21,7 @@ class SyncCenterView extends ConsumerWidget {
     final c = colorsOf(context);
     final accounts = ref.watch(syncAccountsProvider).value ?? [];
     final sync = ref.watch(syncControllerProvider);
+    final settings = ref.watch(settingsProvider).value ?? const <String, String>{};
 
     return ListView(
       padding: const EdgeInsets.all(20),
@@ -59,6 +61,8 @@ class SyncCenterView extends ConsumerWidget {
             child: Text(sync.message!, style: TextStyle(fontSize: 12, color: c.text)),
           ),
         ],
+        const SizedBox(height: 16),
+        _SyncPolicyCard(c: c, settings: settings),
         const SizedBox(height: 20),
         Text('已配置同步源 (${accounts.length})', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
         const SizedBox(height: 4),
@@ -122,7 +126,9 @@ class SyncCenterView extends ConsumerWidget {
                 label: const Text('启用系统日历双向同步')),
           ],
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 20),
+        _SystemContactsCard(c: c),
+        const SizedBox(height: 20),
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
@@ -400,4 +406,165 @@ void _showAddDialog(BuildContext context, WidgetRef ref, String preset) async {
     }
   }
   unawaited(ref.read(syncControllerProvider.notifier).syncOne(account));
+}
+
+
+class _SyncPolicyCard extends ConsumerWidget {
+  final ScheduleColors c;
+  final Map<String, String> settings;
+  const _SyncPolicyCard({required this.c, required this.settings});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = settings['sync_mode'] == 'scheduled' ? 'scheduled' : 'realtime';
+    final interval = int.tryParse(settings['sync_interval_minutes'] ?? '15') ?? 15;
+    final options = <int>[1, 5, 15, 30, 60, 120, 360, 720, 1440];
+    if (!options.contains(interval)) {
+      options.add(interval);
+      options.sort();
+    }
+    final actions = ref.read(itemActionsProvider);
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+          color: c.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.divider)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.tune, size: 18, color: c.primary),
+              const SizedBox(width: 8),
+              Text('同步策略', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
+              const Spacer(),
+              Text(mode == 'scheduled' ? '定时同步' : '实时同步',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.primary)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(
+                  value: 'realtime',
+                  label: Text('实时同步'),
+                  icon: Icon(Icons.bolt, size: 16)),
+              ButtonSegment(
+                  value: 'scheduled',
+                  label: Text('定时同步'),
+                  icon: Icon(Icons.schedule, size: 16)),
+            ],
+            selected: {mode},
+            onSelectionChanged: (selection) async {
+              final next = selection.first;
+              await actions.updateSetting('sync_mode', next);
+              if (next == 'realtime') {
+                ref.read(syncControllerProvider.notifier).triggerRealtime();
+              }
+            },
+          ),
+          const SizedBox(height: 10),
+          Text(
+            mode == 'realtime'
+                ? '本地新增、修改、删除成功后 300ms 防抖立即推送到所有同步源，并按下方间隔定时轮询远端，保证多端一致。'
+                : '本地修改立即保存并刷新界面，但仅在下方间隔到达或手动「立即全部同步」时统一推送与拉取。',
+            style: TextStyle(fontSize: 11, color: c.textSub, height: 1.45),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('同步间隔（定时 / 轮询）',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text)),
+                    Text('应用隐藏到托盘或后台服务运行时同样生效',
+                        style: TextStyle(fontSize: 10, color: c.textSub)),
+                  ],
+                ),
+              ),
+              DropdownButton<int>(
+                value: interval,
+                underline: const SizedBox.shrink(),
+                style: TextStyle(fontSize: 12, color: c.text),
+                items: [
+                  for (final m in options)
+                    DropdownMenuItem(
+                      value: m,
+                      child: Text(m >= 60 && m % 60 == 0 ? '每 ${m ~/ 60} 小时' : '每 $m 分钟'),
+                    ),
+                ],
+                onChanged: (v) async {
+                  if (v == null) return;
+                  await actions.updateSetting('sync_interval_minutes', '$v');
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SystemContactsCard extends ConsumerStatefulWidget {
+  final ScheduleColors c;
+  const _SystemContactsCard({required this.c});
+
+  @override
+  ConsumerState<_SystemContactsCard> createState() => _SystemContactsCardState();
+}
+
+class _SystemContactsCardState extends ConsumerState<_SystemContactsCard> {
+  bool _busy = false;
+
+  Future<void> _sync() async {
+    setState(() => _busy = true);
+    final result = await ref.read(syncControllerProvider.notifier).syncSystemContacts();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result.toString())));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.c;
+    final supported = NativeContactsBridge.instance.isSupported;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+          color: c.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.divider)),
+      child: Row(
+        children: [
+          Icon(Icons.contacts_outlined, size: 20, color: c.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('系统通讯录（本机）',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
+                const SizedBox(height: 3),
+                Text(
+                  supported
+                      ? '双向同步本机通讯录：系统联系人导入软件并经 CardDAV 同步到云端；软件联系人写回系统通讯录并自动去重。'
+                      : '仅 Android / iOS 支持同步本机通讯录；桌面端请使用 CardDAV 同步。',
+                  style: TextStyle(fontSize: 11, color: c.textSub, height: 1.4),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          FilledButton.tonalIcon(
+            onPressed: supported && !_busy ? _sync : null,
+            icon: _busy
+                ? const SizedBox(
+                    width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.sync_alt, size: 18),
+            label: Text(_busy ? '同步中…' : '同步系统通讯录'),
+          ),
+        ],
+      ),
+    );
+  }
 }

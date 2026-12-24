@@ -162,6 +162,8 @@ class Contact {
   final bool syncEvents;
   final int version;
   final bool deleted;
+  final String? nativeId;
+  final String? nativeSyncHash;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -184,6 +186,8 @@ class Contact {
     this.syncEvents = true,
     this.version = 1,
     this.deleted = false,
+    this.nativeId,
+    this.nativeSyncHash,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -255,6 +259,10 @@ class Contact {
     bool? syncEvents,
     int? version,
     bool? deleted,
+    String? nativeId,
+    bool clearNativeId = false,
+    String? nativeSyncHash,
+    bool clearNativeSyncHash = false,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -277,6 +285,8 @@ class Contact {
       syncEvents: syncEvents ?? this.syncEvents,
       version: version ?? this.version,
       deleted: deleted ?? this.deleted,
+      nativeId: clearNativeId ? null : (nativeId ?? this.nativeId),
+      nativeSyncHash: clearNativeSyncHash ? null : (nativeSyncHash ?? this.nativeSyncHash),
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -301,6 +311,8 @@ class Contact {
         'sync_events': syncEvents ? 1 : 0,
         'version': version,
         'deleted': deleted ? 1 : 0,
+        'native_id': nativeId,
+        'native_sync_hash': nativeSyncHash,
         'created_at': createdAt.millisecondsSinceEpoch,
         'updated_at': updatedAt.millisecondsSinceEpoch,
       };
@@ -345,6 +357,8 @@ class Contact {
       syncEvents: (m['sync_events'] as int? ?? 1) == 1,
       version: m['version'] as int? ?? 1,
       deleted: (m['deleted'] as int? ?? 0) == 1,
+      nativeId: m['native_id'] as String?,
+      nativeSyncHash: m['native_sync_hash'] as String?,
       createdAt: ms(m['created_at']),
       updatedAt: ms(m['updated_at']),
     );

@@ -6,6 +6,8 @@
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>NSContactsUsageDescription</key>
+	<string>用于将系统通讯录中的联系人同步到神奇日程管理及 CardDAV 服务器，并将联系人写回系统通讯录。</string>
 	<key>CFBundleDisplayName</key>
 	<string>神奇日程管理</string>
 	<key>NSCalendarsUsageDescription</key>

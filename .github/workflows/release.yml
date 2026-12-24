@@ -15,8 +15,8 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.0.3'
-  APP_BUILD: '3'
+  APP_VERSION: '0.0.4'
+  APP_BUILD: '4'
 
 jobs:
   test:
@@ -131,7 +131,7 @@ jobs:
             本地优先、跨平台日程与任务管理器首个可测试版本。
 
             ### 下载
-            - **Windows 桌面版（x64）**：`SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip`，解压后运行 `magic_schedule.exe`
+            - **Windows 桌面版（x64）**：`SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip`，解压后运行 `SQTaks.exe`
             - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装（使用 debug 签名，仅供测试）
 
             ### 主要功能
@@ -143,6 +143,12 @@ jobs:
             - 新增联系人模块：完整 CRUD、群晖 CardDAV 双向同步（vCard 3.0 写 / 3.0+4.0 读）
             - 联系人生日与事件可开关同步到日程，生成每年全天事件（专用「生日与纪念日」日历）
             - 系统原生日历双向同步（Windows / Android / macOS / iOS）
+            - 桌面托盘：关闭最小化到托盘（可配置），左键恢复关闭前页面，右键菜单（打开软件/软件设置/同步设置/退出软件）
+            - Windows 可执行文件更名为 SQTaks.exe；支持开机启动与后台同步服务（计划任务）
+            - 同步策略：实时同步 / 定时同步（可配置 1–1440 分钟间隔）；增删改成功实时同步
+            - 首次同步去重：日程/任务内容指纹（标题+时间+提醒等 SHA-256）与更新时间最新优先合并；联系人按姓名/电话/邮箱综合特征去重
+            - 手机系统通讯录双向同步（系统 → 软件 → CardDAV；软件 → 系统通讯录，native_id 防重复）
+            - 左侧「我的日历」滚动展示全部清单；禁用清单后日历/日程/任务/时间线/今日聚焦均不显示其内容
             - 定时通知与锁屏通知、后台周期同步
           files: |
             dist/SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip

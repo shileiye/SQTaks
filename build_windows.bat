@@ -33,7 +33,7 @@ if errorlevel 1 goto :error
 echo.
 echo =========================================================
 echo  构建成功！
-echo  可执行文件：build\windows\x64\runner\Release\magic_schedule.exe
+echo  可执行文件：build\windows\x64\runner\Release\SQTaks.exe
 echo  完整分发目录：build\windows\x64\runner\Release\
 echo  可将整个 Release 目录压缩后交给人工测试。
 echo =========================================================

@@ -2,14 +2,31 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app.dart';
 import 'core/database/app_database.dart';
 import 'core/notifications/notification_service.dart';
+import 'core/platform/desktop_shell_service.dart';
 
-Future<void> main() async {
+Future<bool> _detectStartHidden(List<String> args) async {
+  if (args.any((a) => a == '--autostart' || a == '--hidden')) return true;
+  if (!Platform.isWindows && !Platform.isMacOS && !Platform.isLinux) return false;
+  // 兜底：部分平台未向 Dart main 注入参数时，通过原生桥接读取启动命令行
+  try {
+    final raw = await const MethodChannel('com.magicschedule/native_calendar')
+        .invokeMethod<String>('launchArgs');
+    if (raw != null && raw.isNotEmpty) {
+      final lower = raw.toLowerCase();
+      if (lower.contains('--autostart') || lower.contains('--hidden')) return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   FlutterError.onError = (details) {
     FlutterError.presentError(details);
@@ -19,6 +36,9 @@ Future<void> main() async {
     debugPrint('[MagicSchedule] Platform error: $error\n$stack');
     return true;
   };
+
+  final startHidden = await _detectStartHidden(args);
+  DesktopShellService.instance.startHiddenRequested = startHidden;
 
   // 统一 SQLite 初始化（含 WAL、外键与默认数据）；失败不阻塞界面启动，由界面展示错误态
   try {
@@ -35,7 +55,7 @@ Future<void> main() async {
     debugPrint('Notification init skipped: $e');
   }
 
-  // 桌面窗口初始化（Windows / macOS）
+  // 桌面窗口初始化（Windows / macOS / Linux）
   try {
     if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
       await windowManager.ensureInitialized();
@@ -44,10 +64,17 @@ Future<void> main() async {
         minimumSize: Size(900, 600),
         center: true,
         title: '神奇日程管理',
+        skipTaskbar: false,
       );
       await windowManager.waitUntilReadyToShow(options, () async {
-        await windowManager.show();
-        await windowManager.focus();
+        if (startHidden) {
+          // --autostart / --hidden：后台启动到托盘，不弹出主窗口
+          await windowManager.setSkipTaskbar(true);
+          await windowManager.hide();
+        } else {
+          await windowManager.show();
+          await windowManager.focus();
+        }
       });
     }
   } catch (e) {

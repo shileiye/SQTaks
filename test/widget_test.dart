@@ -4,11 +4,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:magic_schedule/app.dart';
 import 'package:magic_schedule/core/models/contact.dart';
 import 'package:magic_schedule/core/models/schedule_item.dart';
+import 'package:magic_schedule/core/navigation/navigation_provider.dart';
 import 'package:magic_schedule/core/providers/app_providers.dart';
 import 'package:magic_schedule/core/theme/app_theme.dart';
 import 'package:magic_schedule/features/calendar/calendar_view.dart';
 import 'package:magic_schedule/features/calendars/calendar_lists_dialog.dart';
 import 'package:magic_schedule/features/contacts/contacts_view.dart';
+import 'package:magic_schedule/features/sync_center/sync_center.dart';
 import 'package:magic_schedule/shared/widgets/adaptive_scaffold.dart';
 import 'package:magic_schedule/shared/widgets/common.dart';
 
@@ -224,6 +226,98 @@ void main() {
     expect(find.text('新建清单'), findsOneWidget);
   });
 
+
+  testWidgets('禁用（未勾选）清单后日历与今日聚焦不显示其条目，侧栏清单可滚动', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final today = DateTime.now();
+    ScheduleItem mk(String title, String calId, int hour) => ScheduleItem.create(
+          kind: ItemKind.event,
+          title: title,
+          calendarId: calId,
+          startAt: DateTime(today.year, today.month, today.day, hour),
+          endAt: DateTime(today.year, today.month, today.day, hour + 1),
+        );
+    final cals = <Map<String, Object?>>[
+      {'id': 'cal_visible', 'name': '可见清单', 'color_hex': '#2563EB', 'kind': 'event', 'source_type': 'local', 'visible': 1},
+      {'id': 'cal_hidden', 'name': '已禁用清单', 'color_hex': '#16806A', 'kind': 'event', 'source_type': 'local', 'visible': 0},
+      for (var i = 1; i <= 12; i++)
+        {'id': 'cal_$i', 'name': '清单$i', 'color_hex': '#C2790A', 'kind': 'event', 'source_type': 'local', 'visible': 1},
+    ];
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        settingsProvider.overrideWith(_FakeSettings.new),
+        weekStartProvider.overrideWith((ref) async => 1),
+        calendarsProvider.overrideWith((ref) async => cals),
+        itemsProvider.overrideWith((ref) async => [
+              mk('可见日程条目', 'cal_visible', 10),
+              mk('隐藏日程条目', 'cal_hidden', 11),
+            ]),
+      ],
+      child: const MagicScheduleApp(),
+    ));
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(tester.takeException(), isNull);
+    expect(find.text('可见日程条目'), findsWidgets);
+    expect(find.text('隐藏日程条目'), findsNothing);
+    final list = find.byKey(const Key('calendar-legend-list'));
+    expect(list, findsOneWidget);
+    expect(find.text('已禁用清单'), findsOneWidget);
+    await tester.drag(list, const Offset(0, -260));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('清单12'), findsOneWidget);
+  });
+
+  testWidgets('导航状态 Provider 决定当前页面（模拟托盘跳转设置页并保持）', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        appViewProvider.overrideWith((ref) => AppView.settings),
+        settingsProvider.overrideWith(_FakeSettings.new),
+        weekStartProvider.overrideWith((ref) async => 1),
+        calendarsProvider.overrideWith((ref) async => const []),
+        itemsProvider.overrideWith((ref) async => const []),
+        contactsProvider.overrideWith((ref) async => const []),
+        syncAccountsProvider.overrideWith((ref) async => const []),
+      ],
+      child: const MagicScheduleApp(),
+    ));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('外观主题'), findsOneWidget);
+    expect(find.text('启动与后台'), findsOneWidget);
+  });
+
+  testWidgets('同步中心展示同步策略与系统通讯录入口', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        settingsProvider.overrideWith(_FakeSettings.new),
+        syncAccountsProvider.overrideWith((ref) async => const []),
+      ],
+      child: MaterialApp(
+        theme: AppTheme.build('clear_sky', ThemeMode.light),
+        home: const Scaffold(body: SyncCenterView()),
+      ),
+    ));
+    await tester.pump();
+    expect(find.text('同步策略'), findsOneWidget);
+    expect(find.text('实时同步'), findsWidgets);
+    expect(find.text('定时同步'), findsWidgets);
+    expect(find.text('系统通讯录（本机）'), findsOneWidget);
+  });
 }
 
 class _SearchHost extends StatefulWidget {

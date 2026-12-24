@@ -8,11 +8,13 @@ import 'package:http/io_client.dart';
 import 'package:xml/xml.dart';
 
 import '../database/app_database.dart';
+import '../models/contact.dart';
 import '../models/schedule_item.dart';
 import '../platform/native_calendar.dart';
 import '../utils/ical_codec.dart';
 import '../utils/vcard_codec.dart';
 import 'contact_schedule_sync.dart';
+import 'dedupe.dart';
 
 enum SyncProtocol { webdav, caldav, carddav, native }
 enum SyncDirection { twoWay, pullOnly, pushOnly }
@@ -26,13 +28,15 @@ class SyncResult {
   final int pulled;
   final int pushed;
   final int conflicts;
+  final int merged;
   final String? error;
   const SyncResult(this.accountName,
-      {this.pulled = 0, this.pushed = 0, this.conflicts = 0, this.error});
+      {this.pulled = 0, this.pushed = 0, this.conflicts = 0, this.merged = 0, this.error});
   bool get ok => error == null;
   @override
   String toString() =>
-      '$accountName: 拉取 $pulled / 推送 $pushed / 冲突 $conflicts${error == null ? '' : ' · $error'}';
+      '$accountName: 拉取 $pulled / 推送 $pushed / 冲突 $conflicts'
+      '${merged > 0 ? ' / 去重合并 $merged' : ''}${error == null ? '' : ' · $error'}';
 }
 
 class _RemoteCalendar {
@@ -291,7 +295,7 @@ class SyncEngine {
       return SyncResult(name, error: '未发现任何 CalDAV 日历集合，请检查 URL 与账号权限');
     }
 
-    var pulled = 0, pushed = 0, conflicts = 0;
+    var pulled = 0, pushed = 0, conflicts = 0, merged = 0;
     final existingCals = await AppDatabase.instance.getCalendars();
     for (final remoteCal in remoteCalendars) {
       final components = remoteCal.components.toList();
@@ -347,6 +351,67 @@ class SyncEngine {
             final localChanged = existing != null && existing.updatedAt.millisecondsSinceEpoch > last;
 
             if (existing == null) {
+              final candidate = await _findFingerprintCandidate(item, localCalId, stateMap);
+              if (candidate != null) {
+                final remoteNewer = item.updatedAt.isAfter(candidate.updatedAt);
+                final candState = stateMap[candidate.uid];
+                final oldHref = candState?['remote_href'] as String?;
+                final hasOtherHref =
+                    oldHref != null && oldHref.isNotEmpty && oldHref != href;
+                if (remoteNewer) {
+                  if (hasOtherHref) {
+                    try {
+                      await client.delete(Uri.parse(oldHref),
+                          headers: {'Authorization': headers['Authorization']!});
+                    } catch (_) {}
+                  }
+                  await AppDatabase.instance.deleteItem(candidate.uid, hard: true);
+                  if (stateMap.containsKey(candidate.uid)) {
+                    await AppDatabase.instance.deleteSyncState(accountId, candidate.uid);
+                  }
+                  await AppDatabase.instance.saveItem(
+                    item.copyWith(
+                      calendarId: localCalId,
+                      createdAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+                      updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+                    ),
+                    bumpVersion: false,
+                  );
+                  await _markSynced(accountId, item.uid, remoteEtag, href: href, lastSyncedAt: nowMs);
+                  merged++;
+                  pulled++;
+                } else if (hasOtherHref) {
+                  // 本地已更新且已绑定其他远端资源：删除这个重复的远端副本
+                  try {
+                    await client.delete(Uri.parse(href),
+                        headers: {'Authorization': headers['Authorization']!});
+                  } catch (_) {}
+                  merged++;
+                } else {
+                  // 本地更新或时间相同：以本地内容覆盖该远端资源，并采用远端 UID 作为统一身份，
+                  // 避免服务器保留原 UID 导致后续重复匹配/重复写入
+                  final localToPush = candidate.copyWith(uid: item.uid, calendarId: localCalId);
+                  final putResp = await client.put(Uri.parse(href),
+                      headers: {...headers, 'Content-Type': 'text/calendar; charset=utf-8'},
+                      body: ICalCodec.encodeCalendar([localToPush]));
+                  if (putResp.statusCode >= 200 && putResp.statusCode < 300) {
+                    if (candidate.uid != item.uid) {
+                      await AppDatabase.instance.deleteItem(candidate.uid, hard: true);
+                      if (stateMap.containsKey(candidate.uid)) {
+                        await AppDatabase.instance.deleteSyncState(accountId, candidate.uid);
+                      }
+                    }
+                    await AppDatabase.instance.saveItem(localToPush, bumpVersion: false);
+                    await _markSynced(accountId, item.uid,
+                        putResp.headers['etag'] ?? remoteEtag,
+                        href: href,
+                        lastSyncedAt: candidate.updatedAt.millisecondsSinceEpoch);
+                    merged++;
+                    pushed++;
+                  }
+                }
+                continue;
+              }
               await AppDatabase.instance.saveItem(
                 item.copyWith(
                   createdAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
@@ -449,7 +514,31 @@ class SyncEngine {
         await AppDatabase.instance.markCalendarSynced(localCalId, at: nowMs);
       }
     }
-    return SyncResult(name, pulled: pulled, pushed: pushed, conflicts: conflicts);
+    return SyncResult(name, pulled: pulled, pushed: pushed, conflicts: conflicts, merged: merged);
+  }
+
+  /// 首次同步/跨 UID 兜底：按内容指纹在本地查找可能是同一条的日程或任务。
+  /// 优先当前清单的条目，其次尚无本账户同步状态的本地条目；派生事件与冲突副本不参与。
+  Future<ScheduleItem?> _findFingerprintCandidate(
+      ScheduleItem remote, String localCalId, Map<String, Object?> stateMap) async {
+    final all = await AppDatabase.instance.getItems();
+    final fp = itemFingerprint(remote);
+    final candidates = all
+        .where((c) =>
+            c.uid != remote.uid &&
+            !ContactScheduleSync.isGeneratedUid(c.uid) &&
+            !c.uid.contains('-conflict-') &&
+            (c.calendarId == localCalId || !stateMap.containsKey(c.uid)) &&
+            itemFingerprint(c) == fp)
+        .toList();
+    if (candidates.isEmpty) return null;
+    candidates.sort((a, b) {
+      final aSame = a.calendarId == localCalId ? 0 : 1;
+      final bSame = b.calendarId == localCalId ? 0 : 1;
+      if (aSame != bSame) return aSame.compareTo(bSame);
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
+    return candidates.first;
   }
 
   /// 标准 CalDAV 发现：calendar-home-set → 日历集合（含 VEVENT / VTODO 能力）。
@@ -563,7 +652,7 @@ class SyncEngine {
     final stateMap = {for (final s in states) s['contact_uid'] as String: s};
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final remoteHrefs = <String>{};
-    var pulled = 0, pushed = 0, conflicts = 0;
+    var pulled = 0, pushed = 0, conflicts = 0, merged = 0;
 
     for (final r in _elements(doc, 'response')) {
       final hrefRaw = _elements(r, 'href').map((e) => e.innerText.trim()).firstOrNull;
@@ -584,6 +673,65 @@ class SyncEngine {
         final localChanged = local != null && local.updatedAt.millisecondsSinceEpoch > last;
 
         if (local == null) {
+          final candidate = await _findContactCandidate(remote);
+          if (candidate != null) {
+            final remoteNewer = remote.updatedAt.isAfter(candidate.updatedAt);
+            final candState = stateMap[candidate.uid];
+            final oldHref = candState?['remote_href'] as String?;
+            final hasOtherHref =
+                oldHref != null && oldHref.isNotEmpty && oldHref != href;
+            if (remoteNewer) {
+              if (hasOtherHref) {
+                try {
+                  await client.delete(Uri.parse(oldHref),
+                      headers: {'Authorization': headers['Authorization']!});
+                } catch (_) {}
+              }
+              await AppDatabase.instance.deleteContact(candidate.uid, hard: true);
+              if (stateMap.containsKey(candidate.uid)) {
+                await AppDatabase.instance.deleteContactSyncState(accountId, candidate.uid);
+              }
+              await AppDatabase.instance.saveContact(
+                remote.copyWith(
+                  syncBirthday: candidate.syncBirthday,
+                  syncEvents: candidate.syncEvents,
+                  createdAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+                  updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+                ),
+                bumpVersion: false,
+              );
+              await _markContactSynced(accountId, uid, etag, href, nowMs);
+              merged++;
+              pulled++;
+            } else if (hasOtherHref) {
+              try {
+                await client.delete(Uri.parse(href),
+                    headers: {'Authorization': headers['Authorization']!});
+              } catch (_) {}
+              merged++;
+            } else {
+              // 采用远端 UID 作为统一身份（服务器 PUT 可能保留原 UID），内容以较新的本地为准
+              final localToPush = candidate.copyWith(uid: uid);
+              final put = await client.put(Uri.parse(href),
+                  headers: {...headers, 'Content-Type': 'text/vcard; charset=utf-8'},
+                  body: VCardCodec.fold(VCardCodec.encode(localToPush)));
+              if (put.statusCode >= 200 && put.statusCode < 300) {
+                if (candidate.uid != uid) {
+                  await AppDatabase.instance.deleteContact(candidate.uid, hard: true);
+                  if (stateMap.containsKey(candidate.uid)) {
+                    await AppDatabase.instance.deleteContactSyncState(accountId, candidate.uid);
+                  }
+                }
+                await AppDatabase.instance.saveContact(localToPush, bumpVersion: false);
+                await _markContactSynced(accountId, uid,
+                    put.headers['etag'] ?? etag, href,
+                    candidate.updatedAt.millisecondsSinceEpoch);
+                merged++;
+                pushed++;
+              }
+            }
+            continue;
+          }
           await AppDatabase.instance.saveContact(
             remote.copyWith(
               createdAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
@@ -694,7 +842,17 @@ class SyncEngine {
 
     await ContactScheduleSync.reconcile();
     await AppDatabase.instance.markCalendarSynced('local_birthday', at: nowMs);
-    return SyncResult(name, pulled: pulled, pushed: pushed, conflicts: conflicts);
+    return SyncResult(name, pulled: pulled, pushed: pushed, conflicts: conflicts, merged: merged);
+  }
+
+  Future<Contact?> _findContactCandidate(Contact remote) async {
+    final all = await AppDatabase.instance.getContacts();
+    final matches = all
+        .where((c) => c.uid != remote.uid && !c.uid.contains('-conflict-') && contactMatches(c, remote))
+        .toList();
+    if (matches.isEmpty) return null;
+    matches.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return matches.first;
   }
 
   Future<void> _markContactSynced(String accountId, String uid, String etag, String href,
