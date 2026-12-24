@@ -8,6 +8,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.text.SimpleDateFormat
@@ -16,8 +17,8 @@ import java.util.Locale
 import java.util.TimeZone
 
 /** Android CalendarContract 双向同步桥接，协议与 Dart NativeCalendarBridge 一致。 */
-class NativeCalendarPlugin(private val activity: FlutterActivity) {
-    private val channel = MethodChannel(activity.flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+class NativeCalendarPlugin(private val activity: FlutterActivity, messenger: BinaryMessenger) {
+    private val channel = MethodChannel(messenger, CHANNEL)
     private var pendingPermission: MethodChannel.Result? = null
 
     companion object {

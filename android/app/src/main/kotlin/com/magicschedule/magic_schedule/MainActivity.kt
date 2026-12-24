@@ -8,7 +8,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        nativeCalendar = NativeCalendarPlugin(this)
+        nativeCalendar = NativeCalendarPlugin(this, flutterEngine.dartExecutor.binaryMessenger)
         nativeCalendar.configure()
     }
 

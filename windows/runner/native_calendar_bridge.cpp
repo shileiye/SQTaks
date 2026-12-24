@@ -3,34 +3,22 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 #include <windows.h>
-#include <winrt/Windows.ApplicationModel.Appointments.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.ApplicationModel.Appointments.h>
 
+#include <chrono>
 #include <cstdio>
 #include <sstream>
 #include <string>
+
+#pragma comment(lib, "windowsapp")
 
 using namespace winrt;
 using namespace Windows::ApplicationModel::Appointments;
 using namespace Windows::Foundation;
 
 namespace {
-
-std::string ToUtf8(const std::wstring& w) {
-  if (w.empty()) return {};
-  int size = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
-  std::string s(size - 1, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), size, nullptr, nullptr);
-  return s;
-}
-
-std::wstring ToWide(const std::string& s) {
-  if (s.empty()) return {};
-  int size = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-  std::wstring w(size - 1, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), size);
-  return w;
-}
 
 std::string EscapeIcs(const std::string& s) {
   std::string out;
@@ -97,7 +85,7 @@ DateTime ParseStamp(const std::string& raw) {
 
 AppointmentStore OpenStore() {
   return AppointmentManager::RequestStoreAsync(
-      AppointmentStoreAccessType::AppointmentsAllReadWrite).get();
+      AppointmentStoreAccessType::AppCalendarsReadWrite).get();
 }
 
 AppointmentCalendar FirstCalendar(const AppointmentStore& store) {
@@ -118,12 +106,13 @@ std::string FetchEvents(int64_t from_ms, int64_t to_ms) {
     std::string ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//MagicSchedule//Windows//ZH\r\n";
     for (uint32_t i = 0; i < appts.Size(); ++i) {
       auto a = appts.GetAt(i);
-      ics += "BEGIN:VEVENT\r\nUID:win_" + ToUtf8(a.LocalId()) + "\r\n";
+      auto end_time = a.StartTime() + a.Duration();
+      ics += "BEGIN:VEVENT\r\nUID:win_" + winrt::to_string(a.LocalId()) + "\r\n";
       ics += "DTSTART:" + Stamp(a.StartTime()) + "\r\n";
-      ics += "DTEND:" + Stamp(a.EndTime()) + "\r\n";
-      ics += "SUMMARY:" + EscapeIcs(ToUtf8(a.Subject())) + "\r\n";
-      ics += "DESCRIPTION:" + EscapeIcs(ToUtf8(a.Details())) + "\r\n";
-      ics += "LOCATION:" + EscapeIcs(ToUtf8(a.Location())) + "\r\n";
+      ics += "DTEND:" + Stamp(end_time) + "\r\n";
+      ics += "SUMMARY:" + EscapeIcs(winrt::to_string(a.Subject())) + "\r\n";
+      ics += "DESCRIPTION:" + EscapeIcs(winrt::to_string(a.Details())) + "\r\n";
+      ics += "LOCATION:" + EscapeIcs(winrt::to_string(a.Location())) + "\r\n";
       ics += "END:VEVENT\r\n";
     }
     return ics + "END:VCALENDAR\r\n";
@@ -138,13 +127,18 @@ std::string UpsertEvent(const std::string& ics) {
     auto cal = FirstCalendar(store);
     if (!cal) return "";
     Appointment appt;
-    appt.Subject(ToWide(ExtractIcs(ics, "SUMMARY")));
-    appt.Details(ToWide(ExtractIcs(ics, "DESCRIPTION")));
-    appt.Location(ToWide(ExtractIcs(ics, "LOCATION")));
-    appt.StartTime(ParseStamp(ExtractIcs(ics, "DTSTART")));
-    appt.EndTime(ParseStamp(ExtractIcs(ics, "DTEND")));
-    cal.SaveAppointmentAsync(appt).get();
-    return "win_" + ToUtf8(appt.LocalId());
+    appt.Subject(winrt::to_hstring(ExtractIcs(ics, "SUMMARY")));
+    appt.Details(winrt::to_hstring(ExtractIcs(ics, "DESCRIPTION")));
+    appt.Location(winrt::to_hstring(ExtractIcs(ics, "LOCATION")));
+    auto start = ParseStamp(ExtractIcs(ics, "DTSTART"));
+    auto end = ParseStamp(ExtractIcs(ics, "DTEND"));
+    appt.StartTime(start);
+    auto seconds = static_cast<int64_t>((end.time_since_epoch().count() -
+                                         start.time_since_epoch().count()) / 10000000LL);
+    if (seconds <= 0) seconds = 3600;
+    appt.Duration(std::chrono::seconds(seconds));
+    auto local_id = cal.SaveAppointmentAsync(appt).get();
+    return "win_" + winrt::to_string(local_id);
   } catch (...) {
     return "";
   }
@@ -154,10 +148,10 @@ bool DeleteEvent(const std::string& uid) {
   try {
     auto store = OpenStore();
     auto id = uid.rfind("win_", 0) == 0 ? uid.substr(4) : uid;
-    auto appt = store.GetAppointmentAsync(ToWide(id)).get();
+    auto appt = store.GetAppointmentAsync(winrt::to_hstring(id)).get();
     if (!appt) return false;
     auto cal = store.GetAppointmentCalendarAsync(appt.CalendarId()).get();
-    cal.DeleteAppointmentAsync(ToWide(id)).get();
+    cal.DeleteAppointmentAsync(winrt::to_hstring(id)).get();
     return true;
   } catch (...) {
     return false;
@@ -205,6 +199,6 @@ void RegisterNativeCalendarBridge(flutter::BinaryMessenger* messenger) {
       result->NotImplemented();
     }
   });
-  // 通道对象需保持存活：由 messenger 持有 handler，这里释放包装指针是安全的。
+  // 通道对象需在引擎生命周期内保持存活。
   channel.release();
 }
