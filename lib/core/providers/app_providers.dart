@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../database/app_database.dart';
+import '../models/address_book.dart';
 import '../models/contact.dart';
 import '../models/schedule_item.dart';
 import '../notifications/notification_service.dart';
+import '../sync/auto_sync_scheduler.dart';
 import '../sync/contact_schedule_sync.dart';
 import '../sync/sync_engine.dart';
 import '../sync/system_contact_sync.dart';
@@ -15,6 +17,18 @@ final dbProvider = Provider<AppDatabase>((ref) => AppDatabase.instance);
 final syncEngineProvider = Provider<SyncEngine>((ref) => SyncEngine());
 final systemContactSyncProvider =
     Provider<SystemContactSyncService>((ref) => SystemContactSyncService());
+
+/// 定时自动同步调度器：应用级单例，按配置周期拉取远端变更并同步本地。
+final autoSyncSchedulerProvider = Provider<AutoSyncScheduler>((ref) {
+  final scheduler = AutoSyncScheduler(
+    loadSettings: () => AppDatabase.instance.allSettings(),
+    sync: () async {
+      await ref.read(syncControllerProvider.notifier).syncAll();
+    },
+  );
+  ref.onDispose(scheduler.dispose);
+  return scheduler;
+});
 
 /// 同步版本号：每次同步/本地变更后递增，驱动所有数据 Provider 刷新。
 final syncRevisionProvider = StateProvider<int>((ref) => 0);
@@ -53,6 +67,12 @@ final itemsProvider = FutureProvider<List<ScheduleItem>>((ref) async {
 final contactsProvider = FutureProvider<List<Contact>>((ref) async {
   ref.watch(syncRevisionProvider);
   return AppDatabase.instance.getContacts();
+});
+
+/// 通讯录（本地 / 系统 / CardDAV 地址簿）列表，含别名与只读标记。
+final addressBooksProvider = FutureProvider<List<Map<String, Object?>>>((ref) async {
+  ref.watch(syncRevisionProvider);
+  return AppDatabase.instance.getAddressBooks();
 });
 
 final syncAccountsProvider = FutureProvider<List<Map<String, Object?>>>((ref) async {
@@ -330,6 +350,14 @@ class CalendarActions {
     await _propagateMeta(cal);
   }
 
+  /// 设置本地别名（仅影响本机展示，不改动远端 displayname）；传空清除别名。
+  Future<void> setAlias(String id, String alias) async {
+    final trimmed = alias.trim();
+    await AppDatabase.instance
+        .updateCalendarFields(id, {'alias': trimmed.isEmpty ? null : trimmed});
+    _refresh();
+  }
+
   Future<void> _propagateMeta(Map<String, Object?>? cal, {String? oldName}) async {
     if (cal == null) return;
     final url = cal['external_url'] as String?;
@@ -386,14 +414,95 @@ class ContactActions {
   }
 
   Future<void> save(Contact contact) async {
-    final toSave = contact.id == null
+    final isNew = contact.id == null;
+    final toSave = isNew
         ? contact
         : contact.copyWith(updatedAt: DateTime.now().toUtc());
     await AppDatabase.instance.saveContact(toSave);
+    if (isNew) {
+      // 新建联系人默认归属「本地通讯录」，可再同步到其它本地/远程通讯录
+      await AppDatabase.instance.addContactToBook(toSave.uid, AddressBook.localDefaultId);
+    }
     await ContactScheduleSync.reconcile();
     _refresh();
     await NotificationService.instance.scheduleUpcomingAlarms();
     ref.read(syncControllerProvider.notifier).triggerRealtime();
+  }
+
+  /// 单个联系人：将所属通讯录替换为目标集合（增删归属，远程通讯录自动推送/删除）。
+  Future<void> setBooks(Contact contact, Set<String> targetBookIds) async {
+    final current = (await AppDatabase.instance.getContactBookIds(contact.uid)).toSet();
+    final books = await AppDatabase.instance.getAddressBooks();
+    final writable = <String>{};
+    for (final b in books) {
+      final id = b['id'] as String;
+      if (!targetBookIds.contains(id)) continue;
+      if (b['kind'] == 'carddav' && (b['read_only'] as int? ?? 0) == 1) continue;
+      writable.add(id);
+    }
+    final removed = current.difference(writable);
+    final added = writable.difference(current);
+    await AppDatabase.instance.setContactBooks(contact.uid, writable);
+    if (removed.isEmpty && added.isEmpty) return;
+    _refresh();
+    unawaited(_removeFromRemoteBooks(contact.uid, removed));
+    await _triggerMembershipSync();
+  }
+
+  /// 显式同步到通讯录：实时模式走 300ms 防抖推送；定时模式下也立即触发一次同步，
+  /// 保证「同步到通讯录」的用户操作立即生效。
+  Future<void> _triggerMembershipSync() async {
+    var mode = 'realtime';
+    try {
+      mode = await AppDatabase.instance.getSetting('sync_mode', 'realtime');
+    } catch (_) {}
+    ref.read(syncControllerProvider.notifier).triggerRealtime();
+    if (mode == 'scheduled') {
+      unawaited(ref.read(syncControllerProvider.notifier).syncAll());
+    }
+  }
+
+  /// 批量联系人：添加到指定通讯录（保留原有归属），随后同步推送到目标远程通讯录。
+  Future<int> addToBooks(List<Contact> contacts, Set<String> bookIds) async {
+    if (contacts.isEmpty || bookIds.isEmpty) return 0;
+    final books = await AppDatabase.instance.getAddressBooks();
+    final writable = <String>{};
+    for (final b in books) {
+      final id = b['id'] as String;
+      if (!bookIds.contains(id)) continue;
+      if (b['kind'] == 'carddav' && (b['read_only'] as int? ?? 0) == 1) continue;
+      writable.add(id);
+    }
+    if (writable.isEmpty) return 0;
+    var changed = 0;
+    for (final c in contacts) {
+      final current = (await AppDatabase.instance.getContactBookIds(c.uid)).toSet();
+      final missing = writable.difference(current);
+      if (missing.isEmpty) continue;
+      await AppDatabase.instance.addContactsToBooks([c.uid], missing);
+      changed++;
+    }
+    if (changed > 0) {
+      _refresh();
+      await _triggerMembershipSync();
+    }
+    return changed;
+  }
+
+  Future<void> _removeFromRemoteBooks(String uid, Set<String> bookIds) async {
+    if (bookIds.isEmpty) return;
+    final books = await AppDatabase.instance.getAddressBooks();
+    final accounts = await AppDatabase.instance.getSyncAccounts();
+    final engine = ref.read(syncEngineProvider);
+    for (final bookId in bookIds) {
+      final book = books.where((b) => b['id'] == bookId).firstOrNull;
+      if (book == null || book['kind'] != 'carddav') continue;
+      final account = accounts.where((a) => a['id'] == book['account_id']).firstOrNull;
+      if (account == null) continue;
+      try {
+        await engine.removeContactFromRemoteBook(account, bookId, uid);
+      } catch (_) {}
+    }
   }
 
   Future<void> setSyncBirthday(Contact contact, bool enabled) async {
@@ -424,5 +533,18 @@ class ContactActions {
     _refresh();
     await NotificationService.instance.scheduleUpcomingAlarms();
     ref.read(syncControllerProvider.notifier).triggerRealtime();
+  }
+}
+
+final addressBookActionsProvider = Provider<AddressBookActions>((ref) => AddressBookActions(ref));
+
+/// 通讯录（地址簿）管理：设置别名、修改颜色等本地元数据。
+class AddressBookActions {
+  final Ref ref;
+  AddressBookActions(this.ref);
+
+  Future<void> setAlias(String id, String alias) async {
+    await AppDatabase.instance.setAddressBookAlias(id, alias);
+    ref.read(syncRevisionProvider.notifier).state++;
   }
 }

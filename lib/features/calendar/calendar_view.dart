@@ -53,8 +53,11 @@ List<ScheduleItem> expandItems(List<ScheduleItem> items, DateTime from, DateTime
       out.add(i);
       continue;
     }
-    for (final occ in RRule.parse(i.rrule!).occurrences(start, from, to, max: 40)) {
-      final delta = occ.difference(DateTime(start.year, start.month, start.day));
+    final baseDate = i.allDay
+        ? DateUtilsX.allDayDate(start)
+        : DateUtilsX.localDay(start);
+    for (final occ in RRule.parse(i.rrule!).occurrences(baseDate, from, to, max: 40)) {
+      final delta = occ.difference(baseDate);
       out.add(i.copyWith(
         startAt: i.startAt?.add(delta),
         endAt: i.endAt?.add(delta),
@@ -68,14 +71,19 @@ List<ScheduleItem> expandItems(List<ScheduleItem> items, DateTime from, DateTime
 List<ScheduleItem> itemsOnDay(List<ScheduleItem> items, DateTime day) {
   final from = DateUtilsX.startOfDay(day);
   final to = DateUtilsX.endOfDay(day);
+  final localDay = DateUtilsX.localDay(day);
   final expanded = expandItems(items, from.subtract(const Duration(days: 1)), to);
   return expanded.where((i) {
-    final s = i.effectiveStart;
-    if (s == null) return false;
-    final e = i.endAt ?? s;
-    if (i.allDay && e.isAfter(s) && e.difference(s).inDays >= 1) {
-      return !s.isAfter(to) && !DateUtilsX.startOfDay(e).isAfter(from);
+    final rawStart = i.effectiveStart;
+    if (rawStart == null) return false;
+    if (i.allDay) {
+      // 全天条目按日期区间 [startDate, endDateExclusive) 判断，避免多日事件出现在结束后的所有未来日期
+      final startDate = DateUtilsX.allDayDate(rawStart);
+      final endExclusive = DateUtilsX.allDayEndExclusive(i);
+      return !localDay.isBefore(startDate) && localDay.isBefore(endExclusive);
     }
+    final s = DateUtilsX.local(rawStart);
+    final e = i.endAt != null ? DateUtilsX.local(i.endAt!) : s;
     return DateUtilsX.isBetween(s, from, to) || (e.isAfter(from) && s.isBefore(from));
   }).toList()
     ..sort((a, b) => (a.effectiveStart?.millisecondsSinceEpoch ?? 0)
@@ -217,8 +225,10 @@ class _WeekView extends StatelessWidget {
 
   Positioned _positionedEvent(BuildContext context, ScheduleItem item, int startHour,
       double hourHeight, ScheduleColors c) {
-    final s = item.effectiveStart!;
-    final e = item.endAt ?? s.add(const Duration(minutes: 30));
+    final s = DateUtilsX.local(item.effectiveStart!);
+    final e = item.endAt != null
+        ? DateUtilsX.local(item.endAt!)
+        : s.add(const Duration(minutes: 30));
     final top = ((s.hour - startHour) + s.minute / 60) * hourHeight;
     final minutes = (e.difference(s).inMinutes).clamp(20, 600);
     final h = (minutes / 60) * hourHeight - 2;
@@ -410,8 +420,10 @@ class _YearView extends StatelessWidget {
     final c = colorsOf(context);
     final counts = <int, int>{};
     for (final i in items) {
-      final d = i.effectiveStart;
-      if (d != null && d.year == anchor.year) {
+      final start = i.effectiveStart;
+      if (start == null) continue;
+      final d = i.allDay ? DateUtilsX.allDayDate(start) : DateUtilsX.localDay(start);
+      if (d.year == anchor.year) {
         counts[d.month] = (counts[d.month] ?? 0) + 1;
       }
     }

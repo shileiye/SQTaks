@@ -92,6 +92,34 @@ class ScheduleItem {
     List<int>? alarmMinutes,
   }) {
     final now = DateTime.now().toUtc();
+    DateTime? start = startAt;
+    DateTime? end = endAt;
+    if (allDay && kind == ItemKind.event) {
+      // 全天日程统一按「日历日期」存储：开始为当天 UTC 00:00，结束为排他次日 UTC 00:00
+      DateTime? dateOf(DateTime? d) {
+        if (d == null) return null;
+        final utcMidnight = d.isUtc &&
+            d.hour == 0 &&
+            d.minute == 0 &&
+            d.second == 0 &&
+            d.millisecond == 0 &&
+            d.microsecond == 0;
+        if (utcMidnight) return DateTime(d.year, d.month, d.day);
+        final l = d.toLocal();
+        return DateTime(l.year, l.month, l.day);
+      }
+
+      final startDate = dateOf(startAt ?? dueAt);
+      if (startDate != null) {
+        final endDateRaw = dateOf(endAt);
+        var endDate = endDateRaw ?? DateTime(startDate.year, startDate.month, startDate.day + 1);
+        if (!endDate.isAfter(startDate)) {
+          endDate = DateTime(startDate.year, startDate.month, startDate.day + 1);
+        }
+        start = DateTime.utc(startDate.year, startDate.month, startDate.day);
+        end = DateTime.utc(endDate.year, endDate.month, endDate.day);
+      }
+    }
     return ScheduleItem(
       uid: _uuid.v4(),
       kind: kind,
@@ -99,8 +127,8 @@ class ScheduleItem {
       description: description,
       location: location,
       calendarId: calendarId,
-      startAt: startAt?.toUtc(),
-      endAt: endAt?.toUtc(),
+      startAt: start?.toUtc(),
+      endAt: end?.toUtc(),
       dueAt: dueAt?.toUtc(),
       allDay: allDay,
       priority: priority,

@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../models/address_book.dart';
 import '../models/contact.dart';
 import '../models/schedule_item.dart';
 
@@ -14,7 +15,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
 
-  static const int schemaVersion = 4;
+  static const int schemaVersion = 5;
 
   Future<Database> get database async {
     final existing = _db;
@@ -72,6 +73,7 @@ class AppDatabase {
           CREATE TABLE calendars (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
+            alias TEXT,
             color_hex TEXT NOT NULL,
             kind TEXT NOT NULL,
             source_type TEXT NOT NULL,
@@ -147,8 +149,158 @@ class AppDatabase {
           await db.execute('ALTER TABLE contacts ADD COLUMN native_id TEXT');
           await db.execute('ALTER TABLE contacts ADD COLUMN native_sync_hash TEXT');
         }
+        if (oldV < 5) {
+          // v0.0.5：日历清单别名、通讯录（地址簿）与联系人多通讯录归属、按地址簿维度的 CardDAV 同步状态
+          await db.execute('ALTER TABLE calendars ADD COLUMN alias TEXT');
+          await _createAddressBookTables(db);
+          await db.execute('ALTER TABLE contact_sync_state RENAME TO contact_sync_state_v4');
+          await _createContactSyncStateTable(db);
+          await db.insert('settings', {'key': 'auto_sync_enabled', 'value': '1'},
+              conflictAlgorithm: ConflictAlgorithm.ignore);
+          await _migrateV5Data(db);
+        }
       },
     );
+  }
+
+  static Future<void> _createAddressBookTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS address_books (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        alias TEXT,
+        color_hex TEXT NOT NULL DEFAULT '#2563EB',
+        kind TEXT NOT NULL DEFAULT 'local',
+        account_id TEXT,
+        url TEXT,
+        read_only INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_synced_at INTEGER,
+        created_at INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS contact_books (
+        contact_uid TEXT NOT NULL,
+        book_id TEXT NOT NULL,
+        PRIMARY KEY(contact_uid, book_id)
+      )
+    ''');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_contact_books_book ON contact_books(book_id)');
+  }
+
+  static Future<void> _createContactSyncStateTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS contact_sync_state (
+        account_id TEXT NOT NULL,
+        book_id TEXT NOT NULL DEFAULT '',
+        contact_uid TEXT NOT NULL,
+        remote_etag TEXT,
+        remote_href TEXT,
+        last_synced_at INTEGER,
+        conflict_payload TEXT,
+        PRIMARY KEY(account_id, book_id, contact_uid)
+      )
+    ''');
+  }
+
+  /// v4 → v5 数据迁移：建立默认通讯录、绑定历史联系人归属、按地址簿拆分 CardDAV 同步状态。
+  static Future<void> _migrateV5Data(Database db) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.insert('address_books', {
+      'id': AddressBook.localDefaultId,
+      'name': '本地通讯录',
+      'alias': null,
+      'color_hex': '#2563EB',
+      'kind': 'local',
+      'enabled': 1,
+      'created_at': now,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    await db.insert('address_books', {
+      'id': AddressBook.systemDefaultId,
+      'name': '系统通讯录',
+      'alias': null,
+      'color_hex': '#16806A',
+      'kind': 'system',
+      'enabled': 1,
+      'created_at': now,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+
+    // 历史联系人均存在于本地；绑定过系统通讯录的额外标记系统归属
+    await db.execute(
+        "INSERT OR IGNORE INTO contact_books(contact_uid, book_id) SELECT uid, '${AddressBook.localDefaultId}' FROM contacts");
+    await db.execute(
+        "INSERT OR IGNORE INTO contact_books(contact_uid, book_id) SELECT uid, '${AddressBook.systemDefaultId}' FROM contacts WHERE native_id IS NOT NULL AND native_id != ''");
+
+    // 为每个 CardDAV 账户建立其配置地址对应的地址簿，并迁移旧同步状态与联系人归属
+    final accounts = await db.query('sync_accounts', where: 'protocol = ?', whereArgs: ['carddav']);
+    final palette = ['#7C3AED', '#C2790A', '#B45373', '#0E7490', '#2563EB'];
+    var colorIdx = 0;
+    final stateRows = await db.query('contact_sync_state_v4');
+    final statesByAccount = <String, List<Map<String, Object?>>>{};
+    for (final r in stateRows) {
+      statesByAccount.putIfAbsent(r['account_id'] as String, () => []).add(r);
+    }
+    for (final acc in accounts) {
+      final accountId = acc['id'] as String;
+      final url = (acc['base_url'] as String? ?? '').trim();
+      if (url.isEmpty) continue;
+      final bookId = AddressBook.remoteIdFor(accountId, url);
+      await db.insert('address_books', {
+        'id': bookId,
+        'name': '${acc['display_name'] ?? 'CardDAV'}',
+        'alias': null,
+        'color_hex': palette[colorIdx++ % palette.length],
+        'kind': 'carddav',
+        'account_id': accountId,
+        'url': url,
+        'read_only': 0,
+        'enabled': 1,
+        'last_synced_at': acc['last_sync_at'],
+        'created_at': now,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      // 旧版本会将本地非演示联系人推送到该 CardDAV 地址簿，迁移时保留这一归属
+      await db.execute(
+          "INSERT OR IGNORE INTO contact_books(contact_uid, book_id) SELECT uid, ? FROM contacts WHERE deleted = 0 AND uid NOT LIKE 'demo_contact_%'",
+          [bookId]);
+      for (final st in statesByAccount[accountId] ?? const <Map<String, Object?>>[]) {
+        await db.insert('contact_sync_state', {
+          'account_id': accountId,
+          'book_id': bookId,
+          'contact_uid': st['contact_uid'],
+          'remote_etag': st['remote_etag'],
+          'remote_href': st['remote_href'],
+          'last_synced_at': st['last_synced_at'],
+          'conflict_payload': st['conflict_payload'],
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+    }
+    // 非 CardDAV 账户（或地址为空的）历史记录保留空 book_id
+    for (final r in stateRows) {
+      final accId = r['account_id'] as String;
+      final hasBook = await db.query('contact_sync_state',
+          columns: ['contact_uid'],
+          where: 'account_id = ? AND contact_uid = ?',
+          whereArgs: [accId, r['contact_uid']],
+          limit: 1);
+      if (hasBook.isEmpty) {
+        await db.insert('contact_sync_state', {
+          'account_id': accId,
+          'book_id': '',
+          'contact_uid': r['contact_uid'],
+          'remote_etag': r['remote_etag'],
+          'remote_href': r['remote_href'],
+          'last_synced_at': r['last_synced_at'],
+          'conflict_payload': r['conflict_payload'],
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+    }
+    await db.execute('DROP TABLE contact_sync_state_v4');
+    // 历史数据中 PRE 版本没有 auto_sync_enabled 配置；默认开启
+    final rows = await db.query('settings', where: 'key = ?', whereArgs: ['auto_sync_enabled']);
+    if (rows.isEmpty) {
+      await db.insert('settings', {'key': 'auto_sync_enabled', 'value': '1'});
+    }
   }
 
   static Future<void> _createContactTables(Database db) async {
@@ -179,17 +331,8 @@ class AppDatabase {
       )
     ''');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_contacts_name ON contacts(deleted, display_name)');
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS contact_sync_state (
-        account_id TEXT NOT NULL,
-        contact_uid TEXT NOT NULL,
-        remote_etag TEXT,
-        remote_href TEXT,
-        last_synced_at INTEGER,
-        conflict_payload TEXT,
-        PRIMARY KEY(account_id, contact_uid)
-      )
-    ''');
+    await _createAddressBookTables(db);
+    await _createContactSyncStateTable(db);
   }
 
   static Future<void> _seedDefaults(Database db) async {
@@ -219,6 +362,7 @@ class AppDatabase {
       'notifications_enabled': '1',
       'lockscreen_detail': 'full', // full | private
       'close_to_tray': '1',
+      'auto_sync_enabled': '1',
       'sync_mode': 'realtime', // realtime | scheduled
       'autostart': '0',
       'background_service': '0',
@@ -230,6 +374,25 @@ class AppDatabase {
     for (final e in settings.entries) {
       await db.insert('settings', {'key': e.key, 'value': e.value});
     }
+    // 默认通讯录（本地 / 系统）：联系人可归属多个通讯录
+    await db.insert('address_books', {
+      'id': AddressBook.localDefaultId,
+      'name': '本地通讯录',
+      'alias': null,
+      'color_hex': '#2563EB',
+      'kind': 'local',
+      'enabled': 1,
+      'created_at': now,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    await db.insert('address_books', {
+      'id': AddressBook.systemDefaultId,
+      'name': '系统通讯录',
+      'alias': null,
+      'color_hex': '#16806A',
+      'kind': 'system',
+      'enabled': 1,
+      'created_at': now,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
     // 首启动示例数据，便于人工测试与体验（可在设置中一键清空）
     await _seedDemoItems(db);
     await _seedDemoContacts(db);
@@ -294,6 +457,10 @@ class AppDatabase {
     ];
     for (final c in demo) {
       await db.insert('contacts', c.toMap(), conflictAlgorithm: ConflictAlgorithm.ignore);
+      await db.insert('contact_books', {
+        'contact_uid': c.uid,
+        'book_id': AddressBook.localDefaultId,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
     }
   }
 
@@ -496,8 +663,19 @@ class AppDatabase {
 
   Future<void> deleteSyncAccount(String id) async {
     final db = await database;
-    await db.delete('sync_accounts', where: 'id = ?', whereArgs: [id]);
-    await db.delete('sync_state', where: 'account_id = ?', whereArgs: [id]);
+    final books = await db.query('address_books',
+        columns: ['id'], where: 'account_id = ?', whereArgs: [id]);
+    await db.transaction((txn) async {
+      for (final b in books) {
+        final bookId = b['id'] as String;
+        await txn.delete('contact_books', where: 'book_id = ?', whereArgs: [bookId]);
+        await txn.delete('contact_sync_state', where: 'book_id = ?', whereArgs: [bookId]);
+        await txn.delete('address_books', where: 'id = ?', whereArgs: [bookId]);
+      }
+      await txn.delete('sync_accounts', where: 'id = ?', whereArgs: [id]);
+      await txn.delete('sync_state', where: 'account_id = ?', whereArgs: [id]);
+      await txn.delete('contact_sync_state', where: 'account_id = ?', whereArgs: [id]);
+    });
   }
 
   Future<List<Map<String, Object?>>> getSyncStates(String accountId) async {
@@ -526,19 +704,127 @@ class AppDatabase {
     );
   }
 
+  // ---------- 通讯录（地址簿） ----------
+  Future<List<Map<String, Object?>>> getAddressBooks() async {
+    final db = await database;
+    return db.query('address_books', orderBy: "CASE kind WHEN 'local' THEN 0 WHEN 'system' THEN 1 ELSE 2 END, id");
+  }
+
+  Future<Map<String, Object?>?> getAddressBook(String id) async {
+    final db = await database;
+    final rows = await db.query('address_books', where: 'id = ?', whereArgs: [id], limit: 1);
+    return rows.isEmpty ? null : rows.first;
+  }
+
+  Future<void> upsertAddressBook(Map<String, Object?> book) async {
+    final db = await database;
+    await db.insert('address_books', book, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> updateAddressBookFields(String id, Map<String, Object?> fields) async {
+    final db = await database;
+    await db.update('address_books', fields, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> setAddressBookAlias(String id, String alias) async {
+    final trimmed = alias.trim();
+    await updateAddressBookFields(id, {'alias': trimmed.isEmpty ? null : trimmed});
+  }
+
+  Future<void> deleteAddressBook(String id) async {
+    final db = await database;
+    if (id == AddressBook.localDefaultId || id == AddressBook.systemDefaultId) return;
+    await db.transaction((txn) async {
+      await txn.delete('contact_books', where: 'book_id = ?', whereArgs: [id]);
+      await txn.delete('contact_sync_state', where: 'book_id = ?', whereArgs: [id]);
+      await txn.delete('address_books', where: 'id = ?', whereArgs: [id]);
+    });
+  }
+
+  Future<Map<String, List<String>>> getContactBooksMap() async {
+    final db = await database;
+    final rows = await db.query('contact_books');
+    final map = <String, List<String>>{};
+    for (final r in rows) {
+      map.putIfAbsent(r['contact_uid'] as String, () => []).add(r['book_id'] as String);
+    }
+    return map;
+  }
+
+  Future<List<String>> getContactBookIds(String uid) async {
+    final db = await database;
+    final rows = await db.query('contact_books',
+        columns: ['book_id'], where: 'contact_uid = ?', whereArgs: [uid]);
+    return rows.map((r) => r['book_id'] as String).toList();
+  }
+
+  Future<void> addContactToBook(String uid, String bookId) async {
+    final db = await database;
+    await db.insert('contact_books', {'contact_uid': uid, 'book_id': bookId},
+        conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
+
+  Future<void> addContactsToBooks(Iterable<String> uids, Iterable<String> bookIds) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      for (final uid in uids) {
+        for (final bookId in bookIds) {
+          await txn.insert('contact_books', {'contact_uid': uid, 'book_id': bookId},
+              conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+      }
+    });
+  }
+
+  Future<void> removeContactFromBook(String uid, String bookId) async {
+    final db = await database;
+    await db.delete('contact_books',
+        where: 'contact_uid = ? AND book_id = ?', whereArgs: [uid, bookId]);
+  }
+
+  Future<void> setContactBooks(String uid, Iterable<String> bookIds) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('contact_books', where: 'contact_uid = ?', whereArgs: [uid]);
+      for (final bookId in bookIds.toSet()) {
+        await txn.insert('contact_books', {'contact_uid': uid, 'book_id': bookId},
+            conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+    });
+  }
+
+  /// 某通讯录下的联系人 UID（可按是否包含已删除联系人过滤）。
+  Future<List<String>> getContactUidsByBook(String bookId, {bool includeDeleted = false}) async {
+    final db = await database;
+    if (includeDeleted) {
+      final rows = await db.query('contact_books',
+          columns: ['contact_uid'], where: 'book_id = ?', whereArgs: [bookId]);
+      return rows.map((r) => r['contact_uid'] as String).toList();
+    }
+    final rows = await db.rawQuery(
+        'SELECT cb.contact_uid FROM contact_books cb INNER JOIN contacts c ON c.uid = cb.contact_uid '
+        'WHERE cb.book_id = ? AND c.deleted = 0',
+        [bookId]);
+    return rows.map((r) => r['contact_uid'] as String).toList();
+  }
+
   // ---------- 联系人 ----------
   Future<List<Contact>> getContacts({bool includeDeleted = false}) async {
     final db = await database;
     final rows = await db.query('contacts',
         where: includeDeleted ? null : 'deleted = 0',
         orderBy: 'display_name COLLATE NOCASE ASC');
-    return rows.map(Contact.fromMap).toList();
+    final books = await getContactBooksMap();
+    return rows
+        .map((r) => Contact.fromMap(r, bookIds: books[r['uid'] as String] ?? const []))
+        .toList();
   }
 
   Future<Contact?> getContactByUid(String uid) async {
     final db = await database;
     final rows = await db.query('contacts', where: 'uid = ?', whereArgs: [uid], limit: 1);
-    return rows.isEmpty ? null : Contact.fromMap(rows.first);
+    if (rows.isEmpty) return null;
+    return Contact.fromMap(rows.first, bookIds: await getContactBookIds(uid));
   }
 
   Future<void> saveContact(Contact contact, {bool bumpVersion = true}) async {
@@ -586,6 +872,7 @@ class AppDatabase {
     if (hard) {
       await db.transaction((txn) async {
         await txn.delete('contacts', where: 'uid = ?', whereArgs: [uid]);
+        await txn.delete('contact_books', where: 'contact_uid = ?', whereArgs: [uid]);
         await txn.delete('contact_sync_state', where: 'contact_uid = ?', whereArgs: [uid]);
       });
       return;
@@ -602,22 +889,53 @@ class AppDatabase {
   Future<void> clearAllContacts() async {
     final db = await database;
     await db.delete('contacts');
+    await db.delete('contact_books');
     await db.delete('contact_sync_state');
   }
 
-  Future<List<Map<String, Object?>>> getContactSyncStates(String accountId) async {
+  Future<List<Map<String, Object?>>> getContactSyncStates(String accountId,
+      {String? bookId}) async {
     final db = await database;
+    if (bookId != null) {
+      return db.query('contact_sync_state',
+          where: 'account_id = ? AND book_id = ?', whereArgs: [accountId, bookId]);
+    }
     return db.query('contact_sync_state', where: 'account_id = ?', whereArgs: [accountId]);
+  }
+
+  Future<Map<String, Object?>?> getContactSyncState(
+      String accountId, String bookId, String contactUid) async {
+    final db = await database;
+    final rows = await db.query('contact_sync_state',
+        where: 'account_id = ? AND book_id = ? AND contact_uid = ?',
+        whereArgs: [accountId, bookId, contactUid],
+        limit: 1);
+    return rows.isEmpty ? null : rows.first;
   }
 
   Future<void> upsertContactSyncState(Map<String, Object?> state) async {
     final db = await database;
-    await db.insert('contact_sync_state', state, conflictAlgorithm: ConflictAlgorithm.replace);
+    final row = Map<String, Object?>.from(state);
+    row.putIfAbsent('book_id', () => '');
+    await db.insert('contact_sync_state', row, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
-  Future<void> deleteContactSyncState(String accountId, String contactUid) async {
+  Future<void> deleteContactSyncState(String accountId, String contactUid,
+      {String? bookId}) async {
     final db = await database;
+    if (bookId != null) {
+      await db.delete('contact_sync_state',
+          where: 'account_id = ? AND book_id = ? AND contact_uid = ?',
+          whereArgs: [accountId, bookId, contactUid]);
+      return;
+    }
     await db.delete('contact_sync_state',
         where: 'account_id = ? AND contact_uid = ?', whereArgs: [accountId, contactUid]);
+  }
+
+  Future<void> deleteContactSyncStatesForBook(String accountId, String bookId) async {
+    final db = await database;
+    await db.delete('contact_sync_state',
+        where: 'account_id = ? AND book_id = ?', whereArgs: [accountId, bookId]);
   }
 }

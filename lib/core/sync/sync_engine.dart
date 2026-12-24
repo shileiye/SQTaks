@@ -8,6 +8,7 @@ import 'package:http/io_client.dart';
 import 'package:xml/xml.dart';
 
 import '../database/app_database.dart';
+import '../models/address_book.dart';
 import '../models/contact.dart';
 import '../models/schedule_item.dart';
 import '../platform/native_calendar.dart';
@@ -44,6 +45,21 @@ class _RemoteCalendar {
   final String name;
   final Set<String> components;
   const _RemoteCalendar(this.url, this.name, this.components);
+}
+
+class _RemoteAddressBook {
+  final Uri url;
+  final String name;
+  final bool readOnly;
+  const _RemoteAddressBook(this.url, this.name, this.readOnly);
+}
+
+class _BookStats {
+  int pulled = 0;
+  int pushed = 0;
+  int conflicts = 0;
+  int merged = 0;
+  final List<String> errors = [];
 }
 
 class _RemoteResource {
@@ -315,6 +331,7 @@ class SyncEngine {
           'id': localCalId,
           'name': existingCal?['name'] ??
               '${account['provider'] == 'synology' ? '群晖' : 'CalDAV'} · ${remoteCal.name}',
+          'alias': existingCal?['alias'],
           'color_hex': existingCal?['color_hex'] ??
               (kind == ItemKind.event ? '#2563EB' : '#16806A'),
           'kind': kind.value,
@@ -627,16 +644,76 @@ class SyncEngine {
     return out;
   }
 
-  // ---------- CardDAV（Synology Contacts / 通用 CardDAV） ----------
+  // ---------- CardDAV（Synology Contacts / 通用 CardDAV，多通讯录） ----------
   Future<SyncResult> _syncCardDav(http.Client client, Map<String, Object?> account,
       String name, String secret) async {
     final base = (account['base_url'] as String? ?? '').trim();
     if (base.isEmpty) return SyncResult(name, error: '未填写 CardDAV 地址簿 URL');
-    final uri = Uri.parse(base.endsWith('/') ? base : '$base/');
+    final baseUri = Uri.parse(base.endsWith('/') ? base : '$base/');
     final headers = {'Authorization': _basicAuth(account['username'] as String? ?? '', secret)};
     final accountId = account['id'] as String;
 
-    // 1) REPORT addressbook-query 拉取全部 vCard 与 ETag
+    final remoteBooks = await _discoverAddressBooks(client, baseUri, headers);
+    if (remoteBooks.isEmpty) {
+      return SyncResult(name, error: '未发现任何 CardDAV 通讯录（地址簿），请检查 URL 与账号权限');
+    }
+    var pulled = 0, pushed = 0, conflicts = 0, merged = 0;
+    final errors = <String>[];
+    final existingBooks = await AppDatabase.instance.getAddressBooks();
+    const palette = ['#7C3AED', '#C2790A', '#B45373', '#0E7490', '#2563EB', '#16806A'];
+    var colorIndex = 0;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    for (final remoteBook in remoteBooks) {
+      final bookUrl = remoteBook.url.toString();
+      final bookId = AddressBook.remoteIdFor(accountId, bookUrl);
+      Map<String, Object?>? existingBook;
+      for (final b in existingBooks) {
+        if (b['id'] == bookId) {
+          existingBook = b;
+          break;
+        }
+      }
+      await AppDatabase.instance.upsertAddressBook({
+        'id': bookId,
+        'name': remoteBook.name.isEmpty ? 'CardDAV 通讯录' : remoteBook.name,
+        'alias': existingBook?['alias'],
+        'color_hex': existingBook?['color_hex'] ?? palette[colorIndex++ % palette.length],
+        'kind': 'carddav',
+        'account_id': accountId,
+        'url': bookUrl,
+        'read_only': remoteBook.readOnly ? 1 : 0,
+        'enabled': 1,
+        'last_synced_at': existingBook?['last_synced_at'],
+        'created_at': existingBook?['created_at'] ?? nowMs,
+      });
+      try {
+        final stats = await _syncCardDavBook(client, accountId, bookId, remoteBook, headers, nowMs);
+        pulled += stats.pulled;
+        pushed += stats.pushed;
+        conflicts += stats.conflicts;
+        merged += stats.merged;
+        errors.addAll(stats.errors.map((e) => '${remoteBook.name}: $e'));
+        await AppDatabase.instance
+            .updateAddressBookFields(bookId, {'last_synced_at': nowMs});
+      } catch (e) {
+        errors.add('${remoteBook.name}: $e');
+      }
+    }
+    await ContactScheduleSync.reconcile();
+    await AppDatabase.instance.markCalendarSynced('local_birthday', at: nowMs);
+    return SyncResult(name,
+        pulled: pulled,
+        pushed: pushed,
+        conflicts: conflicts,
+        merged: merged,
+        error: errors.isEmpty ? null : errors.join('；'));
+  }
+
+  /// 单个地址簿的双向同步：按远端资源 href 与本地联系人建立映射，同一联系人可同时存在于多个通讯录。
+  Future<_BookStats> _syncCardDavBook(http.Client client, String accountId, String bookId,
+      _RemoteAddressBook book, Map<String, String> headers, int nowMs) async {
+    final stats = _BookStats();
+    final uri = book.url;
     final reportBody = '<?xml version="1.0"?>'
         '<C:addressbook-query xmlns:D="DAV:" xmlns:C="$_carddavNs">'
         '<D:prop><D:getetag/><C:address-data/></D:prop>'
@@ -645,14 +722,16 @@ class SyncEngine {
         headers: {...headers, 'Depth': '1', 'Content-Type': 'application/xml; charset=utf-8'},
         body: reportBody);
     if (resp.statusCode != 207 && resp.statusCode != 200) {
-      return SyncResult(name, error: 'CardDAV REPORT ${resp.statusCode}');
+      throw Exception('CardDAV REPORT ${resp.statusCode}');
     }
     final doc = XmlDocument.parse(resp.body);
-    final states = await AppDatabase.instance.getContactSyncStates(accountId);
+    final states = await AppDatabase.instance.getContactSyncStates(accountId, bookId: bookId);
     final stateMap = {for (final s in states) s['contact_uid'] as String: s};
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final stateByHref = <String, String>{
+      for (final s in states)
+        if (((s['remote_href'] as String?) ?? '').isNotEmpty) s['remote_href'] as String: s['contact_uid'] as String,
+    };
     final remoteHrefs = <String>{};
-    var pulled = 0, pushed = 0, conflicts = 0, merged = 0;
 
     for (final r in _elements(doc, 'response')) {
       final hrefRaw = _elements(r, 'href').map((e) => e.innerText.trim()).firstOrNull;
@@ -664,74 +743,25 @@ class SyncEngine {
       final fallbackUid = _uidFromHref(href);
       final parsedList = VCardCodec.decodeAll(data, fallbackUid: fallbackUid);
       for (final parsed in parsedList) {
-        final uid = parsed.uid.isEmpty ? fallbackUid : parsed.uid;
-        final remote = parsed.copyWith(uid: uid);
-        final local = await AppDatabase.instance.getContactByUid(uid);
-        final st = stateMap[uid];
-        final last = st?['last_synced_at'] as int? ?? 0;
-        final remoteChanged = st == null || (etag.isNotEmpty && etag != st['remote_etag']);
-        final localChanged = local != null && local.updatedAt.millisecondsSinceEpoch > last;
+        final remoteUid = parsed.uid.isEmpty ? fallbackUid : parsed.uid;
+        final remote = parsed.copyWith(uid: remoteUid);
+
+        // 1) 同一远端 href 已映射到某本地联系人（即使服务端 PUT 后保留旧 UID 也能稳定识别）
+        Contact? local;
+        final mappedUid = stateByHref[href];
+        if (mappedUid != null) {
+          local = await AppDatabase.instance.getContactByUid(mappedUid);
+        }
+        // 2) 按 vCard UID 匹配本地联系人
+        local ??= await AppDatabase.instance.getContactByUid(remoteUid);
+        // 3) 按综合特征（姓名/电话/邮箱）匹配已有联系人，实现跨通讯录去重合并
+        var matchedCandidate = false;
+        if (local == null) {
+          local = await _findContactCandidate(remote);
+          matchedCandidate = local != null;
+        }
 
         if (local == null) {
-          final candidate = await _findContactCandidate(remote);
-          if (candidate != null) {
-            final remoteNewer = remote.updatedAt.isAfter(candidate.updatedAt);
-            final candState = stateMap[candidate.uid];
-            final oldHref = candState?['remote_href'] as String?;
-            final hasOtherHref =
-                oldHref != null && oldHref.isNotEmpty && oldHref != href;
-            if (remoteNewer) {
-              if (hasOtherHref) {
-                try {
-                  await client.delete(Uri.parse(oldHref),
-                      headers: {'Authorization': headers['Authorization']!});
-                } catch (_) {}
-              }
-              await AppDatabase.instance.deleteContact(candidate.uid, hard: true);
-              if (stateMap.containsKey(candidate.uid)) {
-                await AppDatabase.instance.deleteContactSyncState(accountId, candidate.uid);
-              }
-              await AppDatabase.instance.saveContact(
-                remote.copyWith(
-                  syncBirthday: candidate.syncBirthday,
-                  syncEvents: candidate.syncEvents,
-                  createdAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
-                  updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
-                ),
-                bumpVersion: false,
-              );
-              await _markContactSynced(accountId, uid, etag, href, nowMs);
-              merged++;
-              pulled++;
-            } else if (hasOtherHref) {
-              try {
-                await client.delete(Uri.parse(href),
-                    headers: {'Authorization': headers['Authorization']!});
-              } catch (_) {}
-              merged++;
-            } else {
-              // 采用远端 UID 作为统一身份（服务器 PUT 可能保留原 UID），内容以较新的本地为准
-              final localToPush = candidate.copyWith(uid: uid);
-              final put = await client.put(Uri.parse(href),
-                  headers: {...headers, 'Content-Type': 'text/vcard; charset=utf-8'},
-                  body: VCardCodec.fold(VCardCodec.encode(localToPush)));
-              if (put.statusCode >= 200 && put.statusCode < 300) {
-                if (candidate.uid != uid) {
-                  await AppDatabase.instance.deleteContact(candidate.uid, hard: true);
-                  if (stateMap.containsKey(candidate.uid)) {
-                    await AppDatabase.instance.deleteContactSyncState(accountId, candidate.uid);
-                  }
-                }
-                await AppDatabase.instance.saveContact(localToPush, bumpVersion: false);
-                await _markContactSynced(accountId, uid,
-                    put.headers['etag'] ?? etag, href,
-                    candidate.updatedAt.millisecondsSinceEpoch);
-                merged++;
-                pushed++;
-              }
-            }
-            continue;
-          }
           await AppDatabase.instance.saveContact(
             remote.copyWith(
               createdAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
@@ -739,10 +769,132 @@ class SyncEngine {
             ),
             bumpVersion: false,
           );
-          await _markContactSynced(accountId, uid, etag, href, nowMs);
-          pulled++;
-        } else if (remoteChanged && localChanged) {
-          if (st?['conflict_payload'] != etag) {
+          await AppDatabase.instance.addContactToBook(remoteUid, bookId);
+          await _markContactSynced(accountId, bookId, remoteUid, etag, href, nowMs);
+          stats.pulled++;
+          continue;
+        }
+
+        if (matchedCandidate) {
+          // 首次合并同人不同 UID：若该本地联系人尚未同步到本账户任何地址簿，采用远端 UID 统一身份；
+          // 若已存在于其它地址簿，则保留本地 UID，通过 href 映射复用同一联系人。
+          final priorStates = (await AppDatabase.instance.getContactSyncStates(accountId))
+              .where((s) => s['contact_uid'] == local!.uid)
+              .toList();
+          final oldBooks = (await AppDatabase.instance.getContactBookIds(local.uid)).toSet();
+          if (priorStates.isEmpty) {
+            if (remote.updatedAt.isAfter(local.updatedAt)) {
+              await AppDatabase.instance.deleteContact(local.uid, hard: true);
+              await AppDatabase.instance.saveContact(
+                remote.copyWith(
+                  syncBirthday: local.syncBirthday,
+                  syncEvents: local.syncEvents,
+                  createdAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+                  updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+                ),
+                bumpVersion: false,
+              );
+              await AppDatabase.instance.setContactBooks(remoteUid, {...oldBooks, bookId});
+              await _markContactSynced(accountId, bookId, remoteUid, etag, href, nowMs);
+              stats.merged++;
+              stats.pulled++;
+            } else {
+              final localToPush = local.copyWith(uid: remoteUid);
+              final put = await client.put(Uri.parse(href),
+                  headers: {...headers, 'Content-Type': 'text/vcard; charset=utf-8'},
+                  body: VCardCodec.fold(VCardCodec.encode(localToPush)));
+              if (put.statusCode >= 200 && put.statusCode < 300) {
+                await AppDatabase.instance.deleteContact(local.uid, hard: true);
+                await AppDatabase.instance.saveContact(localToPush, bumpVersion: false);
+                await AppDatabase.instance.setContactBooks(remoteUid, {...oldBooks, bookId});
+                await _markContactSynced(accountId, bookId, remoteUid,
+                    put.headers['etag'] ?? etag, href, local.updatedAt.millisecondsSinceEpoch);
+                stats.merged++;
+                stats.pushed++;
+              } else {
+                stats.errors.add('推送 ${local.displayName} 失败 HTTP ${put.statusCode}');
+              }
+            }
+          } else if (remote.updatedAt.isAfter(local.updatedAt)) {
+            // 跨通讯录同一人合并：以较新记录为主，同时补齐另一通讯录中才有的生日/事件/联系方式，避免信息丢失
+            await AppDatabase.instance.saveContact(
+              _mergeAcrossBooks(local, remote, nowMs: nowMs),
+              bumpVersion: false,
+            );
+            await AppDatabase.instance.addContactToBook(local.uid, bookId);
+            await _markContactSynced(accountId, bookId, local.uid, etag, href, nowMs);
+            stats.merged++;
+            stats.pulled++;
+          } else {
+            final put = await client.put(Uri.parse(href),
+                headers: {...headers, 'Content-Type': 'text/vcard; charset=utf-8'},
+                body: VCardCodec.fold(VCardCodec.encode(local)));
+            if (put.statusCode >= 200 && put.statusCode < 300) {
+              await AppDatabase.instance.addContactToBook(local.uid, bookId);
+              await _markContactSynced(accountId, bookId, local.uid,
+                  put.headers['etag'] ?? etag, href, local.updatedAt.millisecondsSinceEpoch);
+              stats.merged++;
+              stats.pushed++;
+            } else {
+              stats.errors.add('推送 ${local.displayName} 失败 HTTP ${put.statusCode}');
+            }
+          }
+          continue;
+        }
+
+        final uid = local.uid;
+        final st = stateMap[uid];
+        final last = st?['last_synced_at'] as int? ?? 0;
+        if (st != null) {
+          // 已本地解除该通讯录归属：不要因远端仍存在而重新加回，交由推送阶段删除远端资源
+          final memberBooks = await AppDatabase.instance.getContactBookIds(uid);
+          if (!memberBooks.contains(bookId)) continue;
+        }
+        // 远端资源存在即代表该联系人归属此通讯录
+        await AppDatabase.instance.addContactToBook(uid, bookId);
+
+        // 该地址簿首次见到此联系人（例如同一联系人已存在于另一通讯录）：不视为冲突
+        if (st == null) {
+          if (sameContactContent(local, remote) || !remote.updatedAt.isAfter(local.updatedAt)) {
+            if (sameContactContent(local, remote)) {
+              await _markContactSynced(accountId, bookId, uid, etag, href, nowMs);
+            } else {
+              final put = await client.put(Uri.parse(href),
+                  headers: {...headers, 'Content-Type': 'text/vcard; charset=utf-8'},
+                  body: VCardCodec.fold(VCardCodec.encode(local)));
+              if (put.statusCode >= 200 && put.statusCode < 300) {
+                await _markContactSynced(accountId, bookId, uid,
+                    put.headers['etag'] ?? etag, href, local.updatedAt.millisecondsSinceEpoch);
+                stats.pushed++;
+              } else {
+                stats.errors.add('推送 ${local.displayName} 失败 HTTP ${put.statusCode}');
+              }
+            }
+          } else {
+            await AppDatabase.instance.saveContact(
+              remote.copyWith(
+                id: local.id,
+                uid: uid,
+                syncBirthday: local.syncBirthday,
+                syncEvents: local.syncEvents,
+                version: local.version + 1,
+                createdAt: local.createdAt,
+                updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+              ),
+              bumpVersion: false,
+            );
+            await _markContactSynced(accountId, bookId, uid, etag, href, nowMs);
+            stats.pulled++;
+          }
+          continue;
+        }
+
+        final remoteChanged = etag.isNotEmpty && etag != st['remote_etag'];
+        final localChanged = local.updatedAt.millisecondsSinceEpoch > last;
+
+        if (remoteChanged && localChanged) {
+          // 双向同时修改：保留本地并生成远端内容的冲突副本，绝不静默覆盖
+          if (st['conflict_payload'] != etag) {
             await AppDatabase.instance.saveContact(
               remote.copyWith(
                 uid: '$uid-conflict-$nowMs',
@@ -756,21 +908,22 @@ class SyncEngine {
               bumpVersion: false,
             );
             await AppDatabase.instance.upsertContactSyncState({
-              if (st != null) ...st,
+              ...st,
               'account_id': accountId,
+              'book_id': bookId,
               'contact_uid': uid,
-              'remote_etag': st?['remote_etag'],
+              'remote_etag': st['remote_etag'],
               'remote_href': href,
               'last_synced_at': last,
               'conflict_payload': etag,
             });
-            conflicts++;
+            stats.conflicts++;
           }
         } else if (remoteChanged) {
           await AppDatabase.instance.saveContact(
             remote.copyWith(
               id: local.id,
-              uid: local.uid,
+              uid: uid,
               // 本地专属的开关不随远端覆盖
               syncBirthday: local.syncBirthday,
               syncEvents: local.syncEvents,
@@ -780,13 +933,14 @@ class SyncEngine {
             ),
             bumpVersion: false,
           );
-          await _markContactSynced(accountId, uid, etag, href, nowMs);
-          pulled++;
+          await _markContactSynced(accountId, bookId, uid, etag, href, nowMs);
+          stats.pulled++;
         }
+        // 仅本地修改：交由下方推送阶段写回同一 href
       }
     }
 
-    // 2) 远端删除同步
+    // 2) 远端删除同步：该地址簿已不存在的资源，本地未修改时解除该通讯录归属
     for (final st in states) {
       final href = st['remote_href'] as String? ?? '';
       if (href.isEmpty || remoteHrefs.contains(href)) continue;
@@ -794,55 +948,247 @@ class SyncEngine {
       final local = await AppDatabase.instance.getContactByUid(uid);
       final last = st['last_synced_at'] as int? ?? 0;
       if (local == null || local.deleted) {
-        await AppDatabase.instance.deleteContactSyncState(accountId, uid);
+        await AppDatabase.instance.deleteContactSyncState(accountId, uid, bookId: bookId);
         continue;
       }
       if (local.updatedAt.millisecondsSinceEpoch <= last) {
-        await AppDatabase.instance.deleteContact(uid);
-        await AppDatabase.instance.deleteContactSyncState(accountId, uid);
-        pulled++;
+        await AppDatabase.instance.removeContactFromBook(uid, bookId);
+        await AppDatabase.instance.deleteContactSyncState(accountId, uid, bookId: bookId);
+        final remaining = await AppDatabase.instance.getContactBookIds(uid);
+        if (remaining.isEmpty && (local.nativeId == null || local.nativeId!.isEmpty)) {
+          await AppDatabase.instance.deleteContact(uid);
+        }
+        stats.pulled++;
       }
     }
 
-    // 3) 推送本地新增 / 修改 / 删除（仅本账户）
-    final locals = await AppDatabase.instance.getContacts(includeDeleted: true);
-    final freshStates = await AppDatabase.instance.getContactSyncStates(accountId);
+    // 3) 推送本地新增 / 修改 / 删除（仅当前地址簿成员）
+    final allContacts = await AppDatabase.instance.getContacts(includeDeleted: true);
+    final contactByUid = {for (final c in allContacts) c.uid: c};
+    final memberUids = (await AppDatabase.instance.getContactUidsByBook(bookId, includeDeleted: true)).toSet();
+    final freshStates = await AppDatabase.instance.getContactSyncStates(accountId, bookId: bookId);
     final freshMap = {for (final s in freshStates) s['contact_uid'] as String: s};
-    for (final contact in locals) {
-      if (contact.uid.contains('-conflict-')) continue;
-      final st = freshMap[contact.uid];
-      // 首启演示联系人仅保留本地，不自动上传到用户的 CardDAV 通讯录
-      if (contact.uid.startsWith('demo_contact_') && st == null) continue;
-      final last = st?['last_synced_at'] as int? ?? 0;
-      if (st != null && contact.updatedAt.millisecondsSinceEpoch <= last) continue;
-      if (contact.deleted && st == null) continue;
-      final href = (st?['remote_href'] as String?) ??
-          uri.resolve('${_safeUid(contact.uid)}.vcf').toString();
-      final target = Uri.parse(href);
-      if (contact.deleted) {
-        final del = await client.delete(target, headers: {'Authorization': headers['Authorization']!});
+
+    // 3a) 已从通讯录移除或被删除的联系人：清理远端资源
+    for (final st in freshStates) {
+      final uid = st['contact_uid'] as String;
+      final contact = contactByUid[uid];
+      final stillMember = memberUids.contains(uid);
+      final deleted = contact == null || contact.deleted || !stillMember;
+      if (!deleted) continue;
+      final href = st['remote_href'] as String? ?? '';
+      if (href.isNotEmpty && !book.readOnly) {
+        final del = await client.delete(Uri.parse(href),
+            headers: {'Authorization': headers['Authorization']!});
         if (del.statusCode == 200 || del.statusCode == 204 || del.statusCode == 404) {
-          pushed++;
-          await AppDatabase.instance.deleteContactSyncState(accountId, contact.uid);
-          await AppDatabase.instance.deleteContact(contact.uid, hard: true);
+          stats.pushed++;
+        } else {
+          stats.errors.add('删除 ${contact?.displayName ?? uid} 失败 HTTP ${del.statusCode}');
+          continue;
         }
-      } else {
+      }
+      await AppDatabase.instance.deleteContactSyncState(accountId, uid, bookId: bookId);
+      await AppDatabase.instance.removeContactFromBook(uid, bookId);
+      if (contact != null && contact.deleted) {
+        final remainingStates =
+            await AppDatabase.instance.getContactSyncStates(accountId);
+        if (!remainingStates.any((s) => s['contact_uid'] == uid)) {
+          await AppDatabase.instance.deleteContact(uid, hard: true);
+        }
+      }
+    }
+
+    // 3b) 成员新增或本地更新：推送到当前地址簿
+    if (!book.readOnly) {
+      for (final uid in memberUids) {
+        final contact = contactByUid[uid];
+        if (contact == null || contact.deleted || contact.uid.contains('-conflict-')) continue;
+        final st = freshMap[uid];
+        final last = st?['last_synced_at'] as int? ?? 0;
+        if (st != null && contact.updatedAt.millisecondsSinceEpoch <= last) continue;
+        final href = (st?['remote_href'] as String?) ??
+            uri.resolve('${_safeUid(contact.uid)}.vcf').toString();
+        final target = Uri.parse(href);
         final body = VCardCodec.fold(VCardCodec.encode(contact));
         final put = await client.put(target,
             headers: {...headers, 'Content-Type': 'text/vcard; charset=utf-8'},
             body: body);
         if (put.statusCode >= 200 && put.statusCode < 300) {
-          pushed++;
-          await _markContactSynced(accountId, contact.uid,
+          stats.pushed++;
+          await _markContactSynced(accountId, bookId, contact.uid,
               put.headers['etag'] ?? (st?['remote_etag'] as String? ?? ''), href,
               contact.updatedAt.millisecondsSinceEpoch);
+        } else {
+          stats.errors.add('推送 ${contact.displayName} 失败 HTTP ${put.statusCode}');
         }
       }
     }
+    return stats;
+  }
 
-    await ContactScheduleSync.reconcile();
-    await AppDatabase.instance.markCalendarSynced('local_birthday', at: nowMs);
-    return SyncResult(name, pulled: pulled, pushed: pushed, conflicts: conflicts, merged: merged);
+  /// 从指定远程通讯录删除联系人（解除归属时调用）：删除远端 vCard 并清理该地址簿同步状态。
+  Future<bool> removeContactFromRemoteBook(
+      Map<String, Object?> account, String bookId, String contactUid) async {
+    final accountId = account['id'] as String;
+    final state = await AppDatabase.instance.getContactSyncState(accountId, bookId, contactUid);
+    if (state == null) {
+      await AppDatabase.instance.deleteContactSyncState(accountId, contactUid, bookId: bookId);
+      return true;
+    }
+    final href = state['remote_href'] as String? ?? '';
+    if (href.isEmpty) {
+      await AppDatabase.instance.deleteContactSyncState(accountId, contactUid, bookId: bookId);
+      return true;
+    }
+    final secret = await readSecret(accountId) ?? '';
+    final headers = {'Authorization': _basicAuth(account['username'] as String? ?? '', secret)};
+    final client = _createClient(allowSelfSigned: allowSelfSigned);
+    try {
+      final resp = await client.delete(Uri.parse(href), headers: headers);
+      if (resp.statusCode == 200 || resp.statusCode == 204 || resp.statusCode == 404) {
+        await AppDatabase.instance.deleteContactSyncState(accountId, contactUid, bookId: bookId);
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    } finally {
+      if (_client == null) client.close();
+    }
+  }
+
+  /// 发现账户下全部 CardDAV 地址簿：优先 base 本身 + addressbook-home-set / principal，
+  /// 其次列父级集合（群晖 CardDAV 的地址簿位于 `/carddav/<user>/` 下），并解析只读权限。
+  Future<List<_RemoteAddressBook>> _discoverAddressBooks(
+      http.Client client, Uri base, Map<String, String> headers) async {
+    final found = <_RemoteAddressBook>[];
+    final seen = <String>{};
+    void addBook(Uri url, String? name, bool readOnly) {
+      var normalized = url;
+      if (!normalized.path.endsWith('/')) {
+        normalized = normalized.replace(path: '${normalized.path}/');
+      }
+      final key = normalized.toString();
+      if (!seen.add(key)) return;
+      found.add(_RemoteAddressBook(
+          normalized, (name ?? '').trim().isEmpty ? '通讯录' : name!.trim(), readOnly));
+    }
+
+    final propBody = '<?xml version="1.0"?>'
+        '<D:propfind xmlns:D="DAV:" xmlns:C="$_carddavNs"><D:prop>'
+        '<D:resourcetype/><D:displayname/><D:current-user-privilege-set/>'
+        '<C:addressbook-home-set/><C:current-user-principal/>'
+        '</D:prop></D:propfind>';
+    Uri? parentOf(Uri u) {
+      final segs = u.pathSegments.where((s) => s.isNotEmpty).toList();
+      if (segs.length < 2) return null;
+      return u.replace(path: '/${segs.sublist(0, segs.length - 1).join('/')}/', query: null, fragment: null);
+    }
+
+    final expandRoots = <Uri>{};
+    final baseResp = await _request(client, 'PROPFIND', base,
+        headers: {...headers, 'Depth': '0', 'Content-Type': 'application/xml; charset=utf-8'},
+        body: propBody);
+    bool baseIsBook = false;
+    if (baseResp.statusCode == 207 || baseResp.statusCode == 200) {
+      try {
+        final doc = XmlDocument.parse(baseResp.body);
+        final first = _elements(doc, 'response').firstOrNull;
+        if (first != null) {
+          final rt = _elements(first, 'resourcetype').firstOrNull;
+          baseIsBook = rt != null && _children(rt, 'addressbook').isNotEmpty;
+          if (baseIsBook) {
+            final dn = _elements(first, 'displayname').map((e) => e.innerText.trim()).firstOrNull;
+            addBook(base, dn, !_isWritablePrivilege(first));
+          } else if (rt != null && _children(rt, 'collection').isNotEmpty) {
+            expandRoots.add(base);
+          }
+        }
+        final homes = _extractHrefs(baseResp.body, 'addressbook-home-set', base);
+        expandRoots.addAll(homes);
+        for (final p in _extractHrefs(baseResp.body, 'current-user-principal', base)) {
+          final pr = await _request(client, 'PROPFIND', p,
+              headers: {...headers, 'Depth': '0', 'Content-Type': 'application/xml; charset=utf-8'},
+              body: propBody);
+          if (pr.statusCode == 207 || pr.statusCode == 200) {
+            expandRoots.addAll(_extractHrefs(pr.body, 'addressbook-home-set', p));
+          }
+        }
+      } catch (_) {}
+    }
+    // 群晖等实现不在 base 暴露 home-set 时，尝试列父级集合发现同一账户下全部通讯录
+    final parent = parentOf(base);
+    if (parent != null) expandRoots.add(parent);
+
+    final listBody = '<?xml version="1.0"?>'
+        '<D:propfind xmlns:D="DAV:" xmlns:C="$_carddavNs"><D:prop>'
+        '<D:resourcetype/><D:displayname/><D:current-user-privilege-set/>'
+        '</D:prop></D:propfind>';
+    for (final root in expandRoots) {
+      final r = await _request(client, 'PROPFIND', root,
+          headers: {...headers, 'Depth': '1', 'Content-Type': 'application/xml; charset=utf-8'},
+          body: listBody);
+      if (r.statusCode != 207 && r.statusCode != 200) continue;
+      try {
+        final doc = XmlDocument.parse(r.body);
+        for (final resp in _elements(doc, 'response')) {
+          final rt = _elements(resp, 'resourcetype').firstOrNull;
+          if (rt == null || _children(rt, 'addressbook').isEmpty) continue;
+          final href = _elements(resp, 'href').map((e) => e.innerText.trim()).firstOrNull;
+          if (href == null) continue;
+          final dn = _elements(resp, 'displayname').map((e) => e.innerText.trim()).firstOrNull;
+          addBook(root.resolve(href), dn, !_isWritablePrivilege(resp));
+        }
+      } catch (_) {}
+    }
+    if (found.isEmpty) addBook(base, null, false);
+    return found;
+  }
+
+  bool _isWritablePrivilege(XmlElement response) {
+    final priv = _elements(response, 'current-user-privilege-set').firstOrNull;
+    if (priv == null) return true;
+    final names = _elements(priv, 'privilege')
+        .expand((p) => p.childElements)
+        .map((e) => e.name.local)
+        .toSet();
+    if (names.isEmpty) return true;
+    return names.contains('write') || names.contains('write-content') || names.contains('all');
+  }
+
+  /// 跨通讯录合并同一联系人：保留本地身份与开关，远端较新时以远端为主动补齐本地字段。
+  Contact _mergeAcrossBooks(Contact local, Contact remote, {required int nowMs}) {
+    List<ContactValue> mergeValues(List<ContactValue> primary, List<ContactValue> secondary) {
+      final seen = <String>{};
+      final out = <ContactValue>[];
+      for (final v in [...primary, ...secondary]) {
+        if (v.value.trim().isEmpty) continue;
+        final key = '${v.type}|${v.value.trim().toLowerCase()}';
+        if (seen.add(key)) out.add(v);
+      }
+      return out;
+    }
+
+    String pick(String primary, String secondary) => primary.trim().isNotEmpty ? primary : secondary;
+    return local.copyWith(
+      displayName: pick(remote.displayName, local.displayName),
+      givenName: pick(remote.givenName, local.givenName),
+      familyName: pick(remote.familyName, local.familyName),
+      nickname: pick(remote.nickname, local.nickname),
+      phones: mergeValues(remote.phones, local.phones),
+      emails: mergeValues(remote.emails, local.emails),
+      company: pick(remote.company, local.company),
+      title: pick(remote.title, local.title),
+      address: pick(remote.address, local.address),
+      note: pick(remote.note, local.note),
+      birthday: remote.birthday ?? local.birthday,
+      events: remote.events.isNotEmpty ? remote.events : local.events,
+      syncBirthday: local.syncBirthday,
+      syncEvents: local.syncEvents,
+      version: local.version + 1,
+      createdAt: local.createdAt,
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+    );
   }
 
   Future<Contact?> _findContactCandidate(Contact remote) async {
@@ -855,10 +1201,11 @@ class SyncEngine {
     return matches.first;
   }
 
-  Future<void> _markContactSynced(String accountId, String uid, String etag, String href,
-      int at) async {
+  Future<void> _markContactSynced(
+      String accountId, String bookId, String uid, String etag, String href, int at) async {
     await AppDatabase.instance.upsertContactSyncState({
       'account_id': accountId,
+      'book_id': bookId,
       'contact_uid': uid,
       'remote_etag': etag,
       'remote_href': href,

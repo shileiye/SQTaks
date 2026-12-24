@@ -12,6 +12,7 @@ import '../../core/sync/sync_engine.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/common.dart';
 import '../calendars/calendar_lists_dialog.dart';
+import '../contacts/address_books_dialog.dart';
 
 class SyncCenterView extends ConsumerWidget {
   const SyncCenterView({super.key});
@@ -43,6 +44,11 @@ class SyncCenterView extends ConsumerWidget {
                   onPressed: () => showCalendarListsDialog(context, ref),
                   icon: const Icon(Icons.tune, size: 18),
                   label: const Text('管理日历清单'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => showAddressBooksDialog(context, ref),
+                  icon: const Icon(Icons.library_books_outlined, size: 18),
+                  label: const Text('通讯录与别名'),
                 ),
                 FilledButton.icon(
                   onPressed: sync.running ? null : () => ref.read(syncControllerProvider.notifier).syncAll(),
@@ -417,6 +423,7 @@ class _SyncPolicyCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final mode = settings['sync_mode'] == 'scheduled' ? 'scheduled' : 'realtime';
+    final autoSync = (settings['auto_sync_enabled'] ?? '1') != '0';
     final interval = int.tryParse(settings['sync_interval_minutes'] ?? '15') ?? 15;
     final options = <int>[1, 5, 15, 30, 60, 120, 360, 720, 1440];
     if (!options.contains(interval)) {
@@ -465,9 +472,43 @@ class _SyncPolicyCard extends ConsumerWidget {
           const SizedBox(height: 10),
           Text(
             mode == 'realtime'
-                ? '本地新增、修改、删除成功后 300ms 防抖立即推送到所有同步源，并按下方间隔定时轮询远端，保证多端一致。'
-                : '本地修改立即保存并刷新界面，但仅在下方间隔到达或手动「立即全部同步」时统一推送与拉取。',
+                ? '本地新增、修改、删除成功后 300ms 防抖立即推送到所有同步源；同时按下方间隔自动拉取远端变更，保证多端一致。'
+                : '本地修改立即保存并刷新界面，在下方间隔到达或手动「立即全部同步」时统一推送与拉取；定时拉取由下方开关控制。',
             style: TextStyle(fontSize: 11, color: c.textSub, height: 1.45),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: c.surfaceAlt,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.autorenew, size: 16, color: autoSync ? c.primary : c.textSub),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('定时自动同步远端变更到本地',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text)),
+                      Text(
+                        autoSync
+                            ? '已开启：每 ${interval >= 60 && interval % 60 == 0 ? '${interval ~/ 60} 小时' : '$interval 分钟'}自动拉取并同步，隐藏到托盘/后台同样生效'
+                            : '已关闭：远端变更仅在手动同步时拉取',
+                        style: TextStyle(fontSize: 10, color: c.textSub),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  key: const Key('auto-sync-switch'),
+                  value: autoSync,
+                  onChanged: (v) => actions.updateSetting('auto_sync_enabled', v ? '1' : '0'),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 10),
           Row(
@@ -476,7 +517,7 @@ class _SyncPolicyCard extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('同步间隔（定时 / 轮询）',
+                    Text('自动同步间隔（定时 / 轮询）',
                         style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text)),
                     Text('应用隐藏到托盘或后台服务运行时同样生效',
                         style: TextStyle(fontSize: 10, color: c.textSub)),
@@ -484,6 +525,7 @@ class _SyncPolicyCard extends ConsumerWidget {
                 ),
               ),
               DropdownButton<int>(
+                key: const Key('auto-sync-interval'),
                 value: interval,
                 underline: const SizedBox.shrink(),
                 style: TextStyle(fontSize: 12, color: c.text),

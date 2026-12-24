@@ -2,6 +2,7 @@ import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../models/schedule_item.dart';
+import 'date_utils.dart';
 
 /// RFC5545 iCalendar 序列化和解析：支持 VEVENT / VTODO / VALARM / RRULE / TZID。
 /// 用于 WebDAV 文件同步与 CalDAV 资源读写。
@@ -34,13 +35,14 @@ class ICalCodec {
     if (isEvent) {
       if (item.startAt != null) {
         buf.writeln(item.allDay
-            ? 'DTSTART;VALUE=DATE:${_dateStamp(item.startAt!)}'
+            ? 'DTSTART;VALUE=DATE:${_dateStamp(DateUtilsX.allDayDate(item.startAt!))}'
             : 'DTSTART:${_utcStamp(item.startAt!)}');
       }
-      if (item.endAt != null) {
-        buf.writeln(item.allDay
-            ? 'DTEND;VALUE=DATE:${_dateStamp(item.endAt!.add(const Duration(days: 1)))}'
-            : 'DTEND:${_utcStamp(item.endAt!)}');
+      if (item.allDay && item.startAt != null) {
+        // RFC5545：全天 DTEND 为排他日期；内部 endAt 同样采用排他语义
+        buf.writeln('DTEND;VALUE=DATE:${_dateStamp(DateUtilsX.allDayEndExclusive(item))}');
+      } else if (item.endAt != null) {
+        buf.writeln('DTEND:${_utcStamp(item.endAt!)}');
       }
       buf.writeln('STATUS:${item.status == ItemStatus.cancelled ? 'CANCELLED' : 'CONFIRMED'}');
     } else {
@@ -203,6 +205,7 @@ class ICalCodec {
         // 未知 TZID 时按本地时区解释
       }
     }
+    // 浮动时间（无 Z 且无 TZID）按本地时区解释并转为 UTC
     return DateTime(year, month, day, hour, minute, second).toUtc();
   }
 

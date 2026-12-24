@@ -37,8 +37,7 @@ class AgendaView extends StatelessWidget {
       ..sort((a, b) => (a.effectiveStart?.millisecondsSinceEpoch ?? 0)
           .compareTo(b.effectiveStart?.millisecondsSinceEpoch ?? 0));
     for (final item in ordered) {
-      final d = item.effectiveStart ?? item.createdAt;
-      final key = DateUtilsX.ymd(d);
+      final key = DateUtilsX.ymd(DateUtilsX.itemDay(item));
       grouped.putIfAbsent(key, () => []).add(item);
     }
     final keys = grouped.keys.toList()..sort();

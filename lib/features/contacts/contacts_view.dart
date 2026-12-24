@@ -6,6 +6,7 @@ import '../../core/platform/native_contacts.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/common.dart';
+import 'address_books_dialog.dart';
 import 'contact_editor.dart';
 
 const _avatarPalette = ['#2563EB', '#16806A', '#C2790A', '#B45373', '#0E7490', '#6D4AC4', '#B45359', '#3B729F'];
@@ -24,6 +25,17 @@ Color _hexColor(String hex) {
   return v == null ? const Color(0xFF2563EB) : Color(v);
 }
 
+Future<void> _openSyncBooks(BuildContext context, WidgetRef ref, List<Contact> contacts) async {
+  final ok = await showSyncToAddressBooksDialog(context, ref, contacts);
+  if (ok && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(contacts.length == 1
+          ? '已更新「${contacts.first.displayName}」所属通讯录并同步'
+          : '已将 ${contacts.length} 位联系人同步到所选通讯录'),
+    ));
+  }
+}
+
 class ContactsView extends ConsumerStatefulWidget {
   const ContactsView({super.key});
 
@@ -36,6 +48,9 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
   final FocusNode _searchFocus = FocusNode();
   String _query = '';
   String? _selectedUid;
+  String? _bookFilter;
+  bool _selectionMode = false;
+  final Set<String> _selectedUids = {};
   bool _syncingSystem = false;
 
   @override
@@ -53,6 +68,13 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result.toString())));
   }
 
+  void _exitSelection() {
+    setState(() {
+      _selectionMode = false;
+      _selectedUids.clear();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = colorsOf(context);
@@ -60,6 +82,7 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
     final width = MediaQuery.sizeOf(context).width;
     final twoPane = width >= 860;
     final accounts = ref.watch(syncAccountsProvider).value ?? [];
+    final books = ref.watch(addressBooksProvider).value ?? const <Map<String, Object?>>[];
     final cardAccounts = accounts.where((a) => a['protocol'] == 'carddav').toList();
     int? lastSync;
     for (final a in cardAccounts) {
@@ -72,21 +95,30 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
       error: (e, _) => EmptyState(title: '读取联系人失败', subtitle: '$e'),
       data: (contacts) {
         final q = _query.trim().toLowerCase();
-        final filtered = q.isEmpty
-            ? contacts
-            : contacts.where((ct) {
-                return ct.displayName.toLowerCase().contains(q) ||
-                    ct.company.toLowerCase().contains(q) ||
-                    ct.title.toLowerCase().contains(q) ||
-                    ct.phones.any((p) => p.value.contains(q)) ||
-                    ct.emails.any((e) => e.value.toLowerCase().contains(q));
-              }).toList();
+        // 清理已不存在的选中项
+        final validUids = contacts.map((e) => e.uid).toSet();
+        _selectedUids.removeWhere((uid) => !validUids.contains(uid));
+        final filtered = contacts.where((ct) {
+          if (_bookFilter != null && !ct.bookIds.contains(_bookFilter)) return false;
+          if (q.isEmpty) return true;
+          return ct.displayName.toLowerCase().contains(q) ||
+              ct.company.toLowerCase().contains(q) ||
+              ct.title.toLowerCase().contains(q) ||
+              ct.phones.any((p) => p.value.contains(q)) ||
+              ct.emails.any((e) => e.value.toLowerCase().contains(q)) ||
+              ct.bookIds.any((id) {
+                final b = books.where((b) => b['id'] == id).firstOrNull;
+                return b != null && addressBookDisplayName(b).toLowerCase().contains(q);
+              });
+        }).toList();
         final selected = filtered.where((ct) => ct.uid == _selectedUid).firstOrNull ??
             (filtered.isNotEmpty ? filtered.first : null);
 
         final listPanel = _ContactListPanel(
           contacts: filtered,
           total: contacts.length,
+          books: books,
+          bookFilter: _bookFilter,
           selectedUid: selected?.uid,
           searchController: _search,
           searchFocus: _searchFocus,
@@ -94,8 +126,44 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
           c: c,
           lastSync: lastSync,
           hasCardDav: cardAccounts.isNotEmpty,
+          selectionMode: _selectionMode,
+          selectedUids: _selectedUids,
+          onToggleSelect: (ct) {
+            setState(() {
+              if (!_selectedUids.remove(ct.uid)) _selectedUids.add(ct.uid);
+            });
+          },
+          onEnterSelection: () => setState(() {
+            _selectionMode = true;
+            _selectedUids.clear();
+          }),
+          onExitSelection: _exitSelection,
+          onSelectAll: () => setState(() {
+            if (_selectedUids.length == filtered.length && filtered.isNotEmpty) {
+              _selectedUids.clear();
+            } else {
+              _selectedUids
+                ..clear()
+                ..addAll(filtered.map((e) => e.uid));
+            }
+          }),
+          onBatchSync: () {
+            final chosen = contacts.where((ct) => _selectedUids.contains(ct.uid)).toList();
+            if (chosen.isEmpty) return;
+            showSyncToAddressBooksDialog(context, ref, chosen, batch: true).then((ok) {
+              if (ok == true && mounted) _exitSelection();
+            });
+          },
+          onManageBooks: () => showAddressBooksDialog(context, ref),
           onQueryChanged: (v) => setState(() => _query = v),
+          onBookFilterChanged: (id) => setState(() => _bookFilter = id),
           onSelect: (ct) {
+            if (_selectionMode) {
+              setState(() {
+                if (!_selectedUids.remove(ct.uid)) _selectedUids.add(ct.uid);
+              });
+              return;
+            }
             if (twoPane) {
               setState(() => _selectedUid = ct.uid);
             } else {
@@ -114,14 +182,14 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
 
         return Row(
           children: [
-            SizedBox(width: 340, child: listPanel),
+            SizedBox(width: 360, child: listPanel),
             Expanded(
               child: selected == null
                   ? EmptyState(
                       title: contacts.isEmpty ? '还没有联系人' : '没有匹配的联系人',
                       subtitle: contacts.isEmpty
                           ? '点击新建，或在同步中心添加群晖 CardDAV 同步通讯录'
-                          : '试试更换搜索关键词',
+                          : '试试更换搜索关键词或通讯录筛选',
                       onAction: () => showContactEditorDialog(context),
                       actionLabel: '新建联系人',
                     )
@@ -137,6 +205,8 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
 class _ContactListPanel extends StatelessWidget {
   final List<Contact> contacts;
   final int total;
+  final List<Map<String, Object?>> books;
+  final String? bookFilter;
   final String? selectedUid;
   final TextEditingController searchController;
   final FocusNode searchFocus;
@@ -144,7 +214,16 @@ class _ContactListPanel extends StatelessWidget {
   final ScheduleColors c;
   final int? lastSync;
   final bool hasCardDav;
+  final bool selectionMode;
+  final Set<String> selectedUids;
+  final ValueChanged<Contact> onToggleSelect;
+  final VoidCallback onEnterSelection;
+  final VoidCallback onExitSelection;
+  final VoidCallback onSelectAll;
+  final VoidCallback onBatchSync;
+  final VoidCallback onManageBooks;
   final ValueChanged<String> onQueryChanged;
+  final ValueChanged<String?> onBookFilterChanged;
   final ValueChanged<Contact> onSelect;
   final VoidCallback onAdd;
   final bool showSystemSync;
@@ -154,6 +233,8 @@ class _ContactListPanel extends StatelessWidget {
   const _ContactListPanel({
     required this.contacts,
     required this.total,
+    required this.books,
+    required this.bookFilter,
     required this.selectedUid,
     required this.searchController,
     required this.searchFocus,
@@ -161,7 +242,16 @@ class _ContactListPanel extends StatelessWidget {
     required this.c,
     required this.lastSync,
     required this.hasCardDav,
+    required this.selectionMode,
+    required this.selectedUids,
+    required this.onToggleSelect,
+    required this.onEnterSelection,
+    required this.onExitSelection,
+    required this.onSelectAll,
+    required this.onBatchSync,
+    required this.onManageBooks,
     required this.onQueryChanged,
+    required this.onBookFilterChanged,
     required this.onSelect,
     required this.onAdd,
     this.showSystemSync = false,
@@ -171,13 +261,16 @@ class _ContactListPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bookMap = <String, Map<String, Object?>>{
+      for (final b in books) b['id'] as String: b,
+    };
     return Container(
       color: c.surface,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 14, 12, 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -188,17 +281,29 @@ class _ContactListPanel extends StatelessWidget {
                     Text('$total 位', style: TextStyle(fontSize: 11, color: c.textSub)),
                     const Spacer(),
                     if (showSystemSync)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 4),
-                        child: IconButton(
-                          tooltip: '同步系统通讯录',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: syncingSystem ? null : onSyncSystem,
-                          icon: syncingSystem
-                              ? const SizedBox(
-                                  width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
-                              : Icon(Icons.sync_alt, size: 18, color: c.primary),
-                        ),
+                      IconButton(
+                        tooltip: '同步系统通讯录',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: syncingSystem ? null : onSyncSystem,
+                        icon: syncingSystem
+                            ? const SizedBox(
+                                width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+                            : Icon(Icons.sync_alt, size: 18, color: c.primary),
+                      ),
+                    IconButton(
+                      key: const Key('contacts-manage-books'),
+                      tooltip: '通讯录管理',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: onManageBooks,
+                      icon: Icon(Icons.library_books_outlined, size: 18, color: c.textSub),
+                    ),
+                    if (!selectionMode)
+                      IconButton(
+                        key: const Key('contacts-batch-mode'),
+                        tooltip: '批量选择',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: contacts.isEmpty ? null : onEnterSelection,
+                        icon: Icon(Icons.checklist_rtl, size: 18, color: c.textSub),
                       ),
                     FilledButton.tonalIcon(
                       onPressed: onAdd,
@@ -221,7 +326,7 @@ class _ContactListPanel extends StatelessWidget {
                     onChanged: onQueryChanged,
                     style: TextStyle(fontSize: 12, color: c.text),
                     decoration: InputDecoration(
-                      hintText: '搜索姓名、公司、电话或邮箱',
+                      hintText: '搜索姓名、公司、电话、邮箱或通讯录',
                       prefixIcon: Icon(Icons.search, size: 17, color: c.textSub),
                       suffixIcon: query.isEmpty
                           ? null
@@ -236,6 +341,79 @@ class _ContactListPanel extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (books.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 30,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        _BookFilterChip(
+                          label: '全部',
+                          color: c.textSub,
+                          selected: bookFilter == null,
+                          c: c,
+                          onTap: () => onBookFilterChanged(null),
+                        ),
+                        for (final b in books)
+                          _BookFilterChip(
+                            label: addressBookDisplayName(b),
+                            color: bookColor(b['color_hex'] as String?),
+                            selected: bookFilter == b['id'],
+                            c: c,
+                            onTap: () => onBookFilterChanged(
+                                bookFilter == b['id'] ? null : b['id'] as String),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (selectionMode) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: c.surfaceAlt,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      children: [
+                        TextButton(
+                          onPressed: onSelectAll,
+                          style: TextButton.styleFrom(
+                              minimumSize: const Size(0, 28),
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              textStyle: const TextStyle(fontSize: 11)),
+                          child: Text(
+                            selectedUids.length == contacts.length && contacts.isNotEmpty ? '取消全选' : '全选',
+                            style: TextStyle(color: c.primary),
+                          ),
+                        ),
+                        Text('已选 ${selectedUids.length} 人',
+                            style: TextStyle(fontSize: 11, color: c.textSub)),
+                        const Spacer(),
+                        FilledButton.tonal(
+                          key: const Key('contacts-batch-sync'),
+                          onPressed: selectedUids.isEmpty ? null : onBatchSync,
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 28),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            textStyle: const TextStyle(fontSize: 11),
+                          ),
+                          child: const Text('同步到通讯录'),
+                        ),
+                        TextButton(
+                          onPressed: onExitSelection,
+                          style: TextButton.styleFrom(
+                              minimumSize: const Size(0, 28),
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              textStyle: const TextStyle(fontSize: 11)),
+                          child: Text('完成', style: TextStyle(color: c.textSub)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Row(
                   children: [
@@ -261,7 +439,7 @@ class _ContactListPanel extends StatelessWidget {
             child: contacts.isEmpty
                 ? EmptyState(
                     title: total == 0 ? '还没有联系人' : '没有匹配的联系人',
-                    subtitle: total == 0 ? '新建联系人或同步群晖 CardDAV 通讯录' : '换一个关键词试试',
+                    subtitle: total == 0 ? '新建联系人或同步群晖 CardDAV 通讯录' : '换一个关键词或通讯录筛选试试',
                     onAction: total == 0 ? onAdd : null,
                     actionLabel: '新建联系人',
                   )
@@ -272,9 +450,12 @@ class _ContactListPanel extends StatelessWidget {
                       final ct = contacts[i];
                       return _ContactTile(
                         contact: ct,
-                        selected: ct.uid == selectedUid,
+                        books: [for (final id in ct.bookIds) if (bookMap[id] != null) bookMap[id]!],
+                        selected: selectionMode ? selectedUids.contains(ct.uid) : ct.uid == selectedUid,
+                        selectionMode: selectionMode,
                         c: c,
                         onTap: () => onSelect(ct),
+                        onToggleSelect: () => onToggleSelect(ct),
                       );
                     },
                   ),
@@ -285,25 +466,82 @@ class _ContactListPanel extends StatelessWidget {
   }
 }
 
-class _ContactTile extends StatelessWidget {
-  final Contact contact;
+class _BookFilterChip extends StatelessWidget {
+  final String label;
+  final Color color;
   final bool selected;
   final ScheduleColors c;
   final VoidCallback onTap;
-  const _ContactTile({required this.contact, required this.selected, required this.c, required this.onTap});
+  const _BookFilterChip({
+    required this.label,
+    required this.color,
+    required this.selected,
+    required this.c,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(right: 6),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(100),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: selected ? c.primary.withValues(alpha: 0.12) : c.surfaceAlt,
+              borderRadius: BorderRadius.circular(100),
+              border: Border.all(color: selected ? c.primary : c.divider),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(width: 7, height: 7, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+                const SizedBox(width: 5),
+                Text(label,
+                    style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                        color: selected ? c.primary : c.textSub)),
+              ],
+            ),
+          ),
+        ),
+      );
+}
+
+class _ContactTile extends StatelessWidget {
+  final Contact contact;
+  final List<Map<String, Object?>> books;
+  final bool selected;
+  final bool selectionMode;
+  final ScheduleColors c;
+  final VoidCallback onTap;
+  final VoidCallback onToggleSelect;
+
+  const _ContactTile({
+    required this.contact,
+    required this.books,
+    required this.selected,
+    required this.selectionMode,
+    required this.c,
+    required this.onTap,
+    required this.onToggleSelect,
+  });
 
   @override
   Widget build(BuildContext context) {
     final sub = [contact.company, contact.title].where((s) => s.isNotEmpty).join(' · ');
     final hasBirthday = contact.birthday != null;
     final eventCount = contact.events.length;
+    final hasTags = hasBirthday || eventCount > 0 || books.isNotEmpty;
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(10),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
           decoration: BoxDecoration(
             color: selected ? c.surfaceAlt : Colors.transparent,
             borderRadius: BorderRadius.circular(10),
@@ -311,6 +549,12 @@ class _ContactTile extends StatelessWidget {
           ),
           child: Row(
             children: [
+              if (selectionMode)
+                Checkbox(
+                  value: selected,
+                  onChanged: (_) => onToggleSelect(),
+                  visualDensity: VisualDensity.compact,
+                ),
               _Avatar(uid: contact.uid, initials: contact.initials, size: 40),
               const SizedBox(width: 10),
               Expanded(
@@ -328,12 +572,21 @@ class _ContactTile extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 11, color: c.textSub)),
                     ],
-                    if (hasBirthday || eventCount > 0) ...[
+                    if (hasTags) ...[
                       const SizedBox(height: 5),
                       Wrap(
-                        spacing: 6,
+                        spacing: 5,
                         runSpacing: 4,
                         children: [
+                          // 所属通讯录标签（支持多个，别名优先）
+                          for (final b in books)
+                            _MiniTag(
+                              icon: Icons.folder_outlined,
+                              label: addressBookDisplayName(b),
+                              active: true,
+                              c: c,
+                              color: bookColor(b['color_hex'] as String?),
+                            ),
                           if (hasBirthday)
                             _MiniTag(
                               icon: Icons.cake_outlined,
@@ -354,7 +607,7 @@ class _ContactTile extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(Icons.chevron_right, size: 18, color: c.textSub),
+              if (!selectionMode) Icon(Icons.chevron_right, size: 18, color: c.textSub),
             ],
           ),
         ),
@@ -368,24 +621,28 @@ class _MiniTag extends StatelessWidget {
   final String label;
   final bool active;
   final ScheduleColors c;
-  const _MiniTag({required this.icon, required this.label, required this.active, required this.c});
+  final Color? color;
+  const _MiniTag({required this.icon, required this.label, required this.active, required this.c, this.color});
 
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        decoration: BoxDecoration(
-          color: active ? c.primary.withValues(alpha: 0.10) : c.surfaceAlt,
-          borderRadius: BorderRadius.circular(5),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 11, color: active ? c.primary : c.textSub),
-            const SizedBox(width: 3),
-            Text(label, style: TextStyle(fontSize: 9, color: active ? c.primary : c.textSub)),
-          ],
-        ),
-      );
+  Widget build(BuildContext context) {
+    final accent = color ?? c.primary;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: active ? accent.withValues(alpha: 0.10) : c.surfaceAlt,
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 11, color: active ? accent : c.textSub),
+          const SizedBox(width: 3),
+          Text(label, style: TextStyle(fontSize: 9, color: active ? accent : c.textSub)),
+        ],
+      ),
+    );
+  }
 }
 
 class _Avatar extends StatelessWidget {
@@ -449,6 +706,8 @@ class ContactDetailPanel extends ConsumerWidget {
     final now = DateTime.now();
     final nextBirthday = contact.birthday?.nextOccurrence(now);
     final activeEvents = contact.events.where((e) => e.date.isValid).toList();
+    final books = ref.watch(addressBooksProvider).value ?? const <Map<String, Object?>>[];
+    final myBooks = [for (final id in contact.bookIds) if (books.where((b) => b['id'] == id).firstOrNull != null) books.where((b) => b['id'] == id).first];
 
     return ListView(
       padding: const EdgeInsets.all(20),
@@ -480,17 +739,95 @@ class ContactDetailPanel extends ConsumerWidget {
             ),
           ],
         ),
+        const SizedBox(height: 14),
+        // 所属通讯录（支持多通讯录标签；单联系人同步到指定通讯录）
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: c.divider),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('所属通讯录', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text)),
+                    const SizedBox(height: 6),
+                    if (myBooks.isEmpty)
+                      Text('未归属任何通讯录', style: TextStyle(fontSize: 11, color: c.textSub))
+                    else
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final b in myBooks)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: bookColor(b['color_hex'] as String?).withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(100),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: BoxDecoration(
+                                        color: bookColor(b['color_hex'] as String?), shape: BoxShape.circle),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(addressBookDisplayName(b),
+                                      style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: c.text)),
+                                  if (b['kind'] == 'carddav' && (b['read_only'] as int? ?? 0) == 1) ...[
+                                    const SizedBox(width: 4),
+                                    Icon(Icons.lock_outline, size: 11, color: c.warning),
+                                  ],
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const Key('contact-sync-books'),
+                onPressed: () => _openSyncBooks(context, ref, [contact]),
+                icon: const Icon(Icons.drive_file_move_outline, size: 16),
+                label: const Text('同步到通讯录'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 34),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  textStyle: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+        ),
         const SizedBox(height: 16),
         _InfoCard(
           c: c,
           children: [
             if (contact.phones.isNotEmpty) ...[
-              for (final p in contact.phones) _InfoRow(icon: Icons.phone_outlined, label: _typeLabel(p.type), value: p.value, c: c),
+              for (final p in contact.phones)
+                _InfoRow(icon: Icons.phone_outlined, label: _typeLabel(p.type), value: p.value, c: c),
             ],
             if (contact.emails.isNotEmpty)
-              for (final e in contact.emails) _InfoRow(icon: Icons.mail_outline, label: _typeLabel(e.type), value: e.value, c: c),
-            if (contact.address.isNotEmpty) _InfoRow(icon: Icons.location_on_outlined, label: '地址', value: contact.address, c: c),
-            if (contact.note.isNotEmpty) _InfoRow(icon: Icons.notes_outlined, label: '备注', value: contact.note, c: c),
+              for (final e in contact.emails)
+                _InfoRow(icon: Icons.mail_outline, label: _typeLabel(e.type), value: e.value, c: c),
+            if (contact.address.isNotEmpty)
+              _InfoRow(icon: Icons.location_on_outlined, label: '地址', value: contact.address, c: c),
+            if (contact.note.isNotEmpty)
+              _InfoRow(icon: Icons.notes_outlined, label: '备注', value: contact.note, c: c),
             if (contact.phones.isEmpty && contact.emails.isEmpty && contact.address.isEmpty && contact.note.isEmpty)
               Padding(
                 padding: const EdgeInsets.all(14),
@@ -515,65 +852,68 @@ class ContactDetailPanel extends ConsumerWidget {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
             child: Column(
-            children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                secondary: Icon(Icons.cake_outlined, color: contact.syncBirthday ? c.primary : c.textSub),
-                title: Text('生日同步到日程', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text)),
-                subtitle: Text(
-                  contact.birthday == null
-                      ? '未填写生日，在编辑中添加后生效'
-                      : contact.syncBirthday
-                          ? '每年 ${contact.birthday!.format()} · 下次：${nextBirthday!.year}年${nextBirthday.month}月${nextBirthday.day}日'
-                          : '已关闭：生成的事件已从日程移除',
-                  style: TextStyle(fontSize: 11, color: c.textSub),
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: Icon(Icons.cake_outlined, color: contact.syncBirthday ? c.primary : c.textSub),
+                  title: Text('生日同步到日程',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text)),
+                  subtitle: Text(
+                    contact.birthday == null
+                        ? '未填写生日，在编辑中添加后生效'
+                        : contact.syncBirthday
+                            ? '每年 ${contact.birthday!.format()} · 下次：${nextBirthday!.year}年${nextBirthday.month}月${nextBirthday.day}日'
+                            : '已关闭：生成的事件已从日程移除',
+                    style: TextStyle(fontSize: 11, color: c.textSub),
+                  ),
+                  value: contact.syncBirthday,
+                  onChanged: (v) async {
+                    await ref.read(contactActionsProvider).setSyncBirthday(contact, v);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        content: Text(v
+                            ? '已开启生日同步：${contact.displayName}的生日将显示在日程中'
+                            : '已关闭生日同步：已从日程移除生成的事件（联系人保留）'),
+                      ));
+                    }
+                  },
                 ),
-                value: contact.syncBirthday,
-                onChanged: (v) async {
-                  await ref.read(contactActionsProvider).setSyncBirthday(contact, v);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                      content: Text(v
-                          ? '已开启生日同步：${contact.displayName}的生日将显示在日程中'
-                          : '已关闭生日同步：已从日程移除生成的事件（联系人保留）'),
-                    ));
-                  }
-                },
-              ),
-              Divider(height: 1, color: c.divider),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                secondary: Icon(Icons.celebration_outlined, color: contact.syncEvents ? c.primary : c.textSub),
-                title: Text('事件同步到日程', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text)),
-                subtitle: Text(
-                  activeEvents.isEmpty
-                      ? '暂无事件，在编辑中添加纪念日或重要事件'
-                      : contact.syncEvents
-                          ? '${activeEvents.length} 个事件已生成每年全天事件'
-                          : '已关闭：生成的事件已从日程移除',
-                  style: TextStyle(fontSize: 11, color: c.textSub),
+                Divider(height: 1, color: c.divider),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: Icon(Icons.celebration_outlined, color: contact.syncEvents ? c.primary : c.textSub),
+                  title: Text('事件同步到日程',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text)),
+                  subtitle: Text(
+                    activeEvents.isEmpty
+                        ? '暂无事件，在编辑中添加纪念日或重要事件'
+                        : contact.syncEvents
+                            ? '${activeEvents.length} 个事件已生成每年全天事件'
+                            : '已关闭：生成的事件已从日程移除',
+                    style: TextStyle(fontSize: 11, color: c.textSub),
+                  ),
+                  value: contact.syncEvents,
+                  onChanged: (v) async {
+                    await ref.read(contactActionsProvider).setSyncEvents(contact, v);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        content: Text(v
+                            ? '已开启事件同步：${activeEvents.length} 个事件将显示在日程中'
+                            : '已关闭事件同步：已从日程移除生成的事件（联系人保留）'),
+                      ));
+                    }
+                  },
                 ),
-                value: contact.syncEvents,
-                onChanged: (v) async {
-                  await ref.read(contactActionsProvider).setSyncEvents(contact, v);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                      content: Text(v
-                          ? '已开启事件同步：${activeEvents.length} 个事件将显示在日程中'
-                          : '已关闭事件同步：已从日程移除生成的事件（联系人保留）'),
-                    ));
-                  }
-                },
-              ),
-            ],
-          ),
+              ],
+            ),
           ),
         ),
         if (activeEvents.isNotEmpty && contact.syncEvents) ...[
           const SizedBox(height: 10),
           Container(
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.divider)),
+            decoration: BoxDecoration(
+                color: c.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.divider)),
             child: Column(
               children: [
                 for (final ev in activeEvents)
@@ -581,14 +921,17 @@ class ContactDetailPanel extends ConsumerWidget {
                     padding: const EdgeInsets.symmetric(vertical: 5),
                     child: Row(
                       children: [
-                        Container(width: 8, height: 8, decoration: BoxDecoration(color: c.calendarColor('#B45373', 0), shape: BoxShape.circle)),
+                        Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                                color: c.calendarColor('#B45373', 0), shape: BoxShape.circle)),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text('${contact.displayName} · ${ev.label}',
                               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text)),
                         ),
-                        Text('每年 ${ev.date.format()}',
-                            style: TextStyle(fontSize: 11, color: c.textSub)),
+                        Text('每年 ${ev.date.format()}', style: TextStyle(fontSize: 11, color: c.textSub)),
                       ],
                     ),
                   ),
@@ -604,7 +947,7 @@ class ContactDetailPanel extends ConsumerWidget {
     );
   }
 
-  String _typeLabel(String type) => switch (type) {
+  static String _typeLabel(String type) => switch (type) {
         'cell' => '手机',
         'work' => '工作',
         'home' => '个人',
@@ -620,7 +963,8 @@ class _InfoCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.divider)),
+        decoration:
+            BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.divider)),
         child: Column(children: children),
       );
 }

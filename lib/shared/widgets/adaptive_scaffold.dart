@@ -163,7 +163,7 @@ class AdaptiveScaffold extends ConsumerWidget {
                       if (!isPad) ...[
                         const SizedBox(width: 10),
                         Expanded(child: Text('神奇日程', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: c.text))),
-                        Text('v0.0.4', style: TextStyle(fontSize: 10, color: c.textSub)),
+                        Text('v0.0.5', style: TextStyle(fontSize: 10, color: c.textSub)),
                       ],
                     ],
                   ),
@@ -208,10 +208,12 @@ class AdaptiveScaffold extends ConsumerWidget {
                     children: [
                       Text(title, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: c.text)),
                       const SizedBox(width: 12),
-                      _ArrowButton(icon: Icons.chevron_left, color: c.textSub, onTap: onPrev),
-                      if (onToday != null)
-                        TextButton(onPressed: onToday, child: Text('今天', style: TextStyle(color: c.primary))),
-                      _ArrowButton(icon: Icons.chevron_right, color: c.textSub, onTap: onNext),
+                      if (view != AppView.timeline) ...[
+                        _ArrowButton(icon: Icons.chevron_left, color: c.textSub, onTap: onPrev),
+                        if (onToday != null)
+                          TextButton(onPressed: onToday, child: Text('今天', style: TextStyle(color: c.primary))),
+                        _ArrowButton(icon: Icons.chevron_right, color: c.textSub, onTap: onNext),
+                      ],
                       if (view == AppView.calendar && calendarMode != null) ...[
                         const SizedBox(width: 12),
                         _ModeSwitch(
@@ -478,7 +480,7 @@ class _CalendarLegend extends ConsumerWidget {
                             ],
                             Expanded(
                               child: Text(
-                                cal['name'] as String,
+                                calendarDisplayName(cal),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(

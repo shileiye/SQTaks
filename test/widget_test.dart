@@ -173,6 +173,8 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    final now = DateTime.now();
+    final syncAt = DateTime(now.year, now.month, now.day, 19, 30).millisecondsSinceEpoch;
     await tester.pumpWidget(ProviderScope(
       overrides: [
         settingsProvider.overrideWith(_FakeSettings.new),
@@ -193,7 +195,7 @@ void main() {
                 'source_type': 'caldav',
                 'source_account': 'acc1',
                 'visible': 1,
-                'last_synced_at': DateTime(2026, 12, 24, 19, 30).millisecondsSinceEpoch,
+                'last_synced_at': syncAt,
               },
             ]),
         syncAccountsProvider.overrideWith((ref) async => [
@@ -201,7 +203,7 @@ void main() {
                 'id': 'acc1',
                 'protocol': 'caldav',
                 'display_name': '群晖测试',
-                'last_sync_at': DateTime(2026, 12, 24, 19, 30).millisecondsSinceEpoch,
+                'last_sync_at': syncAt,
               },
             ]),
       ],

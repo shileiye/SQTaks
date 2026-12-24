@@ -59,6 +59,12 @@ Future<void> main(List<String> args) async {
   try {
     if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
       await windowManager.ensureInitialized();
+      // 尽早拦截关闭事件：关闭到托盘由 DesktopShellService 接管，避免初始化完成前关闭直接退出
+      try {
+        await windowManager.setPreventClose(true);
+      } catch (e) {
+        debugPrint('preventClose init failed: $e');
+      }
       const options = WindowOptions(
         size: Size(1280, 800),
         minimumSize: Size(900, 600),

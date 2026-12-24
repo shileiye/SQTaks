@@ -60,7 +60,8 @@ class ContactScheduleSync {
   }) {
     final localDay = date.occurrenceIn(year);
     final startUtc = DateTime.utc(localDay.year, localDay.month, localDay.day);
-    final endUtc = startUtc.add(const Duration(hours: 23, minutes: 59, seconds: 59));
+    // 全天日程结束采用排他次日 00:00（与 CalDAV DTEND 语义一致）
+    final endUtc = startUtc.add(const Duration(days: 1));
     final now = DateTime.now().toUtc();
     return ScheduleItem(
       uid: uid,

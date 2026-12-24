@@ -126,6 +126,7 @@ class _CalendarListsDialogState extends ConsumerState<_CalendarListsDialog> {
                       onToggleVisible: (v) => _run(() =>
                           ref.read(calendarActionsProvider).toggleVisible(cal['id'] as String, v)),
                       onRename: () => _renameList(context, ref, cal),
+                      onAlias: isRemoteCal(cal) ? () => _aliasList(context, ref, cal) : null,
                       onRecolor: (hex) {
                         if (hex == null) return;
                         _run(() => ref.read(calendarActionsProvider).recolor(cal['id'] as String, hex));
@@ -186,6 +187,52 @@ class _CalendarListsDialogState extends ConsumerState<_CalendarListsDialog> {
     await _run(() => ref.read(calendarActionsProvider).rename(cal['id'] as String, name, oldName));
   }
 
+  Future<void> _aliasList(BuildContext context, WidgetRef ref, Map<String, Object?> cal) async {
+    final current = (cal['alias'] as String?) ?? '';
+    final controller = TextEditingController(text: current);
+    final ok = await showDialog<Object?>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('设置清单别名'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('原名称：${cal['name'] ?? ''}',
+                style: TextStyle(fontSize: 11, color: colorsOf(ctx).textSub)),
+            const SizedBox(height: 8),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: '别名（留空恢复原名称）',
+                hintText: '如：家庭、工作',
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text('别名仅影响本机显示，不会修改服务端清单名称。',
+                style: TextStyle(fontSize: 10, color: colorsOf(ctx).textSub)),
+          ],
+        ),
+        actions: [
+          if (current.isNotEmpty)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('清除别名'),
+            ),
+          TextButton(onPressed: () => Navigator.pop(ctx, null), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
+        ],
+      ),
+    );
+    final value = controller.text.trim();
+    controller.dispose();
+    if (ok == null) return;
+    final next = ok == false ? '' : value;
+    if (next == current) return;
+    await _run(() => ref.read(calendarActionsProvider).setAlias(cal['id'] as String, next));
+  }
+
   Future<void> _deleteList(BuildContext context, WidgetRef ref, Map<String, Object?> cal) async {
     if (cal['id'] == ContactScheduleSync.birthdayCalendarId) {
       await showDialog<void>(
@@ -208,7 +255,7 @@ class _CalendarListsDialogState extends ConsumerState<_CalendarListsDialog> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('删除清单「${cal['name']}」？'),
+        title: Text('删除清单「${calendarDisplayName(cal)}」？'),
         content: Text(isRemote
             ? '将同时删除其中的 ${count ?? 0} 项日程/任务，并尝试从 CalDAV 服务端移除该清单；'
                 '若服务端不支持删除集合，会在本设备忽略该清单并停止同步。此操作不可恢复。'
@@ -234,6 +281,7 @@ class _CalendarRow extends StatelessWidget {
   final ScheduleColors c;
   final ValueChanged<bool> onToggleVisible;
   final VoidCallback onRename;
+  final VoidCallback? onAlias;
   final ValueChanged<String?> onRecolor;
   final VoidCallback onDelete;
 
@@ -243,6 +291,7 @@ class _CalendarRow extends StatelessWidget {
     required this.c,
     required this.onToggleVisible,
     required this.onRename,
+    this.onAlias,
     required this.onRecolor,
     required this.onDelete,
   });
@@ -265,6 +314,8 @@ class _CalendarRow extends StatelessWidget {
       cal['last_synced_at'] ?? account?['last_sync_at'],
     );
     final isBirthday = id == ContactScheduleSync.birthdayCalendarId;
+    final alias = (cal['alias'] as String?)?.trim() ?? '';
+    final displayName = calendarDisplayName(cal);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -311,7 +362,7 @@ class _CalendarRow extends StatelessWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        cal['name'] as String? ?? '',
+                        displayName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text),
@@ -332,6 +383,13 @@ class _CalendarRow extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 2),
+                if (alias.isNotEmpty)
+                  Text(
+                    '原名：${cal['name'] ?? ''}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 9, color: c.textSub),
+                  ),
                 Text(
                   isRemote
                       ? '上次成功同步：$lastSync${account != null ? ' · ${account['display_name']}' : ''}'
@@ -343,6 +401,13 @@ class _CalendarRow extends StatelessWidget {
               ],
             ),
           ),
+          if (!isBirthday && onAlias != null)
+            IconButton(
+              tooltip: '设置别名',
+              visualDensity: VisualDensity.compact,
+              onPressed: onAlias,
+              icon: Icon(Icons.label_outline, size: 17, color: c.textSub),
+            ),
           if (!isBirthday)
             IconButton(
               tooltip: '重命名',
@@ -366,6 +431,8 @@ class _CalendarRow extends StatelessWidget {
     );
   }
 }
+
+bool isRemoteCal(Map<String, Object?> cal) => cal['source_type'] == 'caldav';
 
 Future<void> _createList(BuildContext context, WidgetRef ref,
     List<Map<String, Object?>> calDavAccounts, {bool preferRemote = false}) async {

@@ -10,6 +10,7 @@ import 'package:workmanager/workmanager.dart';
 
 import '../database/app_database.dart';
 import '../models/schedule_item.dart';
+import '../sync/sync_engine.dart';
 import '../utils/date_utils.dart';
 import '../utils/rrule.dart';
 
@@ -20,8 +21,16 @@ void callbackDispatcher() {
   Workmanager().executeTask((task, inputData) async {
     if (task == backgroundSyncTask) {
       try {
-        // 后台任务独立进程初始化数据库并调度提醒
+        // 后台任务独立进程初始化数据库，先拉取远端变更再调度提醒
         await AppDatabase.instance.database;
+        final autoEnabled = await AppDatabase.instance.getSetting('auto_sync_enabled', '1');
+        if (autoEnabled == '1') {
+          try {
+            await SyncEngine().syncAll();
+          } catch (e) {
+            debugPrint('Background sync skipped: $e');
+          }
+        }
         await NotificationService.instance.scheduleUpcomingAlarms();
       } catch (e) {
         debugPrint('Background task error: $e');
@@ -101,11 +110,16 @@ class NotificationService {
   Future<void> initBackground() async {
     if (kIsWeb) return;
     if (Platform.isAndroid || Platform.isIOS) {
+      int minutes = 15;
+      try {
+        final raw = await AppDatabase.instance.getSetting('sync_interval_minutes', '15');
+        minutes = (int.tryParse(raw) ?? 15).clamp(15, 1440);
+      } catch (_) {}
       await Workmanager().initialize(callbackDispatcher);
       await Workmanager().registerPeriodicTask(
         backgroundSyncTask,
         backgroundSyncTask,
-        frequency: const Duration(minutes: 15),
+        frequency: Duration(minutes: minutes),
         constraints: Constraints(networkType: NetworkType.connected),
       );
     }
@@ -127,9 +141,17 @@ class NotificationService {
     for (final item in items) {
       final base = item.kind == ItemKind.event ? item.startAt : (item.startAt ?? item.dueAt);
       if (base == null) continue;
+      final baseLocal = base.toLocal();
       final occurrences = item.rrule != null && item.rrule!.isNotEmpty
-          ? RRule.parse(item.rrule!).occurrences(base, now, now.add(const Duration(days: 14)), max: 40)
-          : [base];
+          ? RRule.parse(item.rrule!)
+              .occurrences(DateTime(baseLocal.year, baseLocal.month, baseLocal.day), now,
+                  now.add(const Duration(days: 14)), max: 40)
+              .map((d) => item.allDay
+                  ? d
+                  : DateTime(d.year, d.month, d.day, baseLocal.hour, baseLocal.minute,
+                      baseLocal.second))
+              .toList()
+          : [baseLocal];
       for (final m in item.alarmMinutes) {
         for (final occ in occurrences) {
           final fireAt = occ.subtract(Duration(minutes: m));

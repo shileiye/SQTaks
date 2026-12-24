@@ -3,6 +3,20 @@ import '../../core/models/schedule_item.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/date_utils.dart';
 
+/// 日历清单展示名：远程/本地清单可设置别名，别名优先于原始名称。
+String calendarDisplayName(Map<String, Object?> cal) {
+  final alias = (cal['alias'] as String?)?.trim() ?? '';
+  if (alias.isNotEmpty) return alias;
+  return cal['name'] as String? ?? '';
+}
+
+/// 通讯录展示名：同样支持别名优先。
+String addressBookDisplayName(Map<String, Object?> book) {
+  final alias = (book['alias'] as String?)?.trim() ?? '';
+  if (alias.isNotEmpty) return alias;
+  return book['name'] as String? ?? '';
+}
+
 class EmptyState extends StatelessWidget {
   final String title;
   final String subtitle;

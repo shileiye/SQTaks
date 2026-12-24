@@ -143,7 +143,7 @@ class SettingsView extends ConsumerWidget {
           ]),
         ]),
         const SizedBox(height: 20),
-        Text('神奇日程管理 v0.0.4 · 本地优先 · SQLite 统一存储',
+        Text('神奇日程管理 v0.0.5 · 本地优先 · SQLite 统一存储',
             textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: c.textSub)),
       ],
     );

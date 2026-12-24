@@ -6,6 +6,7 @@ import '../../core/models/schedule_item.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/date_utils.dart';
+import '../../shared/widgets/common.dart';
 
 class ItemEditor extends ConsumerStatefulWidget {
   final ScheduleItem? item;
@@ -43,8 +44,14 @@ class _ItemEditorState extends ConsumerState<ItemEditor> {
     _kind = item?.kind ?? widget.initialKind;
     _calendarId = item?.calendarId ?? _defaultCalendarFor(_kind);
     final base = widget.initialDate ?? DateTime.now().copyWith(second: 0, microsecond: 0);
-    _start = item?.startAt?.toLocal() ?? base;
-    _end = item?.endAt?.toLocal() ?? _start.add(const Duration(hours: 1));
+    _start = item == null
+        ? base
+        : (item.allDay ? DateUtilsX.allDayDate(item.startAt ?? item.dueAt ?? DateTime.now()) : item.startAt?.toLocal() ?? base);
+    _end = item == null
+        ? _start.add(const Duration(hours: 1))
+        : (item.allDay
+            ? DateUtilsX.allDayLastDate(item)
+            : item.endAt?.toLocal() ?? _start.add(const Duration(hours: 1)));
     _allDay = item?.allDay ?? false;
     _priority = item?.priority ?? 0;
     _alarm = item?.alarmMinutes.isEmpty ?? true ? 15 : item!.alarmMinutes.first;
@@ -87,8 +94,12 @@ class _ItemEditorState extends ConsumerState<ItemEditor> {
     if (title.isEmpty) return;
     setState(() => _saving = true);
     final now = DateTime.now().toUtc();
-    final start = _start.toUtc();
-    final end = _allDay ? DateTime.utc(start.year, start.month, start.day, 23, 59, 59) : _end.toUtc();
+    final start = _allDay && _kind == ItemKind.event
+        ? DateTime.utc(_start.year, _start.month, _start.day)
+        : _start.toUtc();
+    final end = _allDay && _kind == ItemKind.event
+        ? start.add(const Duration(days: 1))
+        : _end.toUtc();
     final item = (widget.item ?? ScheduleItem.create(
       kind: _kind, title: title, calendarId: _calendarId,
     )).copyWith(
@@ -189,7 +200,7 @@ class _ItemEditorState extends ConsumerState<ItemEditor> {
               style: TextStyle(fontSize: 13, color: c.text),
               items: [
                 for (final cal in kindCals)
-                  DropdownMenuItem(value: cal['id'] as String, child: Text(cal['name'] as String)),
+                  DropdownMenuItem(value: cal['id'] as String, child: Text(calendarDisplayName(cal))),
               ],
               onChanged: (v) => setState(() => _calendarId = v ?? _calendarId),
             )),

@@ -164,6 +164,8 @@ class Contact {
   final bool deleted;
   final String? nativeId;
   final String? nativeSyncHash;
+  /// 所属通讯录（本地 / 系统 / CardDAV 地址簿）ID 列表；同一联系人可归属多个通讯录。
+  final List<String> bookIds;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -188,6 +190,7 @@ class Contact {
     this.deleted = false,
     this.nativeId,
     this.nativeSyncHash,
+    this.bookIds = const [],
     required this.createdAt,
     required this.updatedAt,
   });
@@ -263,6 +266,7 @@ class Contact {
     bool clearNativeId = false,
     String? nativeSyncHash,
     bool clearNativeSyncHash = false,
+    List<String>? bookIds,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -287,6 +291,7 @@ class Contact {
       deleted: deleted ?? this.deleted,
       nativeId: clearNativeId ? null : (nativeId ?? this.nativeId),
       nativeSyncHash: clearNativeSyncHash ? null : (nativeSyncHash ?? this.nativeSyncHash),
+      bookIds: bookIds ?? this.bookIds,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -317,7 +322,7 @@ class Contact {
         'updated_at': updatedAt.millisecondsSinceEpoch,
       };
 
-  factory Contact.fromMap(Map<String, Object?> m) {
+  factory Contact.fromMap(Map<String, Object?> m, {List<String> bookIds = const []}) {
     List<T> decodeList<T>(Object? raw, T Function(Map<String, dynamic>) f) {
       if (raw is! String || raw.isEmpty) return const [];
       try {
@@ -359,6 +364,7 @@ class Contact {
       deleted: (m['deleted'] as int? ?? 0) == 1,
       nativeId: m['native_id'] as String?,
       nativeSyncHash: m['native_sync_hash'] as String?,
+      bookIds: bookIds,
       createdAt: ms(m['created_at']),
       updatedAt: ms(m['updated_at']),
     );

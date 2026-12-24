@@ -60,19 +60,16 @@ class HomeShell extends ConsumerStatefulWidget {
   ConsumerState<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends ConsumerState<HomeShell> {
+class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserver {
   int _calendarMode = 1; // 默认周视图
   DateTime _anchor = DateTime.now();
   TaskBucket _taskBucket = TaskBucket.today;
-  int _timelineDays = 1;
   String _query = '';
-  Timer? _syncTimer;
-  int? _syncTimerMinutes;
-
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       NotificationService.instance.scheduleUpcomingAlarms();
       DesktopShellService.instance.init(
@@ -81,29 +78,27 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         },
         startHidden: DesktopShellService.instance.startHiddenRequested,
       );
-      _configureSyncTimer(ref.read(settingsProvider).value ?? const {});
+      // 启动即启用自动同步调度：按设置的间隔定时拉取远端变更并同步到本地
+      unawaited(ref.read(autoSyncSchedulerProvider).start());
     });
   }
 
   @override
   void dispose() {
-    _syncTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
-  /// 定时同步/轮询：按同步间隔执行一次双向同步（实时模式下用于轮询远端，定时模式下用于统一同步）。
-  void _configureSyncTimer(Map<String, String> settings) {
-    final minutes = (int.tryParse(settings['sync_interval_minutes'] ?? '15') ?? 15).clamp(1, 1440);
-    // 间隔未变化时不重置计时器，避免频繁设置刷新导致周期同步被不断延后
-    if (_syncTimer != null && _syncTimerMinutes == minutes) return;
-    _syncTimer?.cancel();
-    _syncTimerMinutes = minutes;
-    _syncTimer = Timer.periodic(Duration(minutes: minutes), (_) {
-      if (!mounted) return;
-      final accounts = ref.read(syncAccountsProvider).value ?? const [];
-      if (accounts.isEmpty) return;
-      unawaited(ref.read(syncControllerProvider.notifier).syncAll());
-    });
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // 从托盘/后台恢复时刷新一次配置，并按需立即拉取远端变更
+      final scheduler = ref.read(autoSyncSchedulerProvider);
+      unawaited(scheduler.refresh());
+      if (scheduler.isEnabled) {
+        unawaited(ref.read(syncControllerProvider.notifier).syncAll());
+      }
+    }
   }
 
   void _shift(int delta) {
@@ -115,7 +110,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             2 => DateTime(_anchor.year, _anchor.month + delta, _anchor.day),
             _ => DateTime(_anchor.year + delta, _anchor.month, _anchor.day),
           },
-        AppView.timeline => DateUtilsX.addDays(_anchor, delta * _timelineDays),
+        AppView.timeline => _anchor,
         _ => DateUtilsX.addDays(_anchor, delta),
       };
     });
@@ -172,7 +167,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final view = ref.watch(appViewProvider);
     ref.listen<AsyncValue<Map<String, String>>>(settingsProvider, (prev, next) {
       final v = next.value;
-      if (v != null) _configureSyncTimer(v);
+      if (v != null) ref.read(autoSyncSchedulerProvider).applySettings(v);
     });
     final itemsAsync = ref.watch(itemsProvider);
     final cals = ref.watch(calendarsProvider).value ?? [];
@@ -211,7 +206,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             query: _query, onItemTap: _handleItemTap, onToggleDone: actions.toggleDone,
             colorOf: colorOf, onQuickAdd: () => _openEditor(kind: ItemKind.task)),
         AppView.timeline => TimelineView(
-            anchor: _anchor, days: _timelineDays, items: filtered,
+            anchor: DateTime.now(), items: filtered,
             onItemTap: _handleItemTap, onToggleDone: actions.toggleDone,
             onScheduleTask: (item, newStart) async {
               await actions.save(item.copyWith(startAt: newStart.toUtc()));
@@ -290,23 +285,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       onNext: () => _shift(1),
       searchQuery: _query,
       onSearchChanged: (q) => setState(() => _query = q),
-      actions: [
-        if (view == AppView.timeline)
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: DropdownButton<int>(
-              value: _timelineDays,
-              underline: const SizedBox.shrink(),
-              style: TextStyle(fontSize: 12, color: c.text),
-              items: const [
-                DropdownMenuItem(value: 1, child: Text('1 日')),
-                DropdownMenuItem(value: 3, child: Text('3 日')),
-                DropdownMenuItem(value: 7, child: Text('7 日')),
-              ],
-              onChanged: (v) => setState(() => _timelineDays = v ?? 1),
-            ),
-          ),
-      ],
       child: body,
     );
   }

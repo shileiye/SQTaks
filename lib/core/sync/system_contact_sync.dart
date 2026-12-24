@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import '../database/app_database.dart';
+import '../models/address_book.dart';
 import '../models/contact.dart';
 import '../platform/native_contacts.dart';
 import 'contact_schedule_sync.dart';
@@ -75,6 +76,7 @@ class SystemContactSyncService {
       );
       await db.saveContact(merged);
       await db.updateContactNativeMeta(local.uid, nativeId: n.id, nativeSyncHash: nativeHash);
+      await db.addContactToBook(local.uid, AddressBook.systemDefaultId);
       updated++;
     }
 
@@ -89,6 +91,7 @@ class SystemContactSyncService {
         return;
       }
       await db.updateContactNativeMeta(local.uid, nativeId: newId, nativeSyncHash: localHash);
+      await db.addContactToBook(local.uid, AddressBook.systemDefaultId);
       pushed++;
     }
 
@@ -126,6 +129,7 @@ class SystemContactSyncService {
         await db.saveContact(created, bumpVersion: false);
         await db.updateContactNativeMeta(created.uid,
             nativeId: n.id, nativeSyncHash: _payloadHash(n));
+        await db.addContactToBook(created.uid, AddressBook.systemDefaultId);
         locals.add(created);
         usedLocalUids.add(created.uid);
         pulled++;

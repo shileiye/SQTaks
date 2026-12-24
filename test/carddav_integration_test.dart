@@ -78,6 +78,11 @@ void main() {
       events: const [ContactEvent(label: '探针纪念日', date: ContactDate(year: 2020, month: 6, day: 1))],
     );
     await AppDatabase.instance.saveContact(probe);
+    // v0.0.5：联系人需归属到指定通讯录后才会推送到该远程地址簿
+    final books = await AppDatabase.instance.getAddressBooks();
+    final targetBook = books.firstWhere(
+        (b) => b['kind'] == 'carddav' && (b['url'] as String).startsWith(url));
+    await AppDatabase.instance.addContactToBook(probe.uid, targetBook['id'] as String);
     final second = await engine.syncAccount(account);
     // ignore: avoid_print
     print('CARDDAV SECOND: $second');
