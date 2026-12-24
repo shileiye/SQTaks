@@ -5,6 +5,7 @@ import '../../core/database/app_database.dart';
 import '../../core/notifications/notification_service.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../calendars/calendar_lists_dialog.dart';
 
 class SettingsView extends ConsumerWidget {
   const SettingsView({super.key});
@@ -97,6 +98,14 @@ class SettingsView extends ConsumerWidget {
         ]),
         _Section(title: '数据管理', c: c, children: [
           Row(children: [
+            Expanded(child: Text('管理日历清单（新建、重命名、改色、删除，支持 CalDAV 实时同步）',
+                style: TextStyle(fontSize: 12, color: c.textSub))),
+            OutlinedButton(
+                onPressed: () => showCalendarListsDialog(context, ref),
+                child: const Text('管理清单')),
+          ]),
+          const SizedBox(height: 10),
+          Row(children: [
             Expanded(child: Text('清空本地日程与任务（用于重新体验空数据状态）',
                 style: TextStyle(fontSize: 12, color: c.textSub))),
             OutlinedButton(
@@ -111,7 +120,7 @@ class SettingsView extends ConsumerWidget {
           ]),
         ]),
         const SizedBox(height: 20),
-        Text('神奇日程管理 v0.0.1 · 本地优先 · SQLite 统一存储',
+        Text('神奇日程管理 v0.0.3 · 本地优先 · SQLite 统一存储',
             textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: c.textSub)),
       ],
     );

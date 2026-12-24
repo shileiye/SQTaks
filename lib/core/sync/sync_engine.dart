@@ -11,11 +11,15 @@ import '../database/app_database.dart';
 import '../models/schedule_item.dart';
 import '../platform/native_calendar.dart';
 import '../utils/ical_codec.dart';
+import '../utils/vcard_codec.dart';
+import 'contact_schedule_sync.dart';
 
-enum SyncProtocol { webdav, caldav, native }
+enum SyncProtocol { webdav, caldav, carddav, native }
 enum SyncDirection { twoWay, pullOnly, pushOnly }
 
 const String _caldavNs = 'urn:ietf:params:xml:ns:caldav';
+const String _carddavNs = 'urn:ietf:params:xml:ns:carddav';
+const String _appleIcalNs = 'http://apple.com/ns/ical/';
 
 class SyncResult {
   final String accountName;
@@ -27,7 +31,8 @@ class SyncResult {
       {this.pulled = 0, this.pushed = 0, this.conflicts = 0, this.error});
   bool get ok => error == null;
   @override
-  String toString() => '$accountName: 拉取 $pulled / 推送 $pushed / 冲突 $conflicts${error == null ? '' : ' · $error'}';
+  String toString() =>
+      '$accountName: 拉取 $pulled / 推送 $pushed / 冲突 $conflicts${error == null ? '' : ' · $error'}';
 }
 
 class _RemoteCalendar {
@@ -45,12 +50,18 @@ class _RemoteResource {
 }
 
 /// 同步总线：SQLite 为唯一事实源，按账户串行执行增量拉取/推送与冲突保护。
-/// - CalDAV（Synology Calendar / DAViCal 重点适配）：calendar-home-set 发现 →
-///   PROPFIND 日历集合 → REPORT calendar-query → PUT/DELETE + ETag。
+/// - CalDAV（Synology Calendar / DAViCal）：calendar-home-set 发现 →
+///   PROPFIND 日历集合 → REPORT calendar-query → PUT/DELETE + ETag；
+///   支持 MKCALENDAR / PROPPATCH / DELETE 传播日历清单变更。
+/// - CardDAV（Synology Contacts）：REPORT addressbook-query → vCard 3.0 双向推送；
+///   联系人同步后触发「生日/事件 → 日程」对账。
 /// - WebDAV：读写共享目录下的 calendar.ics / tasks.ics，基于 ETag 增量合并。
 /// - Native：平台原生日历 MethodChannel 双向同步。
 class SyncEngine {
-  SyncEngine({http.Client? client, FlutterSecureStorage? storage, this.allowSelfSigned = true,
+  SyncEngine(
+      {http.Client? client,
+      FlutterSecureStorage? storage,
+      this.allowSelfSigned = true,
       Future<String?> Function(String accountId)? secretReader})
       : _client = client,
         _storage = storage ?? const FlutterSecureStorage(),
@@ -69,6 +80,14 @@ class SyncEngine {
     'iOS 不支持非 ASCII 账号名，建议使用英文 DSM 账号。',
     'CalDAV URL 以「套件设置 → CalDAV 账号」复制值为准。',
     '不支持 Kerberos 认证。',
+  ];
+
+  static const synologyCardDavHelp = [
+    '群晖 Contacts 仅支持 vCard 3.0；本应用写出 vCard 3.0，读取兼容 4.0。',
+    'CardDAV 地址以「Synology Contacts → 设置 → CardDAV 账号」复制的地址簿 URL 为准。',
+    '不支持 QuickConnect，请使用 DDNS、域名或内网 IP。',
+    '生日写入 BDAY；纪念日/事件按 Apple/Synology 约定写入 X-ABDATE + X-ABLabel。',
+    '同步后在联系人详情中开启「生日同步到日程 / 事件同步到日程」，即可生成每年全天事件。',
   ];
 
   /// 群晖常见 CalDAV 地址推断；若已输入完整 URL 则原样保留端口。
@@ -118,24 +137,33 @@ class SyncEngine {
     final selfSigned = (account['allow_self_signed'] as int? ?? 1) == 1;
     final client = _createClient(allowSelfSigned: selfSigned && allowSelfSigned);
     final ownsClient = _client == null;
+    SyncResult result;
     try {
       final secret = await readSecret(id);
       switch (protocol) {
         case 'native':
-          return await _syncNative(account, name);
+          result = await _syncNative(account, name);
         case 'webdav':
-          return await _syncWebDav(client, account, name, secret ?? '');
+          result = await _syncWebDav(client, account, name, secret ?? '');
         case 'caldav':
-          return await _syncCalDav(client, account, name, secret ?? '');
+          result = await _syncCalDav(client, account, name, secret ?? '');
+        case 'carddav':
+          result = await _syncCardDav(client, account, name, secret ?? '');
         default:
-          return SyncResult(name, error: '未知协议 $protocol');
+          result = SyncResult(name, error: '未知协议 $protocol');
       }
     } catch (e) {
-      await AppDatabase.instance.setSyncAccountError(id, '$e');
-      return SyncResult(name, error: '$e');
+      result = SyncResult(name, error: '$e');
     } finally {
       if (ownsClient) client.close();
     }
+    if (result.ok) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await AppDatabase.instance.markSyncAccountSuccess(id, at: now);
+    } else {
+      await AppDatabase.instance.setSyncAccountError(id, result.error);
+    }
+    return result;
   }
 
   Future<SyncResult> syncAll() async {
@@ -148,16 +176,11 @@ class SyncEngine {
       pushed += r.pushed;
       conflicts += r.conflicts;
       if (r.error != null) errors.add('${r.accountName}: ${r.error}');
-      await AppDatabase.instance.setSyncAccountError(acc['id'] as String, r.error);
-      if (r.ok) {
-        await AppDatabase.instance.upsertSyncAccount({
-          ...acc,
-          'last_sync_at': DateTime.now().millisecondsSinceEpoch,
-          'last_error': null,
-        });
-      }
     }
-    return SyncResult('全部同步', pulled: pulled, pushed: pushed, conflicts: conflicts,
+    return SyncResult('全部同步',
+        pulled: pulled,
+        pushed: pushed,
+        conflicts: conflicts,
         error: errors.isEmpty ? null : errors.join('；'));
   }
 
@@ -177,12 +200,13 @@ class SyncEngine {
         pulled++;
       }
     }
-    final locals = await AppDatabase.instance.getItems(from: now.subtract(const Duration(days: 30)),
-        to: now.add(const Duration(days: 365)));
+    final locals = await AppDatabase.instance.getItems(
+        from: now.subtract(const Duration(days: 30)), to: now.add(const Duration(days: 365)));
     var pushed = 0;
     for (final item in locals) {
       if (item.calendarId.startsWith('native_')) continue;
       if (item.kind != ItemKind.event) continue;
+      if (ContactScheduleSync.isGeneratedUid(item.uid)) continue;
       final newId = await bridge.upsertEvent(item);
       if (newId != null) pushed++;
     }
@@ -219,8 +243,7 @@ class SyncEngine {
           final local = await AppDatabase.instance.getItemByUid(item.uid);
           if (local == null) {
             await AppDatabase.instance.saveItem(item, bumpVersion: false);
-            await _markSynced(account['id'] as String, item.uid, remoteETag,
-                href: uri.toString());
+            await _markSynced(account['id'] as String, item.uid, remoteETag, href: uri.toString());
             pulled++;
           }
         }
@@ -232,6 +255,7 @@ class SyncEngine {
     final all = await AppDatabase.instance.getItems(includeDeleted: true);
     final stateMap = {for (final s in states) s['item_uid'] as String: s};
     final changed = all.where((i) {
+      if (ContactScheduleSync.isGeneratedUid(i.uid)) return false;
       final s = stateMap[i.uid];
       return s == null || i.updatedAt.millisecondsSinceEpoch > (s['last_synced_at'] as int? ?? 0);
     }).toList();
@@ -268,29 +292,48 @@ class SyncEngine {
     }
 
     var pulled = 0, pushed = 0, conflicts = 0;
+    final existingCals = await AppDatabase.instance.getCalendars();
     for (final remoteCal in remoteCalendars) {
       final components = remoteCal.components.toList();
       for (final comp in components) {
         final kind = comp == 'VTODO' ? ItemKind.task : ItemKind.event;
-        final localCalId = 'caldav_${accountId}_${_safeName(remoteCal.name)}_${kind.value}';
+        final externalUrl = remoteCal.url.toString();
+        Map<String, Object?>? existingCal;
+        for (final c in existingCals) {
+          if (c['external_url'] == externalUrl && c['kind'] == kind.value) {
+            existingCal = c;
+            break;
+          }
+        }
+        final localCalId = existingCal?['id'] as String? ??
+            'caldav_${accountId}_${_safeName(remoteCal.name)}_${kind.value}';
         await AppDatabase.instance.upsertCalendar({
           'id': localCalId,
-          'name': '${account['provider'] == 'synology' ? '群晖' : 'CalDAV'} · ${remoteCal.name}',
-          'color_hex': kind == ItemKind.event ? '#2563EB' : '#16806A',
+          'name': existingCal?['name'] ??
+              '${account['provider'] == 'synology' ? '群晖' : 'CalDAV'} · ${remoteCal.name}',
+          'color_hex': existingCal?['color_hex'] ??
+              (kind == ItemKind.event ? '#2563EB' : '#16806A'),
           'kind': kind.value,
           'source_type': 'caldav',
           'source_account': accountId,
-          'external_url': remoteCal.url.toString(),
-          'visible': 1,
-          'sync_enabled': 1,
+          'external_url': externalUrl,
+          'visible': existingCal?['visible'] ?? 1,
+          'sync_enabled': existingCal?['sync_enabled'] ?? 1,
         });
 
         final resources = await _reportCalendar(client, remoteCal.url, headers, comp);
         final states = await AppDatabase.instance.getSyncStates(accountId);
         final stateMap = {for (final s in states) s['item_uid'] as String: s};
+        final calStates = states.where((s) {
+          final h = s['remote_href'] as String? ?? '';
+          return h.startsWith(externalUrl);
+        }).toList();
         final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final remoteHrefs = <String>{};
 
         for (final res in resources) {
+          final href = remoteCal.url.resolve(res.href).toString();
+          remoteHrefs.add(href);
           final decoded = ICalCodec.decodeCalendar(res.ics, fallbackCalendar: localCalId);
           for (final raw in decoded) {
             if (raw.kind != kind) continue;
@@ -299,48 +342,98 @@ class SyncEngine {
             final state = stateMap[item.uid];
             final last = state?['last_synced_at'] as int? ?? 0;
             final remoteEtag = res.etag;
-            final remoteChanged = state == null || (remoteEtag.isNotEmpty && remoteEtag != state['remote_etag']);
+            final remoteChanged =
+                state == null || (remoteEtag.isNotEmpty && remoteEtag != state['remote_etag']);
             final localChanged = existing != null && existing.updatedAt.millisecondsSinceEpoch > last;
-            final href = remoteCal.url.resolve(res.href).toString();
 
             if (existing == null) {
-              await AppDatabase.instance.saveItem(item, bumpVersion: false);
+              await AppDatabase.instance.saveItem(
+                item.copyWith(
+                  createdAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+                  updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+                ),
+                bumpVersion: false,
+              );
               await _markSynced(accountId, item.uid, remoteEtag, href: href, lastSyncedAt: nowMs);
               pulled++;
             } else if (remoteChanged && localChanged) {
-              // 双向同时修改：保留本地并生成冲突副本，绝不静默覆盖
-              await AppDatabase.instance.saveItem(existing.copyWith(
-                uid: '${item.uid}-conflict-$nowMs',
-                title: '[冲突副本] ${item.title}',
-                version: 1,
-                createdAt: DateTime.now().toUtc(),
-                updatedAt: DateTime.now().toUtc(),
-              ), bumpVersion: false);
-              conflicts++;
+              // 双向同时修改：保留本地并生成远端内容的冲突副本，绝不静默覆盖
+              if (state?['conflict_payload'] != remoteEtag) {
+                await AppDatabase.instance.saveItem(item.copyWith(
+                  uid: '${item.uid}-conflict-$nowMs',
+                  title: '[冲突副本] ${item.title}',
+                  version: 1,
+                  createdAt: DateTime.now().toUtc(),
+                  updatedAt: DateTime.now().toUtc(),
+                ), bumpVersion: false);
+                await AppDatabase.instance.upsertSyncState({
+                  if (state != null) ...state,
+                  'account_id': accountId,
+                  'item_uid': item.uid,
+                  'remote_etag': state?['remote_etag'],
+                  'remote_href': href,
+                  'last_synced_at': last,
+                  'conflict_payload': remoteEtag,
+                });
+                conflicts++;
+              }
             } else if (remoteChanged) {
-              await AppDatabase.instance.saveItem(item.copyWith(id: existing.id), bumpVersion: false);
+              await AppDatabase.instance.saveItem(
+                item.copyWith(
+                  id: existing.id,
+                  calendarId: existing.calendarId,
+                  version: existing.version + 1,
+                  createdAt: existing.createdAt,
+                  updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+                ),
+                bumpVersion: false,
+              );
               await _markSynced(accountId, item.uid, remoteEtag, href: href, lastSyncedAt: nowMs);
               pulled++;
             }
           }
         }
 
-        // 推送本地新增/变更/删除条目
-        final locals = await AppDatabase.instance.getItems(kind: kind, includeDeleted: true);
+        // 远端删除：服务端已不存在的资源，在本地未修改时同步删除
+        for (final st in calStates) {
+          final href = st['remote_href'] as String? ?? '';
+          if (href.isEmpty || remoteHrefs.contains(href)) continue;
+          final uid = st['item_uid'] as String;
+          final local = await AppDatabase.instance.getItemByUid(uid);
+          final last = st['last_synced_at'] as int? ?? 0;
+          if (local == null || local.deleted) {
+            await AppDatabase.instance.deleteSyncState(accountId, uid);
+            continue;
+          }
+          if (local.updatedAt.millisecondsSinceEpoch <= last) {
+            await AppDatabase.instance.deleteItem(uid);
+            await AppDatabase.instance.deleteSyncState(accountId, uid);
+            pulled++;
+          }
+        }
+
+        // 推送该清单下的本地新增/变更/删除条目（仅当前账户映射的清单，避免污染其他清单）
+        final locals = await AppDatabase.instance.getItems(
+            calendarIds: [localCalId], kind: kind, includeDeleted: true);
         final freshStates = await AppDatabase.instance.getSyncStates(accountId);
         final freshMap = {for (final s in freshStates) s['item_uid'] as String: s};
         for (final item in locals) {
+          if (ContactScheduleSync.isGeneratedUid(item.uid)) continue;
+          if (item.uid.contains('-conflict-')) continue;
           final st = freshMap[item.uid];
           final last = st?['last_synced_at'] as int? ?? 0;
           if (st != null && item.updatedAt.millisecondsSinceEpoch <= last) continue;
+          if (item.deleted && st == null) continue;
           final href = (st?['remote_href'] as String?) ??
               remoteCal.url.resolve('${_safeUid(item.uid)}.ics').toString();
           final target = Uri.parse(href);
           if (item.deleted) {
-            final resp = await client.delete(target, headers: {'Authorization': headers['Authorization']!});
+            final resp = await client.delete(target,
+                headers: {'Authorization': headers['Authorization']!});
             if (resp.statusCode == 204 || resp.statusCode == 200 || resp.statusCode == 404) {
               pushed++;
-              await _markSynced(accountId, item.uid, '', href: href, lastSyncedAt: item.updatedAt.millisecondsSinceEpoch);
+              await _markSynced(accountId, item.uid, '',
+                  href: href, lastSyncedAt: item.updatedAt.millisecondsSinceEpoch);
             }
           } else {
             final resp = await client.put(target,
@@ -353,6 +446,7 @@ class SyncEngine {
             }
           }
         }
+        await AppDatabase.instance.markCalendarSynced(localCalId, at: nowMs);
       }
     }
     return SyncResult(name, pulled: pulled, pushed: pushed, conflicts: conflicts);
@@ -378,6 +472,7 @@ class SyncEngine {
     }
     if (homeSets.isEmpty) homeSets.add(base);
 
+    final ignored = await _ignoredRemoteCalendars();
     final found = <_RemoteCalendar>[];
     final seen = <String>{};
     for (final home in homeSets) {
@@ -396,14 +491,18 @@ class SyncEngine {
             e.namespaceUri == _caldavNs || (e.namespaceUri?.isEmpty ?? true));
         if (!isCalendar) continue;
         final lower = href.toLowerCase();
-        if (lower.endsWith('.in/') || lower.endsWith('.out/') ||
-            lower.contains('schedule-inbox') || lower.contains('schedule-outbox')) {
+        if (lower.endsWith('.in/') ||
+            lower.endsWith('.out/') ||
+            lower.contains('schedule-inbox') ||
+            lower.contains('schedule-outbox')) {
           continue;
         }
         final url = home.resolve(href);
-        if (!seen.add(url.toString())) continue;
-        final displayName = _elements(resp, 'displayname')
-            .map((e) => e.innerText.trim()).firstOrNull;
+        final urlStr = url.toString();
+        if (ignored.contains(urlStr)) continue;
+        if (!seen.add(urlStr)) continue;
+        final displayName =
+            _elements(resp, 'displayname').map((e) => e.innerText.trim()).firstOrNull;
         final comps = _elements(resp, 'comp')
             .map((e) => (e.getAttribute('name') ?? '').toUpperCase())
             .where((c) => c == 'VEVENT' || c == 'VTODO')
@@ -437,6 +536,309 @@ class SyncEngine {
       }
     }
     return out;
+  }
+
+  // ---------- CardDAV（Synology Contacts / 通用 CardDAV） ----------
+  Future<SyncResult> _syncCardDav(http.Client client, Map<String, Object?> account,
+      String name, String secret) async {
+    final base = (account['base_url'] as String? ?? '').trim();
+    if (base.isEmpty) return SyncResult(name, error: '未填写 CardDAV 地址簿 URL');
+    final uri = Uri.parse(base.endsWith('/') ? base : '$base/');
+    final headers = {'Authorization': _basicAuth(account['username'] as String? ?? '', secret)};
+    final accountId = account['id'] as String;
+
+    // 1) REPORT addressbook-query 拉取全部 vCard 与 ETag
+    final reportBody = '<?xml version="1.0"?>'
+        '<C:addressbook-query xmlns:D="DAV:" xmlns:C="$_carddavNs">'
+        '<D:prop><D:getetag/><C:address-data/></D:prop>'
+        '</C:addressbook-query>';
+    final resp = await _request(client, 'REPORT', uri,
+        headers: {...headers, 'Depth': '1', 'Content-Type': 'application/xml; charset=utf-8'},
+        body: reportBody);
+    if (resp.statusCode != 207 && resp.statusCode != 200) {
+      return SyncResult(name, error: 'CardDAV REPORT ${resp.statusCode}');
+    }
+    final doc = XmlDocument.parse(resp.body);
+    final states = await AppDatabase.instance.getContactSyncStates(accountId);
+    final stateMap = {for (final s in states) s['contact_uid'] as String: s};
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final remoteHrefs = <String>{};
+    var pulled = 0, pushed = 0, conflicts = 0;
+
+    for (final r in _elements(doc, 'response')) {
+      final hrefRaw = _elements(r, 'href').map((e) => e.innerText.trim()).firstOrNull;
+      final etag = _elements(r, 'getetag').map((e) => e.innerText.trim()).firstOrNull ?? '';
+      final data = _elements(r, 'address-data').map((e) => e.innerText).firstOrNull;
+      if (hrefRaw == null || data == null || !data.toUpperCase().contains('BEGIN:VCARD')) continue;
+      final href = uri.resolve(hrefRaw).toString();
+      remoteHrefs.add(href);
+      final fallbackUid = _uidFromHref(href);
+      final parsedList = VCardCodec.decodeAll(data, fallbackUid: fallbackUid);
+      for (final parsed in parsedList) {
+        final uid = parsed.uid.isEmpty ? fallbackUid : parsed.uid;
+        final remote = parsed.copyWith(uid: uid);
+        final local = await AppDatabase.instance.getContactByUid(uid);
+        final st = stateMap[uid];
+        final last = st?['last_synced_at'] as int? ?? 0;
+        final remoteChanged = st == null || (etag.isNotEmpty && etag != st['remote_etag']);
+        final localChanged = local != null && local.updatedAt.millisecondsSinceEpoch > last;
+
+        if (local == null) {
+          await AppDatabase.instance.saveContact(
+            remote.copyWith(
+              createdAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+              updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+            ),
+            bumpVersion: false,
+          );
+          await _markContactSynced(accountId, uid, etag, href, nowMs);
+          pulled++;
+        } else if (remoteChanged && localChanged) {
+          if (st?['conflict_payload'] != etag) {
+            await AppDatabase.instance.saveContact(
+              remote.copyWith(
+                uid: '$uid-conflict-$nowMs',
+                displayName: '[冲突副本] ${remote.displayName}',
+                syncBirthday: local.syncBirthday,
+                syncEvents: local.syncEvents,
+                version: 1,
+                createdAt: DateTime.now().toUtc(),
+                updatedAt: DateTime.now().toUtc(),
+              ),
+              bumpVersion: false,
+            );
+            await AppDatabase.instance.upsertContactSyncState({
+              if (st != null) ...st,
+              'account_id': accountId,
+              'contact_uid': uid,
+              'remote_etag': st?['remote_etag'],
+              'remote_href': href,
+              'last_synced_at': last,
+              'conflict_payload': etag,
+            });
+            conflicts++;
+          }
+        } else if (remoteChanged) {
+          await AppDatabase.instance.saveContact(
+            remote.copyWith(
+              id: local.id,
+              uid: local.uid,
+              // 本地专属的开关不随远端覆盖
+              syncBirthday: local.syncBirthday,
+              syncEvents: local.syncEvents,
+              version: local.version + 1,
+              createdAt: local.createdAt,
+              updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+            ),
+            bumpVersion: false,
+          );
+          await _markContactSynced(accountId, uid, etag, href, nowMs);
+          pulled++;
+        }
+      }
+    }
+
+    // 2) 远端删除同步
+    for (final st in states) {
+      final href = st['remote_href'] as String? ?? '';
+      if (href.isEmpty || remoteHrefs.contains(href)) continue;
+      final uid = st['contact_uid'] as String;
+      final local = await AppDatabase.instance.getContactByUid(uid);
+      final last = st['last_synced_at'] as int? ?? 0;
+      if (local == null || local.deleted) {
+        await AppDatabase.instance.deleteContactSyncState(accountId, uid);
+        continue;
+      }
+      if (local.updatedAt.millisecondsSinceEpoch <= last) {
+        await AppDatabase.instance.deleteContact(uid);
+        await AppDatabase.instance.deleteContactSyncState(accountId, uid);
+        pulled++;
+      }
+    }
+
+    // 3) 推送本地新增 / 修改 / 删除（仅本账户）
+    final locals = await AppDatabase.instance.getContacts(includeDeleted: true);
+    final freshStates = await AppDatabase.instance.getContactSyncStates(accountId);
+    final freshMap = {for (final s in freshStates) s['contact_uid'] as String: s};
+    for (final contact in locals) {
+      if (contact.uid.contains('-conflict-')) continue;
+      final st = freshMap[contact.uid];
+      // 首启演示联系人仅保留本地，不自动上传到用户的 CardDAV 通讯录
+      if (contact.uid.startsWith('demo_contact_') && st == null) continue;
+      final last = st?['last_synced_at'] as int? ?? 0;
+      if (st != null && contact.updatedAt.millisecondsSinceEpoch <= last) continue;
+      if (contact.deleted && st == null) continue;
+      final href = (st?['remote_href'] as String?) ??
+          uri.resolve('${_safeUid(contact.uid)}.vcf').toString();
+      final target = Uri.parse(href);
+      if (contact.deleted) {
+        final del = await client.delete(target, headers: {'Authorization': headers['Authorization']!});
+        if (del.statusCode == 200 || del.statusCode == 204 || del.statusCode == 404) {
+          pushed++;
+          await AppDatabase.instance.deleteContactSyncState(accountId, contact.uid);
+          await AppDatabase.instance.deleteContact(contact.uid, hard: true);
+        }
+      } else {
+        final body = VCardCodec.fold(VCardCodec.encode(contact));
+        final put = await client.put(target,
+            headers: {...headers, 'Content-Type': 'text/vcard; charset=utf-8'},
+            body: body);
+        if (put.statusCode >= 200 && put.statusCode < 300) {
+          pushed++;
+          await _markContactSynced(accountId, contact.uid,
+              put.headers['etag'] ?? (st?['remote_etag'] as String? ?? ''), href,
+              contact.updatedAt.millisecondsSinceEpoch);
+        }
+      }
+    }
+
+    await ContactScheduleSync.reconcile();
+    await AppDatabase.instance.markCalendarSynced('local_birthday', at: nowMs);
+    return SyncResult(name, pulled: pulled, pushed: pushed, conflicts: conflicts);
+  }
+
+  Future<void> _markContactSynced(String accountId, String uid, String etag, String href,
+      int at) async {
+    await AppDatabase.instance.upsertContactSyncState({
+      'account_id': accountId,
+      'contact_uid': uid,
+      'remote_etag': etag,
+      'remote_href': href,
+      'last_synced_at': at,
+    });
+  }
+
+  String _uidFromHref(String href) {
+    final seg = Uri.parse(href).pathSegments.where((s) => s.isNotEmpty).lastOrNull ?? '';
+    return seg.replaceAll(RegExp(r'\.vcf$', caseSensitive: false), '');
+  }
+
+  // ---------- 日历清单（CalDAV 集合）CRUD 传播 ----------
+  /// 在指定 CalDAV 账户下创建远程日历集合（MKCALENDAR），返回集合 URL。
+  Future<String?> createRemoteCalendar(Map<String, Object?> account, String calendarId,
+      String name, String colorHex, {String? kind}) async {
+    final base = (account['base_url'] as String? ?? '').trim();
+    if (base.isEmpty) return null;
+    final secret = await readSecret(account['id'] as String) ?? '';
+    final headers = {'Authorization': _basicAuth(account['username'] as String? ?? '', secret)};
+    final client = _createClient(allowSelfSigned: true);
+    try {
+      final baseUri = Uri.parse(base.endsWith('/') ? base : '$base/');
+      final home = await _resolveHome(client, baseUri, headers) ?? baseUri;
+      final slug = 'ms-${_safeUid(calendarId).toLowerCase()}-${DateTime.now().millisecondsSinceEpoch % 100000}';
+      final target = home.resolve('$slug/');
+      final body = '<?xml version="1.0"?>'
+          '<C:mkcalendar xmlns:D="DAV:" xmlns:C="$_caldavNs">'
+          '<D:set><D:prop><D:displayname>${_xmlEscape(name)}</D:displayname>'
+          '<C:supported-calendar-component-set><C:comp name="${kind == 'task' ? 'VTODO' : 'VEVENT'}"/>'
+          '</C:supported-calendar-component-set></D:prop></D:set></C:mkcalendar>';
+      final resp = await _request(client, 'MKCALENDAR', target,
+          headers: {...headers, 'Content-Type': 'application/xml; charset=utf-8'}, body: body);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw Exception('MKCALENDAR ${resp.statusCode}: ${resp.body.trim()}');
+      }
+      await _proppatchColor(client, target, headers, colorHex);
+      return target.toString();
+    } finally {
+      if (_client == null) client.close();
+    }
+  }
+
+  /// 重命名 / 改色同步至 CalDAV（PROPPATCH displayname + calendar-color）。
+  Future<void> updateRemoteCalendar(
+      Map<String, Object?> account, String calendarUrl, {String? name, String? colorHex}) async {
+    final secret = await readSecret(account['id'] as String) ?? '';
+    final headers = {'Authorization': _basicAuth(account['username'] as String? ?? '', secret)};
+    final client = _createClient(allowSelfSigned: true);
+    try {
+      final target = Uri.parse(calendarUrl);
+      final props = StringBuffer();
+      if (name != null) props.write('<D:displayname>${_xmlEscape(name)}</D:displayname>');
+      if (colorHex != null) {
+        props.write('<I:calendar-color xmlns:I="$_appleIcalNs">$colorHex</I:calendar-color>');
+      }
+      if (props.isEmpty) return;
+      final body = '<?xml version="1.0"?>'
+          '<D:propertyupdate xmlns:D="DAV:" xmlns:C="$_caldavNs">'
+          '<D:set><D:prop>$props</D:prop></D:set></D:propertyupdate>';
+      final resp = await _request(client, 'PROPPATCH', target,
+          headers: {...headers, 'Content-Type': 'application/xml; charset=utf-8'}, body: body);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw Exception('PROPPATCH ${resp.statusCode}');
+      }
+    } finally {
+      if (_client == null) client.close();
+    }
+  }
+
+  Future<void> _proppatchColor(http.Client client, Uri target, Map<String, String> headers,
+      String? colorHex) async {
+    if (colorHex == null || colorHex.isEmpty) return;
+    final body = '<?xml version="1.0"?>'
+        '<D:propertyupdate xmlns:D="DAV:" xmlns:I="$_appleIcalNs">'
+        '<D:set><D:prop><I:calendar-color>$colorHex</I:calendar-color></D:prop></D:set>'
+        '</D:propertyupdate>';
+    await _request(client, 'PROPPATCH', target,
+        headers: {...headers, 'Content-Type': 'application/xml; charset=utf-8'}, body: body);
+  }
+
+  /// 删除远程日历集合；服务器不支持集合删除时返回 false（本地忽略该集合 URL，避免再次同步）。
+  Future<bool> deleteRemoteCalendar(Map<String, Object?> account, String calendarUrl) async {
+    final secret = await readSecret(account['id'] as String) ?? '';
+    final headers = {'Authorization': _basicAuth(account['username'] as String? ?? '', secret)};
+    final client = _createClient(allowSelfSigned: true);
+    try {
+      final resp = await client.delete(Uri.parse(calendarUrl), headers: headers);
+      await _ignoreRemoteCalendar(calendarUrl);
+      return resp.statusCode >= 200 && resp.statusCode < 300 || resp.statusCode == 404;
+    } catch (_) {
+      await _ignoreRemoteCalendar(calendarUrl);
+      return false;
+    } finally {
+      if (_client == null) client.close();
+    }
+  }
+
+  Future<Uri?> _resolveHome(http.Client client, Uri base, Map<String, String> headers) async {
+    final propBody = '<?xml version="1.0"?><D:propfind xmlns:D="DAV:" xmlns:C="$_caldavNs">'
+        '<D:prop><C:calendar-home-set/><C:current-user-principal/></D:prop></D:propfind>';
+    final root = await _request(client, 'PROPFIND', base,
+        headers: {...headers, 'Depth': '0', 'Content-Type': 'application/xml; charset=utf-8'},
+        body: propBody);
+    if (root.statusCode == 207 || root.statusCode == 200) {
+      final sets = _extractHrefs(root.body, 'calendar-home-set', base);
+      if (sets.isNotEmpty) return sets.first;
+      for (final p in _extractHrefs(root.body, 'current-user-principal', base)) {
+        final pr = await _request(client, 'PROPFIND', p,
+            headers: {...headers, 'Depth': '0', 'Content-Type': 'application/xml; charset=utf-8'},
+            body: propBody);
+        final s = _extractHrefs(pr.body, 'calendar-home-set', p);
+        if (s.isNotEmpty) return s.first;
+      }
+    }
+    return null;
+  }
+
+  Future<Set<String>> _ignoredRemoteCalendars() async {
+    final raw = await AppDatabase.instance.getSetting('ignored_remote_calendars', '[]');
+    try {
+      return (jsonDecode(raw) as List).whereType<String>().toSet();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _ignoreRemoteCalendar(String url) async {
+    final set = await _ignoredRemoteCalendars();
+    set.add(url);
+    await AppDatabase.instance.setSetting('ignored_remote_calendars', jsonEncode(set.toList()));
+  }
+
+  Future<void> unignoreRemoteCalendar(String url) async {
+    final set = await _ignoredRemoteCalendars();
+    if (set.remove(url)) {
+      await AppDatabase.instance.setSetting('ignored_remote_calendars', jsonEncode(set.toList()));
+    }
   }
 
   Future<http.Response> _request(http.Client client, String method, Uri uri,
@@ -477,14 +879,18 @@ class SyncEngine {
     });
   }
 
-  String _basicAuth(String user, String pass) =>
-      'Basic ${base64Encode(utf8.encode('$user:$pass'))}';
+  String _basicAuth(String user, String pass) => 'Basic ${base64Encode(utf8.encode('$user:$pass'))}';
 
-  String _safeName(String s) =>
-      s.replaceAll(RegExp(r'[^a-zA-Z0-9\u4e00-\u9fff_-]'), '_');
+  String _safeName(String s) => s.replaceAll(RegExp(r'[^a-zA-Z0-9\u4e00-\u9fff_-]'), '_');
 
-  String _safeUid(String uid) =>
-      uid.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+  String _safeUid(String uid) => uid.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+
+  String _xmlEscape(String s) => s
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&apos;');
 
   String? _propfindETag(String xmlBody) {
     try {

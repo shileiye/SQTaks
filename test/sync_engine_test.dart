@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:magic_schedule/core/database/app_database.dart';
 import 'package:magic_schedule/core/sync/sync_engine.dart';
 
 class _FakeClient extends http.BaseClient {
@@ -14,18 +15,21 @@ class _FakeClient extends http.BaseClient {
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     requests.add(request);
     final r = responder(request);
+    final headers = Map<String, String>.from(r.headers);
+    headers.putIfAbsent('content-type', () => 'application/xml; charset=utf-8');
     return http.StreamedResponse(
-      Stream.value(utf8.encode(r.body)), r.statusCode, headers: r.headers);
+        Stream.value(utf8.encode(r.body)), r.statusCode, headers: headers);
   }
 }
 
 void main() {
-  setUp(() {
+  late Directory tempDir;
+  setUpAll(() {
     TestWidgetsFlutterBinding.ensureInitialized();
-    final dir = Directory.systemTemp.path;
+    tempDir = Directory.systemTemp.createTempSync('magic_sync_test_');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('plugins.flutter.io/path_provider'),
-      (call) async => dir,
+      (call) async => tempDir.path,
     );
   });
 
@@ -73,5 +77,138 @@ void main() {
     expect(result.ok, isFalse);
     expect(result.error, contains('禁用'));
     expect(client.requests, isEmpty);
+  });
+
+  test('CardDAV 拉取、vCard 3.0 推送、远端删除与最近成功同步时间', () async {
+    await AppDatabase.instance.database;
+    await AppDatabase.instance.clearAllContacts();
+    const accountId = 'carddav_test';
+    await AppDatabase.instance.upsertSyncAccount({
+      'id': accountId,
+      'protocol': 'carddav',
+      'provider': 'synology',
+      'display_name': '群晖通讯录',
+      'base_url': 'https://nas.example.com:50443/carddav/u/addr/',
+      'username': 'u',
+      'secret_ref': 'sync_secret_$accountId',
+      'enabled': 1,
+      'allow_self_signed': 1,
+      'last_sync_at': null,
+      'last_error': null,
+    });
+    var reportEmpty = false;
+    String? uploaded;
+    const remoteVcf = 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:contact-1\r\n'
+        'FN:张三\r\nN:张;三;;;\r\nBDAY:19900415\r\n'
+        'TEL;TYPE=cell:13800000001\r\nEMAIL;TYPE=home:a@example.com\r\n'
+        'item1.X-ABDATE:20180601\r\nitem1.X-ABLabel:纪念日\r\nEND:VCARD\r\n';
+    String reportBody() {
+      if (reportEmpty) {
+        return '<?xml version="1.0"?><D:multistatus xmlns:D="DAV:" '
+            'xmlns:C="urn:ietf:params:xml:ns:carddav"></D:multistatus>';
+      }
+      return '<?xml version="1.0"?><D:multistatus xmlns:D="DAV:" '
+          'xmlns:C="urn:ietf:params:xml:ns:carddav"><D:response>'
+          '<D:href>/carddav/u/addr/contact-1.vcf</D:href><D:propstat><D:prop>'
+          '<D:getetag>"etag-1"</D:getetag>'
+          '<C:address-data><![CDATA[$remoteVcf]]></C:address-data>'
+          '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>';
+    }
+
+    final client = _FakeClient((req) {
+      if (req.method == 'REPORT') {
+        return http.Response.bytes(utf8.encode(reportBody()), 207,
+            headers: {'content-type': 'application/xml; charset=utf-8'});
+      }
+      if (req.method == 'PUT') {
+        uploaded = (req as http.Request).body;
+        return http.Response('', 201, headers: {'etag': '"etag-2"'});
+      }
+      if (req.method == 'DELETE') return http.Response('', 200);
+      return http.Response('', 404);
+    });
+    final engine = SyncEngine(client: client, secretReader: (_) async => 'pw');
+
+    // 1) 首次拉取
+    final first = await engine.syncAccount((await AppDatabase.instance.getSyncAccounts()).first);
+    expect(first.ok, isTrue, reason: first.error);
+    expect(first.pulled, 1);
+    expect(first.pushed, 0);
+    var contacts = await AppDatabase.instance.getContacts();
+    expect(contacts.length, 1);
+    expect(contacts.single.uid, 'contact-1');
+    expect(contacts.single.displayName, '张三');
+    expect(contacts.single.birthday!.year, 1990);
+    expect(contacts.single.events.single.label, '纪念日');
+    final acc = (await AppDatabase.instance.getSyncAccounts()).first;
+    expect(acc['last_sync_at'], isNotNull, reason: '成功同步后应写入最近成功时间');
+    expect(acc['last_error'], isNull);
+
+    // 2) 本地修改后再次同步：PUT 推送 vCard 3.0
+    await AppDatabase.instance.saveContact(contacts.single.copyWith(displayName: '张三改'));
+    final second = await engine.syncAccount(acc);
+    expect(second.ok, isTrue, reason: second.error);
+    expect(second.pushed, 1);
+    expect(uploaded, isNotNull);
+    expect(uploaded, contains('VERSION:3.0'));
+    expect(uploaded, contains('FN:张三改'));
+    expect(uploaded, contains('BDAY:19900415'));
+    expect(
+        client.requests.any((r) =>
+            r.method == 'PUT' && r.url.toString().endsWith('/carddav/u/addr/contact-1.vcf')),
+        isTrue);
+
+    // 3) 远端删除：本地软删除并移除同步状态
+    reportEmpty = true;
+    final third = await engine.syncAccount(acc);
+    expect(third.ok, isTrue, reason: third.error);
+    contacts = await AppDatabase.instance.getContacts();
+    expect(contacts, isEmpty);
+    final tomb = await AppDatabase.instance.getContactByUid('contact-1');
+    expect(tomb?.deleted, isTrue);
+  });
+
+  test('CalDAV 日历清单远程 CRUD：MKCALENDAR / PROPPATCH / DELETE', () async {
+    await AppDatabase.instance.database;
+    final methods = <String>[];
+    final bodies = <String, String>{};
+    final client = _FakeClient((req) {
+      methods.add(req.method);
+      if (req is http.Request) bodies[req.method] = req.body;
+      if (req.method == 'PROPFIND') {
+        return http.Response(
+          '<?xml version="1.0"?><D:multistatus xmlns:D="DAV:" '
+          'xmlns:C="urn:ietf:params:xml:ns:caldav"><D:response>'
+          '<D:href>/caldav/u/</D:href><D:propstat><D:prop>'
+          '<C:calendar-home-set><D:href>/caldav/u/</D:href></C:calendar-home-set>'
+          '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>',
+          207,
+        );
+      }
+      if (req.method == 'MKCALENDAR') return http.Response('', 201);
+      if (req.method == 'PROPPATCH') return http.Response('<D:multistatus/>', 207);
+      if (req.method == 'DELETE') return http.Response('', 200);
+      return http.Response('', 404);
+    });
+    final engine = SyncEngine(client: client, secretReader: (_) async => 'pw');
+    final account = {
+      'id': 'cal_test',
+      'base_url': 'https://nas.example.com:50443/caldav/',
+      'username': 'u',
+    };
+
+    final url = await engine.createRemoteCalendar(account, 'cid1', '测试清单', '#B45309');
+    expect(url, startsWith('https://nas.example.com:50443/caldav/u/ms-cid1-'));
+    expect(methods, containsAllInOrder(['PROPFIND', 'MKCALENDAR', 'PROPPATCH']));
+    expect(bodies['MKCALENDAR'], contains('测试清单'));
+    expect(bodies['PROPPATCH'], contains('#B45309'));
+
+    await engine.updateRemoteCalendar(account, url!, name: '改名清单', colorHex: '#16806A');
+    expect(bodies['PROPPATCH'], contains('改名清单'));
+    expect(bodies['PROPPATCH'], contains('#16806A'));
+
+    final deleted = await engine.deleteRemoteCalendar(account, url);
+    expect(deleted, isTrue);
+    expect(methods.last, 'DELETE');
   });
 }

@@ -1,0 +1,610 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
+
+import '../../core/models/contact.dart';
+import '../../core/providers/app_providers.dart';
+import '../../core/theme/app_theme.dart';
+
+Future<bool?> showContactEditorDialog(BuildContext context, {Contact? contact}) {
+  return showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => ContactEditorDialog(contact: contact),
+  );
+}
+
+class _ValueRow {
+  final TextEditingController value;
+  String type;
+  _ValueRow(String initial, this.type) : value = TextEditingController(text: initial);
+  void dispose() => value.dispose();
+}
+
+class _EventRow {
+  final TextEditingController label;
+  ContactDate? date;
+  _EventRow({String label = '', this.date}) : label = TextEditingController(text: label);
+  void dispose() => label.dispose();
+}
+
+class ContactEditorDialog extends ConsumerStatefulWidget {
+  final Contact? contact;
+  const ContactEditorDialog({super.key, this.contact});
+
+  @override
+  ConsumerState<ContactEditorDialog> createState() => _ContactEditorDialogState();
+}
+
+class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
+  late final TextEditingController _name;
+  late final TextEditingController _nickname;
+  late final TextEditingController _company;
+  late final TextEditingController _title;
+  late final TextEditingController _address;
+  late final TextEditingController _note;
+  late final List<_ValueRow> _phones;
+  late final List<_ValueRow> _emails;
+  late final List<_EventRow> _events;
+  ContactDate? _birthday;
+  bool _syncBirthday = true;
+  bool _syncEvents = true;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final c = widget.contact;
+    _name = TextEditingController(text: c?.displayName ?? '');
+    _nickname = TextEditingController(text: c?.nickname ?? '');
+    _company = TextEditingController(text: c?.company ?? '');
+    _title = TextEditingController(text: c?.title ?? '');
+    _address = TextEditingController(text: c?.address ?? '');
+    _note = TextEditingController(text: c?.note ?? '');
+    _phones = (c?.phones ?? const <ContactValue>[])
+        .map((e) => _ValueRow(e.value, e.type))
+        .toList();
+    _emails = (c?.emails ?? const <ContactValue>[])
+        .map((e) => _ValueRow(e.value, e.type))
+        .toList();
+    if (_phones.isEmpty) _phones.add(_ValueRow('', 'cell'));
+    if (_emails.isEmpty) _emails.add(_ValueRow('', 'home'));
+    _events = (c?.events ?? const <ContactEvent>[])
+        .map((e) => _EventRow(label: e.label, date: e.date))
+        .toList();
+    _birthday = c?.birthday;
+    _syncBirthday = c?.syncBirthday ?? true;
+    _syncEvents = c?.syncEvents ?? true;
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _nickname.dispose();
+    _company.dispose();
+    _title.dispose();
+    _address.dispose();
+    _note.dispose();
+    for (final p in _phones) {
+      p.dispose();
+    }
+    for (final e in _emails) {
+      e.dispose();
+    }
+    for (final e in _events) {
+      e.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final name = _name.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = '请填写联系人姓名');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    final phones = _phones
+        .where((e) => e.value.text.trim().isNotEmpty)
+        .map((e) => ContactValue(e.value.text.trim(), type: e.type))
+        .toList();
+    final emails = _emails
+        .where((e) => e.value.text.trim().isNotEmpty)
+        .map((e) => ContactValue(e.value.text.trim(), type: e.type))
+        .toList();
+    final events = <ContactEvent>[];
+    for (final e in _events) {
+      final date = e.date;
+      if (date == null || !date.isValid) continue;
+      final label = e.label.text.trim().isEmpty ? '纪念日' : e.label.text.trim();
+      events.add(ContactEvent(label: label, date: date));
+    }
+    final existing = widget.contact;
+    final contact = existing == null
+        ? Contact.create(
+            displayName: name,
+            nickname: _nickname.text.trim(),
+            phones: phones,
+            emails: emails,
+            company: _company.text.trim(),
+            title: _title.text.trim(),
+            address: _address.text.trim(),
+            note: _note.text.trim(),
+            birthday: _birthday,
+            events: events,
+            syncBirthday: _syncBirthday,
+            syncEvents: _syncEvents,
+          )
+        : existing.copyWith(
+            displayName: name,
+            nickname: _nickname.text.trim(),
+            phones: phones,
+            emails: emails,
+            company: _company.text.trim(),
+            title: _title.text.trim(),
+            address: _address.text.trim(),
+            note: _note.text.trim(),
+            birthday: _birthday,
+            clearBirthday: _birthday == null,
+            events: events,
+            syncBirthday: _syncBirthday,
+            syncEvents: _syncEvents,
+          );
+    try {
+      await ref.read(contactActionsProvider).save(contact);
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = '保存失败：$e';
+        });
+      }
+    }
+  }
+
+  Future<void> _delete() async {
+    final existing = widget.contact;
+    if (existing == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('删除联系人「${existing.displayName}」？'),
+        content: const Text('将同时移除由该联系人生成到日程中的生日与事件条目；此操作不可恢复。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: colorsOf(context).danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await ref.read(contactActionsProvider).delete(existing);
+    if (mounted) Navigator.pop(context, true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colorsOf(context);
+    final isMobile = MediaQuery.sizeOf(context).width < 600;
+    final editing = widget.contact != null;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: EdgeInsets.symmetric(horizontal: isMobile ? 12 : 40, vertical: 24),
+      child: Container(
+        width: isMobile ? double.infinity : 580,
+        constraints: const BoxConstraints(maxHeight: 760),
+        decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(16)),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 18, 12, 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(editing ? '编辑联系人' : '新建联系人',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: c.text)),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: Icon(Icons.close, color: c.textSub),
+                  ),
+                ],
+              ),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: c.danger.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(_error!, style: TextStyle(fontSize: 12, color: c.danger)),
+                ),
+              ),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _field('姓名 *',
+                        TextField(
+                          controller: _name,
+                          autofocus: true,
+                          style: TextStyle(fontSize: 14, color: c.text),
+                          decoration: const InputDecoration(hintText: '如：林蔚'),
+                        ),
+                        c),
+                    Row(
+                      children: [
+                        Expanded(child: _field('昵称', _input(_nickname, hint: '可选'), c)),
+                        const SizedBox(width: 10),
+                        Expanded(child: _field('公司', _input(_company, hint: '可选'), c)),
+                      ],
+                    ),
+                    Row(
+                      children: [
+                        Expanded(child: _field('职位', _input(_title, hint: '可选'), c)),
+                        const SizedBox(width: 10),
+                        Expanded(child: _field('地址', _input(_address, hint: '可选'), c)),
+                      ],
+                    ),
+                    _field('生日', _DateSelector(
+                      value: _birthday,
+                      c: c,
+                      emptyLabel: '未设置生日',
+                      onChanged: (v) => setState(() => _birthday = v),
+                    ), c),
+                    _sectionTitle('电话', c),
+                    for (var i = 0; i < _phones.length; i++) _valueRow(_phones, i, isPhone: true),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => setState(() => _phones.add(_ValueRow('', 'cell'))),
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('添加电话'),
+                      ),
+                    ),
+                    _sectionTitle('邮箱', c),
+                    for (var i = 0; i < _emails.length; i++) _valueRow(_emails, i, isPhone: false),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => setState(() => _emails.add(_ValueRow('', 'home'))),
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('添加邮箱'),
+                      ),
+                    ),
+                    _sectionTitle('事件 / 纪念日', c),
+                    if (_events.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text('添加如「结婚纪念日」「相识纪念日」等每年重复事件，可同步到日程。',
+                            style: TextStyle(fontSize: 11, color: c.textSub)),
+                      ),
+                    for (var i = 0; i < _events.length; i++) _eventRow(i),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => setState(() => _events.add(_EventRow())),
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('添加事件'),
+                      ),
+                    ),
+                    _field('备注', TextField(
+                      controller: _note,
+                      maxLines: 2,
+                      style: TextStyle(fontSize: 13, color: c.text),
+                      decoration: const InputDecoration(hintText: '可选'),
+                    ), c),
+                    const SizedBox(height: 4),
+                    _sectionTitle('同步到日程', c),
+                    _SyncSwitch(
+                      title: '生日同步到日程',
+                      subtitle: _birthday == null
+                          ? '设置生日后生效：在「生日与纪念日」生成每年全天事件'
+                          : '每年 ${_birthday!.format()} 生成全天事件；关闭将移除已生成事件',
+                      value: _syncBirthday,
+                      c: c,
+                      onChanged: (v) => setState(() => _syncBirthday = v),
+                    ),
+                    _SyncSwitch(
+                      title: '事件同步到日程',
+                      subtitle: _events.isEmpty
+                          ? '添加事件后生效：每个事件生成每年全天事件'
+                          : '为 ${_events.where((e) => e.date != null).length} 个事件生成每年全天事件；关闭将移除已生成事件',
+                      value: _syncEvents,
+                      c: c,
+                      onChanged: (v) => setState(() => _syncEvents = v),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '仅在日程中生成单向副本：修改或删除日程事件不会回写联系人；关闭开关或删除联系人才会移除生成的事件。',
+                      style: TextStyle(fontSize: 10, color: c.textSub, height: 1.4),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 18),
+              child: Row(
+                children: [
+                  if (editing)
+                    TextButton.icon(
+                      onPressed: _saving ? null : _delete,
+                      icon: Icon(Icons.delete_outline, size: 18, color: c.danger),
+                      label: Text('删除', style: TextStyle(color: c.danger)),
+                    ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: _saving ? null : () => Navigator.pop(context),
+                    child: Text('取消', style: TextStyle(color: c.textSub)),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: _saving ? null : _save,
+                    child: Text(_saving ? '保存中…' : '保存'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _input(TextEditingController ctrl, {String? hint}) => TextField(
+        controller: ctrl,
+        style: TextStyle(fontSize: 13, color: colorsOf(context).text),
+        decoration: InputDecoration(hintText: hint),
+      );
+
+  Widget _field(String label, Widget child, ScheduleColors c) => Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(bottom: 5),
+              child: Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c.textSub)),
+            ),
+            child,
+          ],
+        ),
+      );
+
+  Widget _sectionTitle(String text, ScheduleColors c) => Padding(
+        padding: const EdgeInsets.only(top: 4, bottom: 6),
+        child: Text(text, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c.text)),
+      );
+
+  Widget _valueRow(List<_ValueRow> rows, int index, {required bool isPhone}) {
+    final c = colorsOf(context);
+    final row = rows[index];
+    final types = isPhone ? const ['cell', 'work', 'home'] : const ['home', 'work', 'other'];
+    const labels = {'cell': '手机', 'work': '工作', 'home': '个人', 'other': '其他'};
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 88,
+            child: DropdownButtonFormField<String>(
+              initialValue: types.contains(row.type) ? row.type : types.first,
+              isExpanded: true,
+              style: TextStyle(fontSize: 12, color: c.text),
+              decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 10)),
+              items: [
+                for (final t in types) DropdownMenuItem(value: t, child: Text(labels[t] ?? t)),
+              ],
+              onChanged: (v) => setState(() => row.type = v ?? types.first),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              controller: row.value,
+              keyboardType: isPhone ? TextInputType.phone : TextInputType.emailAddress,
+              style: TextStyle(fontSize: 13, color: c.text),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: isPhone ? '电话号码' : 'name@example.com',
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '移除',
+            onPressed: () => setState(() {
+              final removed = rows.removeAt(index);
+              removed.dispose();
+              if (rows.isEmpty) rows.add(_ValueRow('', isPhone ? 'cell' : 'home'));
+            }),
+            icon: Icon(Icons.remove_circle_outline, size: 18, color: c.textSub),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _eventRow(int index) {
+    final c = colorsOf(context);
+    final row = _events[index];
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+      decoration: BoxDecoration(color: c.bg, borderRadius: BorderRadius.circular(10), border: Border.all(color: c.divider)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: row.label,
+                  style: TextStyle(fontSize: 13, color: c.text),
+                  decoration: const InputDecoration(isDense: true, hintText: '事件名称，如：结婚纪念日'),
+                ),
+              ),
+              IconButton(
+                tooltip: '移除事件',
+                onPressed: () => setState(() {
+                  final removed = _events.removeAt(index);
+                  removed.dispose();
+                }),
+                icon: Icon(Icons.close, size: 18, color: c.textSub),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          _DateSelector(
+            value: row.date,
+            c: c,
+            emptyLabel: '选择事件日期',
+            onChanged: (v) => setState(() => row.date = v),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DateSelector extends StatelessWidget {
+  final ContactDate? value;
+  final ScheduleColors c;
+  final String emptyLabel;
+  final ValueChanged<ContactDate?> onChanged;
+  const _DateSelector({
+    required this.value,
+    required this.c,
+    required this.emptyLabel,
+    required this.onChanged,
+  });
+
+  Future<void> _pick(BuildContext context) async {
+    final current = value;
+    final initial = current == null
+        ? DateTime.now()
+        : DateTime(current.year ?? DateTime.now().year, current.month, current.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(1900),
+      lastDate: DateTime(2100),
+      helpText: '选择日期（年份可稍后设为不显示）',
+    );
+    if (picked == null) return;
+    onChanged(ContactDate(
+      year: current != null && !current.hasYear ? null : picked.year,
+      month: picked.month,
+      day: picked.day,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final v = value;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: c.bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: c.divider),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.cake_outlined, size: 16, color: c.textSub),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              v == null ? emptyLabel : '${v.format()}${v.hasYear ? '' : '（每年，不显示年份）'}',
+              style: TextStyle(fontSize: 12, color: v == null ? c.textSub : c.text),
+            ),
+          ),
+          if (v != null)
+            TextButton(
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 28),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () => onChanged(v.hasYear
+                  ? ContactDate(month: v.month, day: v.day)
+                  : ContactDate(year: DateTime.now().year, month: v.month, day: v.day)),
+              child: Text(v.hasYear ? '不含年份' : '补年份',
+                  style: TextStyle(fontSize: 11, color: c.primary)),
+            ),
+          TextButton(
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 28),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () => _pick(context),
+            child: Text(v == null ? '选择' : DateFormat('M月d日').format(
+                DateTime(v.year ?? 2000, v.month, v.day)),
+                style: TextStyle(fontSize: 12, color: c.primary, fontWeight: FontWeight.w600)),
+          ),
+          if (v != null)
+            InkWell(
+              onTap: () => onChanged(null),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(Icons.close, size: 15, color: c.textSub),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SyncSwitch extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ScheduleColors c;
+  final ValueChanged<bool> onChanged;
+  const _SyncSwitch({
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.c,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+        decoration: BoxDecoration(color: c.bg, borderRadius: BorderRadius.circular(10)),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text)),
+                  const SizedBox(height: 2),
+                  Text(subtitle, style: TextStyle(fontSize: 10, color: c.textSub, height: 1.35)),
+                ],
+              ),
+            ),
+            Switch(value: value, onChanged: onChanged),
+          ],
+        ),
+      );
+}

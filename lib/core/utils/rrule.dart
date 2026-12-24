@@ -54,7 +54,8 @@ class RRule {
         'DAILY' => true,
         'WEEKLY' => byDay.isEmpty ? cursor.weekday == start.weekday : byDay.contains(cursor.weekday),
         'MONTHLY' => cursor.day == start.day,
-        'YEARLY' => cursor.month == start.month && cursor.day == start.day,
+        'YEARLY' => (cursor.month == start.month && cursor.day == start.day) ||
+            (start.month == 2 && start.day == 29 && cursor.month == 3 && cursor.day == 1),
         _ => true,
       };
       if (!cursor.isBefore(start) && matchesFreq &&

@@ -15,8 +15,8 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.0.2'
-  APP_BUILD: '2'
+  APP_VERSION: '0.0.3'
+  APP_BUILD: '3'
 
 jobs:
   test:
@@ -138,6 +138,10 @@ jobs:
             - 首页日历视图（周 / 月 / 年 / 日切换），日程视图、任务视图、统一时间线视图
             - 三套主题（澄空 / 暖纸 / 星屿）× 日间 / 夜间，适配桌面、PAD、手机
             - 本地 SQLite 统一存储；WebDAV / Synology Calendar（CalDAV）同步
+            - 日历清单完整增删改（新建/重命名/改色/显隐/删除），本地立即生效并实时同步到 CalDAV，多端一致
+            - 同步源展示最近成功同步时间；条目修改/删除实时推送，服务端删除同步与冲突副本保护
+            - 新增联系人模块：完整 CRUD、群晖 CardDAV 双向同步（vCard 3.0 写 / 3.0+4.0 读）
+            - 联系人生日与事件可开关同步到日程，生成每年全天事件（专用「生日与纪念日」日历）
             - 系统原生日历双向同步（Windows / Android / macOS / iOS）
             - 定时通知与锁屏通知、后台周期同步
           files: |

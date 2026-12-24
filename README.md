@@ -5,14 +5,19 @@
 [![Build & Release](https://github.com/shileiye/SQTaks/actions/workflows/release.yml/badge.svg)](https://github.com/shileiye/SQTaks/actions/workflows/release.yml)
 [![Release](https://img.shields.io/github/v/release/shileiye/SQTaks)](https://github.com/shileiye/SQTaks/releases)
 
-## 功能特性（v0.0.2）
+## 功能特性（v0.0.3）
 
 - **首页日历视图**：支持 日 / 周 / 月 / 年 切换，含全天行、当前时间指示线、重复规则展开
 - **多视图**：日程视图、任务视图（智能清单 / 优先级 / 完成态）、统一时间线视图（日程与定时任务同轴展示 + 待排任务池）
 - **三套主题 × 日间/夜间**：澄空 ClearSky、暖纸 WarmPaper、星屿 Nebula，支持跟随系统并即时切换
 - **多端自适应**：手机（<600dp）单栏 + 底部导航；PAD（600–1100dp）图标导航 + 双栏；桌面（≥1100dp）侧栏 + 主区 + 今日聚焦
 - **统一 SQLite 存储**：业务数据与配置统一存储于 `magic_schedule.db`（WAL、外键、索引），账户密码仅存系统安全存储引用键
-- **WebDAV / CalDAV 同步**：重点适配 Synology Calendar（CalDAV，端口 5000/5001，不支持 QuickConnect），支持 ETag / CTag 增量与冲突副本保护
+- **日历清单完整 CRUD**：新建 / 重命名 / 改色 / 显隐 / 删除；本地 SQLite 立即生效，绑定 CalDAV 后通过 `MKCALENDAR` / `PROPPATCH` / `DELETE` 实时同步到服务端
+- **实时同步与最近成功时间**：条目新增、修改、完成、删除立即落库并防抖实时推送 CalDAV；服务端删除检测、冲突副本保护；同步中心 / 侧栏 / 顶栏 / 清单管理 / 联系人页展示最近一次成功同步时间
+- **联系人模块**：姓名、昵称、电话、邮箱、公司、职位、地址、备注、生日、多个事件/纪念日；支持只记月日（不含年份）
+- **群晖 CardDAV 同步**：vCard 3.0 写出、3.0 / 4.0 读取，群晖 Contacts 双向同步，远端删除与冲突副本保护
+- **生日与事件同步到日程**：每个联系人独立开关；开启后在「生日与纪念日」专用日历生成每年全天重复事件（2 月 29 日平年落到 3 月 1 日）；关闭或删除联系人即移除生成事件
+- **WebDAV / CalDAV 同步**：重点适配 Synology Calendar（CalDAV，端口 5000/5001，不支持 QuickConnect），支持 ETag 增量与冲突副本保护
 - **系统原生日历双向同步**：Android `CalendarContract`、iOS/macOS `EventKit`、Windows `WinRT AppointmentStore`
 - **通知与后台**：定时通知、锁屏高优先级/私密通知、后台周期同步（WorkManager / BGTaskScheduler / 桌面常驻）
 
@@ -22,8 +27,8 @@
 
 | 平台 | 产物 | 说明 |
 |---|---|---|
-| Windows x64 | `SQTaks-v0.0.2-windows-x64.zip` | 解压后运行 `magic_schedule.exe` |
-| Android | `SQTaks-v0.0.2-android.apk` | 通用 APK，debug 签名仅供测试 |
+| Windows x64 | `SQTaks-v0.0.3-windows-x64.zip` | 解压后运行 `magic_schedule.exe` |
+| Android | `SQTaks-v0.0.3-android.apk` | 通用 APK，debug 签名仅供测试 |
 
 ## 本地开发
 
@@ -42,7 +47,7 @@ Android 构建需 JDK 17 与 Android SDK；iOS / macOS 需 Xcode。
 
 `.github/workflows/release.yml`：
 
-1. **Analyze & Test**：静态分析与 13 项单元 / 组件测试
+1. **Analyze & Test**：静态分析与 29 项单元 / 组件 / 实时同步测试（默认跳过真实服务器联调，可通过环境变量开启）
 2. **Build Windows Desktop**：`windows-latest` 上 `flutter build windows --release` 并打包为 zip
 3. **Build Android APK**：`ubuntu-latest` + JDK 17 + Android SDK 构建通用 APK
 4. **Publish GitHub Release**：推送 `v*` 标签时自动创建 Release 并附加 Windows / Android 产物
@@ -50,8 +55,8 @@ Android 构建需 JDK 17 与 Android SDK；iOS / macOS 需 Xcode。
 发布新版本：
 
 ```bash
-git tag v0.0.2
-git push origin v0.0.2
+git tag v0.0.3
+git push origin v0.0.3
 ```
 
 ## 项目结构
@@ -59,7 +64,7 @@ git push origin v0.0.2
 ```
 lib/
 ├── core/          # 数据库、模型、主题、同步引擎、通知、平台桥接、Provider
-├── features/      # calendar / agenda / tasks / timeline / editor / sync_center / settings
+├── features/      # calendar / contacts / calendars / agenda / tasks / timeline / editor / sync_center / settings
 ├── shared/        # 自适应脚手架、通用组件
 └── main.dart
 android/ ios/ macos/ windows/   # 各端工程与原生日历桥接
@@ -71,7 +76,9 @@ test/                           # 单元与 Widget 测试
 
 - [产品与技术规划](docs/01-产品与技术规划-v0.0.1.md)
 - [UI 设计与组件规范](docs/02-UI设计与组件规范.md)
-- [阶段交付汇总](docs/03-阶段交付汇总-v0.0.1.md)
+- [阶段交付汇总 v0.0.1](docs/03-阶段交付汇总-v0.0.1.md)
+- [联系人模块需求调研结论 v0.0.3](docs/04-联系人模块需求调研结论-v0.0.3.md)
+- [联系人 UI 设计与组件规范 v0.0.3](docs/05-联系人UI设计与组件规范-v0.0.3.md)
 - Ardot 设计稿：https://ardot.tencent.com/file/761455064779831
 
 ## 许可证

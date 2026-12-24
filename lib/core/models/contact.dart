@@ -1,0 +1,359 @@
+import 'dart:convert';
+
+import 'package:uuid/uuid.dart';
+
+const _uuid = Uuid();
+
+/// 联系人日期（公历）：年可选（生日/纪念日常见「只记月日」）。
+/// 闰日 2 月 29 日在平年按 3 月 1 日发生（与 Dart DateTime 归一化一致，并在 UI 说明）。
+class ContactDate {
+  final int? year;
+  final int month;
+  final int day;
+
+  const ContactDate({this.year, required this.month, required this.day});
+
+  bool get hasYear => year != null;
+
+  bool get isValid {
+    if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+    final probe = DateTime(year ?? 2000, month, day);
+    return probe.month == month && probe.day == day;
+  }
+
+  static bool isLeap(int y) => (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+
+  /// 下一个发生日期（从 [from] 的本地日期起算，含当天）。
+  DateTime nextOccurrence(DateTime from) {
+    final today = DateTime(from.year, from.month, from.day);
+    for (var offset = 0; offset < 5; offset++) {
+      final y = today.year + offset;
+      var candidate = DateTime(y, month, day);
+      if (month == 2 && day == 29) {
+        // 平年 2 月 29 日归一化到 3 月 1 日（DateTime 自动处理）
+        candidate = DateTime(y, 2, 29);
+      }
+      if (!candidate.isBefore(today)) return candidate;
+    }
+    return DateTime(today.year + 1, month, day);
+  }
+
+  /// 生成某一年（本地）的全天日期锚点，用于写入日程。
+  DateTime occurrenceIn(int y) => DateTime(y, month, day);
+
+  String format({bool withWeekday = false}) {
+    final base = '${year != null ? '$year年' : ''}$month月$day日';
+    if (!withWeekday) return base;
+    const names = ['一', '二', '三', '四', '五', '六', '日'];
+    final d = DateTime(year ?? 2000, month, day);
+    return '$base 周${names[d.weekday - 1]}';
+  }
+
+  String toVCard3Date() =>
+      (year ?? 1604).toString().padLeft(4, '0') +
+      month.toString().padLeft(2, '0') +
+      day.toString().padLeft(2, '0');
+
+  String toVCard4Date() => year == null
+      ? '--${month.toString().padLeft(2, '0')}${day.toString().padLeft(2, '0')}'
+      : toVCard3Date();
+
+  Map<String, Object?> toJson() => {'y': year, 'm': month, 'd': day};
+
+  factory ContactDate.fromJson(Map<String, dynamic> j) => ContactDate(
+        year: (j['y'] as num?)?.toInt(),
+        month: (j['m'] as num).toInt(),
+        day: (j['d'] as num).toInt(),
+      );
+
+  static ContactDate? parseVCard(String? raw) {
+    if (raw == null) return null;
+    var s = raw.trim();
+    if (s.isEmpty) return null;
+    final idx = s.indexOf('T');
+    if (idx > 0) s = s.substring(0, idx);
+    if (s.startsWith('--')) {
+      final body = s.substring(2).replaceAll('-', '');
+      if (body.length != 4) return null;
+      final m = int.tryParse(body.substring(0, 2));
+      final d = int.tryParse(body.substring(2, 4));
+      if (m == null || d == null) return null;
+      final r = ContactDate(month: m, day: d);
+      return r.isValid ? r : null;
+    }
+    s = s.replaceAll('-', '');
+    if (s.length == 8) {
+      final y = int.tryParse(s.substring(0, 4));
+      final m = int.tryParse(s.substring(4, 6));
+      final d = int.tryParse(s.substring(6, 8));
+      if (y == null || m == null || d == null) return null;
+      final r = ContactDate(year: y == 1604 ? null : y, month: m, day: d);
+      return r.isValid ? r : null;
+    }
+    return null;
+  }
+
+  static ContactDate? fromIso(String? iso) {
+    if (iso == null || iso.isEmpty) return null;
+    final parts = iso.split('-');
+    if (parts.length != 3) return null;
+    final r = ContactDate(
+      year: int.tryParse(parts[0]),
+      month: int.tryParse(parts[1]) ?? 0,
+      day: int.tryParse(parts[2]) ?? 0,
+    );
+    return r.isValid ? r : null;
+  }
+
+  String toIso() => '${year?.toString().padLeft(4, '0') ?? ''}-'
+      '${month.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}';
+
+  @override
+  bool operator ==(Object other) =>
+      other is ContactDate && other.year == year && other.month == month && other.day == day;
+
+  @override
+  int get hashCode => Object.hash(year, month, day);
+
+  @override
+  String toString() => format();
+}
+
+class ContactValue {
+  final String value;
+  final String type;
+  const ContactValue(this.value, {this.type = 'cell'});
+
+  Map<String, Object?> toJson() => {'v': value, 't': type};
+  factory ContactValue.fromJson(Map<String, dynamic> j) =>
+      ContactValue(j['v'] as String? ?? '', type: j['t'] as String? ?? 'cell');
+}
+
+class ContactEvent {
+  final String label;
+  final ContactDate date;
+  const ContactEvent({required this.label, required this.date});
+
+  Map<String, Object?> toJson() => {'label': label, 'date': date.toJson()};
+  factory ContactEvent.fromJson(Map<String, dynamic> j) => ContactEvent(
+        label: j['label'] as String? ?? '纪念日',
+        date: ContactDate.fromJson(Map<String, dynamic>.from(j['date'] as Map)),
+      );
+}
+
+/// 联系人实体：与 vCard 3.0 双向映射；SQLite contacts 表持久化。
+/// syncBirthday / syncEvents 为「是否将该联系人的生日/事件同步到日程」开关。
+class Contact {
+  final int? id;
+  final String uid;
+  final String displayName;
+  final String givenName;
+  final String familyName;
+  final String nickname;
+  final List<ContactValue> phones;
+  final List<ContactValue> emails;
+  final String company;
+  final String title;
+  final String address;
+  final String note;
+  final ContactDate? birthday;
+  final List<ContactEvent> events;
+  final bool syncBirthday;
+  final bool syncEvents;
+  final int version;
+  final bool deleted;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  const Contact({
+    this.id,
+    required this.uid,
+    required this.displayName,
+    this.givenName = '',
+    this.familyName = '',
+    this.nickname = '',
+    this.phones = const [],
+    this.emails = const [],
+    this.company = '',
+    this.title = '',
+    this.address = '',
+    this.note = '',
+    this.birthday,
+    this.events = const [],
+    this.syncBirthday = true,
+    this.syncEvents = true,
+    this.version = 1,
+    this.deleted = false,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory Contact.create({
+    required String displayName,
+    String givenName = '',
+    String familyName = '',
+    String nickname = '',
+    List<ContactValue> phones = const [],
+    List<ContactValue> emails = const [],
+    String company = '',
+    String title = '',
+    String address = '',
+    String note = '',
+    ContactDate? birthday,
+    List<ContactEvent> events = const [],
+    bool syncBirthday = true,
+    bool syncEvents = true,
+  }) {
+    final now = DateTime.now().toUtc();
+    return Contact(
+      uid: _uuid.v4(),
+      displayName: displayName,
+      givenName: givenName,
+      familyName: familyName,
+      nickname: nickname,
+      phones: phones,
+      emails: emails,
+      company: company,
+      title: title,
+      address: address,
+      note: note,
+      birthday: birthday,
+      events: events,
+      syncBirthday: syncBirthday,
+      syncEvents: syncEvents,
+      createdAt: now,
+      updatedAt: now,
+    );
+  }
+
+  String get initials {
+    final s = displayName.trim();
+    if (s.isEmpty) return '?';
+    return s.charactersFirst(2);
+  }
+
+  String get primaryPhone => phones.isEmpty ? '' : phones.first.value;
+  String get primaryEmail => emails.isEmpty ? '' : emails.first.value;
+
+  Contact copyWith({
+    int? id,
+    String? uid,
+    String? displayName,
+    String? givenName,
+    String? familyName,
+    String? nickname,
+    List<ContactValue>? phones,
+    List<ContactValue>? emails,
+    String? company,
+    String? title,
+    String? address,
+    String? note,
+    ContactDate? birthday,
+    bool clearBirthday = false,
+    List<ContactEvent>? events,
+    bool? syncBirthday,
+    bool? syncEvents,
+    int? version,
+    bool? deleted,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+  }) {
+    return Contact(
+      id: id ?? this.id,
+      uid: uid ?? this.uid,
+      displayName: displayName ?? this.displayName,
+      givenName: givenName ?? this.givenName,
+      familyName: familyName ?? this.familyName,
+      nickname: nickname ?? this.nickname,
+      phones: phones ?? this.phones,
+      emails: emails ?? this.emails,
+      company: company ?? this.company,
+      title: title ?? this.title,
+      address: address ?? this.address,
+      note: note ?? this.note,
+      birthday: clearBirthday ? null : (birthday ?? this.birthday),
+      events: events ?? this.events,
+      syncBirthday: syncBirthday ?? this.syncBirthday,
+      syncEvents: syncEvents ?? this.syncEvents,
+      version: version ?? this.version,
+      deleted: deleted ?? this.deleted,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+        'id': id,
+        'uid': uid,
+        'display_name': displayName,
+        'given_name': givenName,
+        'family_name': familyName,
+        'nickname': nickname,
+        'phones': jsonEncode(phones.map((e) => e.toJson()).toList()),
+        'emails': jsonEncode(emails.map((e) => e.toJson()).toList()),
+        'company': company,
+        'title': title,
+        'address': address,
+        'note': note,
+        'birthday': birthday == null ? null : jsonEncode(birthday!.toJson()),
+        'events': jsonEncode(events.map((e) => e.toJson()).toList()),
+        'sync_birthday': syncBirthday ? 1 : 0,
+        'sync_events': syncEvents ? 1 : 0,
+        'version': version,
+        'deleted': deleted ? 1 : 0,
+        'created_at': createdAt.millisecondsSinceEpoch,
+        'updated_at': updatedAt.millisecondsSinceEpoch,
+      };
+
+  factory Contact.fromMap(Map<String, Object?> m) {
+    List<T> decodeList<T>(Object? raw, T Function(Map<String, dynamic>) f) {
+      if (raw is! String || raw.isEmpty) return const [];
+      try {
+        return (jsonDecode(raw) as List).whereType<Map>().map((e) => f(Map<String, dynamic>.from(e))).toList();
+      } catch (_) {
+        return const [];
+      }
+    }
+
+    DateTime ms(Object? v) =>
+        v == null ? DateTime.now().toUtc() : DateTime.fromMillisecondsSinceEpoch(v as int, isUtc: true);
+    ContactDate? birthday;
+    final rawBirthday = m['birthday'];
+    if (rawBirthday is String && rawBirthday.isNotEmpty) {
+      try {
+        birthday = ContactDate.fromJson(Map<String, dynamic>.from(jsonDecode(rawBirthday) as Map));
+      } catch (_) {
+        birthday = null;
+      }
+    }
+    return Contact(
+      id: m['id'] as int?,
+      uid: m['uid'] as String,
+      displayName: m['display_name'] as String? ?? '',
+      givenName: m['given_name'] as String? ?? '',
+      familyName: m['family_name'] as String? ?? '',
+      nickname: m['nickname'] as String? ?? '',
+      phones: decodeList(m['phones'], ContactValue.fromJson),
+      emails: decodeList(m['emails'], ContactValue.fromJson),
+      company: m['company'] as String? ?? '',
+      title: m['title'] as String? ?? '',
+      address: m['address'] as String? ?? '',
+      note: m['note'] as String? ?? '',
+      birthday: birthday,
+      events: decodeList(m['events'], ContactEvent.fromJson),
+      syncBirthday: (m['sync_birthday'] as int? ?? 1) == 1,
+      syncEvents: (m['sync_events'] as int? ?? 1) == 1,
+      version: m['version'] as int? ?? 1,
+      deleted: (m['deleted'] as int? ?? 0) == 1,
+      createdAt: ms(m['created_at']),
+      updatedAt: ms(m['updated_at']),
+    );
+  }
+}
+
+extension on String {
+  String charactersFirst(int n) {
+    final list = runes.toList();
+    return String.fromCharCodes(list.take(n));
+  }
+}

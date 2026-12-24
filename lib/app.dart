@@ -8,6 +8,8 @@ import 'core/theme/app_theme.dart';
 import 'core/utils/date_utils.dart';
 import 'features/agenda/agenda_view.dart';
 import 'features/calendar/calendar_view.dart';
+import 'features/contacts/contact_editor.dart';
+import 'features/contacts/contacts_view.dart';
 import 'features/editor/item_editor.dart';
 import 'features/settings/settings_view.dart';
 import 'features/sync_center/sync_center.dart';
@@ -115,6 +117,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           2 => DateUtilsX.monthTitle(_anchor),
           _ => '${_anchor.year} 年',
         },
+      AppView.contacts => '联系人',
       AppView.agenda => '日程视图',
       AppView.tasks => '任务视图',
       AppView.timeline => '统一时间线',
@@ -156,6 +159,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             anchor: _anchor, mode: _calendarMode, items: filtered, weekStart: weekStart,
             compact: compact, onDayTap: _handleDayTap,
             onItemTap: _handleItemTap, onToggleDone: actions.toggleDone, colorOf: colorOf),
+        AppView.contacts => const ContactsView(),
         AppView.agenda => AgendaView(
             anchor: _anchor, items: filtered, query: _query,
             onItemTap: _handleItemTap, onToggleDone: actions.toggleDone,
@@ -227,7 +231,13 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     return AdaptiveScaffold(
       view: _view,
       onViewChanged: (v) => setState(() => _view = v),
-      onQuickAdd: () => _openEditor(kind: _view == AppView.tasks ? ItemKind.task : ItemKind.event),
+      onQuickAdd: () {
+        if (_view == AppView.contacts) {
+          showContactEditorDialog(context);
+        } else {
+          _openEditor(kind: _view == AppView.tasks ? ItemKind.task : ItemKind.event);
+        }
+      },
       title: _titleText(),
       rightPanel: rightPanel,
       calendarMode: _view == AppView.calendar ? _calendarMode : null,

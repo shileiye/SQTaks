@@ -41,7 +41,7 @@ class _ItemEditorState extends ConsumerState<ItemEditor> {
     _desc = TextEditingController(text: item?.description ?? '');
     _location = TextEditingController(text: item?.location ?? '');
     _kind = item?.kind ?? widget.initialKind;
-    _calendarId = item?.calendarId ?? (_kind == ItemKind.task ? 'tasks_work' : 'local_work');
+    _calendarId = item?.calendarId ?? _defaultCalendarFor(_kind);
     final base = widget.initialDate ?? DateTime.now().copyWith(second: 0, microsecond: 0);
     _start = item?.startAt?.toLocal() ?? base;
     _end = item?.endAt?.toLocal() ?? _start.add(const Duration(hours: 1));
@@ -57,6 +57,18 @@ class _ItemEditorState extends ConsumerState<ItemEditor> {
     _desc.dispose();
     _location.dispose();
     super.dispose();
+  }
+
+  /// 新建条目默认落到可同步的 CalDAV 清单（若已配置），确保本地新增后实时同步到服务端；
+  /// 未配置同步清单时退回本地清单。
+  String _defaultCalendarFor(ItemKind kind) {
+    final cals = ref.read(calendarsProvider).value ?? const <Map<String, Object?>>[];
+    final remote = cals.where((cal) =>
+        cal['kind'] == kind.value &&
+        cal['source_type'] == 'caldav' &&
+        (cal['sync_enabled'] as int? ?? 1) == 1).toList();
+    if (remote.isNotEmpty) return remote.first['id'] as String;
+    return kind == ItemKind.task ? 'tasks_work' : 'local_work';
   }
 
   String _rruleLabel() {
@@ -137,7 +149,7 @@ class _ItemEditorState extends ConsumerState<ItemEditor> {
               selected: {_kind},
               onSelectionChanged: (s) => setState(() {
                 _kind = s.first;
-                _calendarId = _kind == ItemKind.task ? 'tasks_work' : 'local_work';
+                _calendarId = _defaultCalendarFor(_kind);
               }),
             ),
             const SizedBox(height: 16),

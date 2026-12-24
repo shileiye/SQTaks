@@ -2,10 +2,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:magic_schedule/app.dart';
+import 'package:magic_schedule/core/models/contact.dart';
 import 'package:magic_schedule/core/models/schedule_item.dart';
 import 'package:magic_schedule/core/providers/app_providers.dart';
 import 'package:magic_schedule/core/theme/app_theme.dart';
 import 'package:magic_schedule/features/calendar/calendar_view.dart';
+import 'package:magic_schedule/features/calendars/calendar_lists_dialog.dart';
+import 'package:magic_schedule/features/contacts/contacts_view.dart';
 import 'package:magic_schedule/shared/widgets/adaptive_scaffold.dart';
 import 'package:magic_schedule/shared/widgets/common.dart';
 
@@ -131,6 +134,96 @@ void main() {
     expect(find.text('ab'), findsOneWidget);
     expect(FocusScope.of(tester.element(field)).hasFocus, isTrue);
   });
+
+  testWidgets('联系人视图展示列表、详情与生日/事件同步开关', (tester) async {
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final contact = Contact.create(
+      displayName: '林蔚',
+      company: '神奇工作室',
+      title: '产品经理',
+      phones: const [ContactValue('13800138000', type: 'cell')],
+      birthday: const ContactDate(year: 1992, month: 3, day: 18),
+      events: const [ContactEvent(label: '相识纪念日', date: ContactDate(year: 2018, month: 9, day: 1))],
+    );
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        contactsProvider.overrideWith((ref) async => [contact]),
+        syncAccountsProvider.overrideWith((ref) async => []),
+      ],
+      child: MaterialApp(
+        theme: AppTheme.build('clear_sky', ThemeMode.light),
+        home: const Scaffold(body: ContactsView()),
+      ),
+    ));
+    await tester.pump();
+    expect(find.text('林蔚'), findsWidgets);
+    expect(find.text('生日同步到日程'), findsOneWidget);
+    expect(find.text('事件同步到日程'), findsOneWidget);
+    expect(find.textContaining('下次：'), findsOneWidget);
+    expect(find.textContaining('相识纪念日'), findsOneWidget);
+  });
+
+  testWidgets('日历清单管理弹窗展示本地清单与最近同步时间', (tester) async {
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        settingsProvider.overrideWith(_FakeSettings.new),
+        calendarsProvider.overrideWith((ref) async => [
+              {
+                'id': 'local_work',
+                'name': '工作日程',
+                'color_hex': '#2563EB',
+                'kind': 'event',
+                'source_type': 'local',
+                'visible': 1,
+              },
+              {
+                'id': 'caldav_a',
+                'name': '群晖 · 家庭',
+                'color_hex': '#16806A',
+                'kind': 'event',
+                'source_type': 'caldav',
+                'source_account': 'acc1',
+                'visible': 1,
+                'last_synced_at': DateTime(2026, 12, 24, 19, 30).millisecondsSinceEpoch,
+              },
+            ]),
+        syncAccountsProvider.overrideWith((ref) async => [
+              {
+                'id': 'acc1',
+                'protocol': 'caldav',
+                'display_name': '群晖测试',
+                'last_sync_at': DateTime(2026, 12, 24, 19, 30).millisecondsSinceEpoch,
+              },
+            ]),
+      ],
+      child: MaterialApp(
+        theme: AppTheme.build('clear_sky', ThemeMode.light),
+        home: Scaffold(
+          body: Consumer(builder: (ctx, ref, _) {
+            return TextButton(
+              onPressed: () => showCalendarListsDialog(ctx, ref),
+              child: const Text('打开清单管理'),
+            );
+          }),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('打开清单管理'));
+    await tester.pumpAndSettle();
+    expect(find.text('日历清单管理'), findsOneWidget);
+    expect(find.text('工作日程'), findsOneWidget);
+    expect(find.text('群晖 · 家庭'), findsOneWidget);
+    expect(find.textContaining('上次成功同步：今天 19:30'), findsOneWidget);
+    expect(find.text('新建清单'), findsOneWidget);
+  });
+
 }
 
 class _SearchHost extends StatefulWidget {

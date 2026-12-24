@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../models/contact.dart';
 import '../models/schedule_item.dart';
 
 /// 本地唯一事实源：业务数据、日历图层、同步账户与全部配置统一存放于同一 SQLite 库。
@@ -13,7 +14,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
 
-  static const int schemaVersion = 2;
+  static const int schemaVersion = 3;
 
   Future<Database> get database async {
     final existing = _db;
@@ -120,6 +121,7 @@ class AppDatabase {
           )
         ''');
         await db.execute('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+        await _createContactTables(db);
         await _seedDefaults(db);
       },
       onUpgrade: (db, oldV, newV) async {
@@ -127,8 +129,60 @@ class AppDatabase {
           await db.execute('ALTER TABLE sync_accounts ADD COLUMN allow_self_signed INTEGER NOT NULL DEFAULT 1');
           await db.execute('ALTER TABLE sync_state ADD COLUMN remote_href TEXT');
         }
+        if (oldV < 3) {
+          await _createContactTables(db);
+          // v0.0.3：联系人同步生成的生日/纪念日专用日历（整开关与统一颜色，不污染主日历）
+          await db.insert('calendars', {
+            'id': 'local_birthday',
+            'name': '生日与纪念日',
+            'color_hex': '#B45373',
+            'kind': 'event',
+            'source_type': 'local',
+            'visible': 1,
+            'sync_enabled': 1,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
       },
     );
+  }
+
+  static Future<void> _createContactTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS contacts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        uid TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        given_name TEXT DEFAULT '',
+        family_name TEXT DEFAULT '',
+        nickname TEXT DEFAULT '',
+        phones TEXT DEFAULT '[]',
+        emails TEXT DEFAULT '[]',
+        company TEXT DEFAULT '',
+        title TEXT DEFAULT '',
+        address TEXT DEFAULT '',
+        note TEXT DEFAULT '',
+        birthday TEXT,
+        events TEXT DEFAULT '[]',
+        sync_birthday INTEGER NOT NULL DEFAULT 1,
+        sync_events INTEGER NOT NULL DEFAULT 1,
+        version INTEGER NOT NULL DEFAULT 1,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_contacts_name ON contacts(deleted, display_name)');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS contact_sync_state (
+        account_id TEXT NOT NULL,
+        contact_uid TEXT NOT NULL,
+        remote_etag TEXT,
+        remote_href TEXT,
+        last_synced_at INTEGER,
+        conflict_payload TEXT,
+        PRIMARY KEY(account_id, contact_uid)
+      )
+    ''');
   }
 
   static Future<void> _seedDefaults(Database db) async {
@@ -140,6 +194,7 @@ class AppDatabase {
       ['local_reading', '阅读清单', '#B45373', 'event', 'local', null, null, 1, 1, null, null],
       ['tasks_work', '工作任务', '#2563EB', 'task', 'local', null, null, 1, 1, null, null],
       ['tasks_personal', '个人任务', '#16806A', 'task', 'local', null, null, 1, 1, null, null],
+      ['local_birthday', '生日与纪念日', '#B45373', 'event', 'local', null, null, 1, 1, null, null],
     ];
     for (final c in calendars) {
       await db.insert('calendars', {
@@ -166,6 +221,7 @@ class AppDatabase {
     }
     // 首启动示例数据，便于人工测试与体验（可在设置中一键清空）
     await _seedDemoItems(db);
+    await _seedDemoContacts(db);
   }
 
   static Future<void> _seedDemoItems(Database db) async {
@@ -193,6 +249,40 @@ class AppDatabase {
       for (final m in item.alarmMinutes) {
         await db.insert('alarms', {'item_uid': item.uid, 'trigger_minutes': m});
       }
+    }
+  }
+
+  static Future<void> _seedDemoContacts(Database db) async {
+    final now = DateTime.now().toUtc();
+    final demo = <Contact>[
+      Contact(
+        uid: 'demo_contact_linwei',
+        displayName: '林蔚',
+        nickname: '蔚蔚',
+        phones: const [ContactValue('13800138000', type: 'cell')],
+        emails: const [ContactValue('linwei@example.com', type: 'home')],
+        company: '神奇工作室',
+        title: '产品经理',
+        note: '喜欢徒步与手冲咖啡',
+        birthday: const ContactDate(year: 1992, month: 3, day: 18),
+        events: const [ContactEvent(label: '相识纪念日', date: ContactDate(year: 2018, month: 9, day: 1))],
+        createdAt: now,
+        updatedAt: now,
+      ),
+      Contact(
+        uid: 'demo_contact_zhangwei',
+        displayName: '张伟',
+        phones: const [ContactValue('13900139000', type: 'cell')],
+        emails: const [ContactValue('zhangwei@example.com', type: 'work')],
+        company: '星河科技',
+        title: '研发负责人',
+        birthday: const ContactDate(month: 12, day: 26),
+        createdAt: now,
+        updatedAt: now,
+      ),
+    ];
+    for (final c in demo) {
+      await db.insert('contacts', c.toMap(), conflictAlgorithm: ConflictAlgorithm.ignore);
     }
   }
 
@@ -230,6 +320,43 @@ class AppDatabase {
   Future<void> setCalendarVisible(String id, bool visible) async {
     final db = await database;
     await db.update('calendars', {'visible': visible ? 1 : 0}, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<Map<String, Object?>?> getCalendar(String id) async {
+    final db = await database;
+    final rows = await db.query('calendars', where: 'id = ?', whereArgs: [id], limit: 1);
+    return rows.isEmpty ? null : rows.first;
+  }
+
+  Future<void> updateCalendarFields(String id, Map<String, Object?> fields) async {
+    final db = await database;
+    await db.update('calendars', fields, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> deleteCalendar(String id, {bool deleteItems = true}) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      if (deleteItems) {
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        final rows = await txn.query('items',
+            columns: ['uid'], where: 'calendar_id = ? AND deleted = 0', whereArgs: [id]);
+        for (final r in rows) {
+          final uid = r['uid'] as String;
+          await txn.update('items', {'deleted': 1, 'updated_at': now},
+              where: 'uid = ?', whereArgs: [uid]);
+          await txn.delete('sync_state', where: 'item_uid = ?', whereArgs: [uid]);
+        }
+        await txn.delete('alarms',
+            where: 'item_uid IN (SELECT uid FROM items WHERE calendar_id = ?)', whereArgs: [id]);
+      }
+      await txn.delete('calendars', where: 'id = ?', whereArgs: [id]);
+    });
+  }
+
+  Future<void> markCalendarSynced(String id, {int? at}) async {
+    final db = await database;
+    await db.update('calendars', {'last_synced_at': at ?? DateTime.now().millisecondsSinceEpoch},
+        where: 'id = ?', whereArgs: [id]);
   }
 
   // ---------- 条目 CRUD ----------
@@ -370,5 +497,87 @@ class AppDatabase {
   Future<void> upsertSyncState(Map<String, Object?> state) async {
     final db = await database;
     await db.insert('sync_state', state, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> deleteSyncState(String accountId, String itemUid) async {
+    final db = await database;
+    await db.delete('sync_state', where: 'account_id = ? AND item_uid = ?', whereArgs: [accountId, itemUid]);
+  }
+
+  /// 记录最近一次成功同步时间（失败时保留原成功时间，仅更新错误信息）。
+  Future<void> markSyncAccountSuccess(String id, {int? at}) async {
+    final db = await database;
+    await db.update(
+      'sync_accounts',
+      {'last_sync_at': at ?? DateTime.now().millisecondsSinceEpoch, 'last_error': null},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  // ---------- 联系人 ----------
+  Future<List<Contact>> getContacts({bool includeDeleted = false}) async {
+    final db = await database;
+    final rows = await db.query('contacts',
+        where: includeDeleted ? null : 'deleted = 0',
+        orderBy: 'display_name COLLATE NOCASE ASC');
+    return rows.map(Contact.fromMap).toList();
+  }
+
+  Future<Contact?> getContactByUid(String uid) async {
+    final db = await database;
+    final rows = await db.query('contacts', where: 'uid = ?', whereArgs: [uid], limit: 1);
+    return rows.isEmpty ? null : Contact.fromMap(rows.first);
+  }
+
+  Future<void> saveContact(Contact contact, {bool bumpVersion = true}) async {
+    final db = await database;
+    final toSave = bumpVersion
+        ? contact.copyWith(
+            version: contact.version + 1,
+            updatedAt: DateTime.now().toUtc(),
+          )
+        : contact;
+    await db.insert('contacts', toSave.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> deleteContact(String uid, {bool hard = false}) async {
+    final db = await database;
+    if (hard) {
+      await db.transaction((txn) async {
+        await txn.delete('contacts', where: 'uid = ?', whereArgs: [uid]);
+        await txn.delete('contact_sync_state', where: 'contact_uid = ?', whereArgs: [uid]);
+      });
+      return;
+    }
+    final existing = await getContactByUid(uid);
+    if (existing == null) return;
+    await saveContact(existing.copyWith(
+      deleted: true,
+      version: existing.version + 1,
+      updatedAt: DateTime.now().toUtc(),
+    ), bumpVersion: false);
+  }
+
+  Future<void> clearAllContacts() async {
+    final db = await database;
+    await db.delete('contacts');
+    await db.delete('contact_sync_state');
+  }
+
+  Future<List<Map<String, Object?>>> getContactSyncStates(String accountId) async {
+    final db = await database;
+    return db.query('contact_sync_state', where: 'account_id = ?', whereArgs: [accountId]);
+  }
+
+  Future<void> upsertContactSyncState(Map<String, Object?> state) async {
+    final db = await database;
+    await db.insert('contact_sync_state', state, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> deleteContactSyncState(String accountId, String contactUid) async {
+    final db = await database;
+    await db.delete('contact_sync_state',
+        where: 'account_id = ? AND contact_uid = ?', whereArgs: [accountId, contactUid]);
   }
 }

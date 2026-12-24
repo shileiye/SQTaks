@@ -169,3 +169,14 @@ String formatRange(DateTime from, DateTime to, bool yearMode) {
   }
   return '${DateUtilsX.ymd(from)} — ${DateUtilsX.ymd(to)}';
 }
+
+/// 同步时间展示：最近一次成功同步的本地时间；无记录时明确显示「尚未同步」。
+String formatLastSyncTime(Object? lastSyncMs) {
+  if (lastSyncMs is! int || lastSyncMs <= 0) return '尚未成功同步';
+  final d = DateTime.fromMillisecondsSinceEpoch(lastSyncMs);
+  String two(int v) => v.toString().padLeft(2, '0');
+  final now = DateTime.now();
+  final sameDay = d.year == now.year && d.month == now.month && d.day == now.day;
+  final time = '${two(d.hour)}:${two(d.minute)}';
+  return sameDay ? '今天 $time' : '${d.year}-${two(d.month)}-${two(d.day)} $time';
+}
