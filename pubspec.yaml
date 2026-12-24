@@ -53,3 +53,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/tray_icon.ico
+    - assets/tray_icon.png
