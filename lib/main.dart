@@ -20,8 +20,12 @@ Future<void> main() async {
     return true;
   };
 
-  // 统一 SQLite 初始化（含 WAL、外键与默认数据）
-  await AppDatabase.instance.database;
+  // 统一 SQLite 初始化（含 WAL、外键与默认数据）；失败不阻塞界面启动，由界面展示错误态
+  try {
+    await AppDatabase.instance.database;
+  } catch (e, st) {
+    debugPrint('Database init failed: $e\n$st');
+  }
 
   // 通知与后台任务
   try {

@@ -55,7 +55,17 @@ class NotificationService {
       requestBadgePermission: true,
       requestSoundPermission: true,
     );
-    const settings = InitializationSettings(android: android, iOS: darwin, macOS: darwin);
+    const windows = WindowsInitializationSettings(
+      appName: '神奇日程管理',
+      appUserModelId: 'MagicSchedule.Desktop.App',
+      guid: 'd7c4b2a1-6f3e-4a8b-9c2d-1e5f7a9b3c4d',
+    );
+    const settings = InitializationSettings(
+      android: android,
+      iOS: darwin,
+      macOS: darwin,
+      windows: windows,
+    );
     await _plugin.initialize(settings, onDidReceiveNotificationResponse: (resp) {
       final payload = resp.payload;
       if (payload != null && payload.isNotEmpty) {
@@ -87,7 +97,12 @@ class NotificationService {
   Future<void> scheduleUpcomingAlarms() async {
     final enabled = await AppDatabase.instance.getSetting('notifications_enabled', '1');
     if (enabled != '1') return;
-    await _plugin.cancelAll();
+    try {
+      await _plugin.cancelAll();
+    } catch (e) {
+      debugPrint('Notification plugin unavailable: $e');
+      return;
+    }
     final now = DateTime.now();
     final items = await AppDatabase.instance.getItems(from: now, to: now.add(const Duration(days: 14)));
     final privacy = await AppDatabase.instance.getSetting('lockscreen_detail', 'full');
@@ -105,15 +120,20 @@ class NotificationService {
           final body = privacy == 'private'
               ? '您有一条新的日程提醒'
               : '${DateUtilsX.hm(occ)} · ${item.location.isEmpty ? item.title : '${item.title} · ${item.location}'}';
-          await _showAt(
-            id: _stableId(item.uid, m, occ),
-            title: m == 0 ? item.title : '${item.title} · 提前 $m 分钟',
-            body: body,
-            payload: item.uid,
-            at: tz.TZDateTime.from(fireAt, tz.local),
-            highPriority: true,
-          );
-          scheduled++;
+          try {
+            await _showAt(
+              id: _stableId(item.uid, m, occ),
+              title: m == 0 ? item.title : '${item.title} · 提前 $m 分钟',
+              body: body,
+              payload: item.uid,
+              at: tz.TZDateTime.from(fireAt, tz.local),
+              highPriority: true,
+            );
+            scheduled++;
+          } catch (e) {
+            debugPrint('Schedule notification skipped: $e');
+            return;
+          }
         }
       }
     }

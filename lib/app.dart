@@ -16,14 +16,45 @@ import 'features/timeline/timeline_view.dart';
 import 'shared/widgets/adaptive_scaffold.dart';
 import 'shared/widgets/common.dart';
 
-class MagicScheduleApp extends ConsumerStatefulWidget {
+/// 应用根组件：负责 MaterialApp、三套主题（日间/夜间）与本地化，
+/// 保证首页直接进入日历视图。
+class MagicScheduleApp extends ConsumerWidget {
   const MagicScheduleApp({super.key});
 
   @override
-  ConsumerState<MagicScheduleApp> createState() => _MagicScheduleAppState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final settings = ref.watch(settingsProvider).value ?? const <String, String>{};
+    final themeId = settings['theme_id'] ?? 'clear_sky';
+    final brightness = settings['brightness'] ?? 'system';
+    final themeMode = switch (brightness) {
+      'light' => ThemeMode.light,
+      'dark' => ThemeMode.dark,
+      _ => ThemeMode.system,
+    };
+
+    return MaterialApp(
+      title: '神奇日程管理',
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.build(themeId, ThemeMode.light, darkOverride: false),
+      darkTheme: AppTheme.build(themeId, ThemeMode.dark, darkOverride: true),
+      themeMode: themeMode,
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      home: const HomeShell(),
+    );
+  }
 }
 
-class _MagicScheduleAppState extends ConsumerState<MagicScheduleApp> {
+/// 主界面壳层：默认展示日历周视图，可切换日程 / 任务 / 时间线 / 同步 / 设置。
+class HomeShell extends ConsumerStatefulWidget {
+  const HomeShell({super.key});
+
+  @override
+  ConsumerState<HomeShell> createState() => _HomeShellState();
+}
+
+class _HomeShellState extends ConsumerState<HomeShell> {
   AppView _view = AppView.calendar;
   int _calendarMode = 1; // 默认周视图
   DateTime _anchor = DateTime.now();
@@ -100,20 +131,7 @@ class _MagicScheduleAppState extends ConsumerState<MagicScheduleApp> {
 
   @override
   Widget build(BuildContext context) {
-    final settings = ref.watch(settingsProvider).value ?? const <String, String>{};
-    final themeId = settings['theme_id'] ?? 'clear_sky';
-    final brightness = settings['brightness'] ?? 'system';
-    final themeMode = switch (brightness) {
-      'light' => ThemeMode.light,
-      'dark' => ThemeMode.dark,
-      _ => ThemeMode.system,
-    };
-    final darkEffective = themeMode == ThemeMode.dark ||
-        (themeMode == ThemeMode.system && MediaQuery.platformBrightnessOf(context) == Brightness.dark);
-    final effectiveTheme = AppTheme.build(themeId, themeMode,
-        darkOverride: darkEffective && themeMode == ThemeMode.system);
-    final c = effectiveTheme.extension<ScheduleColors>()!;
-
+    final c = colorsOf(context);
     final itemsAsync = ref.watch(itemsProvider);
     final cals = ref.watch(calendarsProvider).value ?? [];
     final weekStart = ref.watch(weekStartProvider).value ?? 1;
@@ -130,7 +148,7 @@ class _MagicScheduleAppState extends ConsumerState<MagicScheduleApp> {
     Color colorOf(ScheduleItem i) => _colorOf(i, c, cals);
     final actions = ref.read(itemActionsProvider);
 
-    Widget body = itemsAsync.when(
+    final Widget body = itemsAsync.when(
       loading: () => const LoadingSkeleton(),
       error: (e, _) => EmptyState(title: '读取本地数据失败', subtitle: '$e'),
       data: (_) => switch (_view) {
@@ -166,7 +184,7 @@ class _MagicScheduleAppState extends ConsumerState<MagicScheduleApp> {
         orElse: () => todayItems.firstWhere((i) => i.kind == ItemKind.event,
             orElse: () => items.isNotEmpty ? items.first : ScheduleItem.create(
                 kind: ItemKind.event, title: '暂无日程', calendarId: 'local_work')));
-    final rightPanel = _view == AppView.calendar && width >= 1280
+    final Widget? rightPanel = _view == AppView.calendar && width >= 1280
         ? Container(
             padding: const EdgeInsets.all(16),
             color: c.surface,
@@ -206,41 +224,38 @@ class _MagicScheduleAppState extends ConsumerState<MagicScheduleApp> {
           )
         : null;
 
-    return Theme(
-      data: effectiveTheme,
-      child: AdaptiveScaffold(
-        view: _view,
-        onViewChanged: (v) => setState(() => _view = v),
-        onQuickAdd: () => _openEditor(kind: _view == AppView.tasks ? ItemKind.task : ItemKind.event),
-        title: _titleText(),
-        rightPanel: rightPanel,
-        calendarMode: _view == AppView.calendar ? _calendarMode : null,
-        onCalendarModeChanged: (m) => setState(() => _calendarMode = m),
-        anchor: _anchor,
-        onToday: () => setState(() => _anchor = DateTime.now()),
-        onPrev: () => _shift(-1),
-        onNext: () => _shift(1),
-        searchQuery: _query,
-        onSearchChanged: (q) => setState(() => _query = q),
-        actions: [
-          if (_view == AppView.timeline)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: DropdownButton<int>(
-                value: _timelineDays,
-                underline: const SizedBox.shrink(),
-                style: TextStyle(fontSize: 12, color: c.text),
-                items: const [
-                  DropdownMenuItem(value: 1, child: Text('1 日')),
-                  DropdownMenuItem(value: 3, child: Text('3 日')),
-                  DropdownMenuItem(value: 7, child: Text('7 日')),
-                ],
-                onChanged: (v) => setState(() => _timelineDays = v ?? 1),
-              ),
+    return AdaptiveScaffold(
+      view: _view,
+      onViewChanged: (v) => setState(() => _view = v),
+      onQuickAdd: () => _openEditor(kind: _view == AppView.tasks ? ItemKind.task : ItemKind.event),
+      title: _titleText(),
+      rightPanel: rightPanel,
+      calendarMode: _view == AppView.calendar ? _calendarMode : null,
+      onCalendarModeChanged: (m) => setState(() => _calendarMode = m),
+      anchor: _anchor,
+      onToday: () => setState(() => _anchor = DateTime.now()),
+      onPrev: () => _shift(-1),
+      onNext: () => _shift(1),
+      searchQuery: _query,
+      onSearchChanged: (q) => setState(() => _query = q),
+      actions: [
+        if (_view == AppView.timeline)
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: DropdownButton<int>(
+              value: _timelineDays,
+              underline: const SizedBox.shrink(),
+              style: TextStyle(fontSize: 12, color: c.text),
+              items: const [
+                DropdownMenuItem(value: 1, child: Text('1 日')),
+                DropdownMenuItem(value: 3, child: Text('3 日')),
+                DropdownMenuItem(value: 7, child: Text('7 日')),
+              ],
+              onChanged: (v) => setState(() => _timelineDays = v ?? 1),
             ),
-        ],
-        child: body,
-      ),
+          ),
+      ],
+      child: body,
     );
   }
 }

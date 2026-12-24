@@ -8,13 +8,12 @@ import '../sync/sync_engine.dart';
 final dbProvider = Provider<AppDatabase>((ref) => AppDatabase.instance);
 final syncEngineProvider = Provider<SyncEngine>((ref) => SyncEngine());
 
-final settingsProvider = StreamProvider<Map<String, String>>((ref) async* {
-  yield await AppDatabase.instance.allSettings();
-  while (true) {
-    await Future<void>.delayed(const Duration(seconds: 2));
-    yield await AppDatabase.instance.allSettings();
-  }
-});
+final settingsProvider = AsyncNotifierProvider<SettingsNotifier, Map<String, String>>(SettingsNotifier.new);
+
+class SettingsNotifier extends AsyncNotifier<Map<String, String>> {
+  @override
+  Future<Map<String, String>> build() => AppDatabase.instance.allSettings();
+}
 
 final themeIdProvider = FutureProvider<String>((ref) async =>
     AppDatabase.instance.getSetting('theme_id', 'clear_sky'));

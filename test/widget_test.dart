@@ -1,6 +1,9 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:magic_schedule/app.dart';
 import 'package:magic_schedule/core/models/schedule_item.dart';
+import 'package:magic_schedule/core/providers/app_providers.dart';
 import 'package:magic_schedule/core/theme/app_theme.dart';
 import 'package:magic_schedule/features/calendar/calendar_view.dart';
 import 'package:magic_schedule/shared/widgets/common.dart';
@@ -55,4 +58,58 @@ void main() {
     ));
     expect(find.text('今天还没有日程或任务'), findsOneWidget);
   });
+
+  testWidgets('应用启动后直接进入日历界面且无框架异常', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final today = DateTime.now();
+    final sample = ScheduleItem.create(
+      kind: ItemKind.event,
+      title: '神奇日程 UI 走查',
+      calendarId: 'local_work',
+      startAt: DateTime(today.year, today.month, today.day, 15),
+      endAt: DateTime(today.year, today.month, today.day, 16, 30),
+    );
+
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        settingsProvider.overrideWith(_FakeSettings.new),
+        itemsProvider.overrideWith((ref) async => [sample]),
+        weekStartProvider.overrideWith((ref) async => 1),
+        calendarsProvider.overrideWith((ref) async => [
+              {
+                'id': 'local_work',
+                'name': '工作日程',
+                'color_hex': '#2563EB',
+                'kind': 'event',
+                'source_type': 'local',
+                'visible': 1,
+              },
+            ]),
+      ],
+      child: const MagicScheduleApp(),
+    ));
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(tester.takeException(), isNull);
+    expect(find.byType(MaterialApp), findsOneWidget);
+    expect(find.text('神奇日程'), findsOneWidget);
+    expect(find.text('今日聚焦'), findsOneWidget);
+    expect(find.text('全天'), findsOneWidget);
+    expect(find.text('神奇日程 UI 走查'), findsWidgets);
+  });
+}
+
+class _FakeSettings extends SettingsNotifier {
+  @override
+  Future<Map<String, String>> build() async => const {
+        'theme_id': 'clear_sky',
+        'brightness': 'light',
+        'week_start': '1',
+      };
 }
