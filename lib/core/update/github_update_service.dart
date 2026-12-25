@@ -818,23 +818,30 @@ class UpdateService {
         final probe = File(plan.logPath);
         if (await probe.exists()) beforeSize = await probe.length();
       } catch (_) {}
+      final args = [
+        '--pid=$parentPid',
+        '--src=${plan.stagingDir}',
+        '--dst=${plan.installDir}',
+        '--exe=${plan.exePath}',
+        '--log=${plan.logPath}',
+        '--version=${plan.version}',
+      ];
       try {
         final exists = await File(updater).exists();
-        await _appendLaunchLog(plan.logPath, 'native candidate=$updater exists=$exists');
+        await _appendLaunchLog(plan.logPath, 'native candidate=$updater exists=$exists args=$args');
         if (!exists) continue;
         foundNative = true;
-        final proc = await Process.start(
-          updater,
-          [
-            '--pid=$parentPid',
-            '--src=${plan.stagingDir}',
-            '--dst=${plan.installDir}',
-            '--exe=${plan.exePath}',
-            '--log=${plan.logPath}',
-            '--version=${plan.version}',
-          ],
-          mode: ProcessStartMode.detached,
-        );
+        final proc = await Process.start(updater, args, runInShell: false);
+        _launchedUpdaters.add(proc);
+        var exited = false;
+        int? exitCode;
+        unawaited(proc.exitCode.then((code) {
+          exitCode = code;
+          exited = true;
+          unawaited(_appendLaunchLog(plan.logPath, 'updater process exited code=$code'));
+        }).catchError((_) {}));
+        unawaited(proc.stdout.drain<void>().catchError((_) {}));
+        unawaited(proc.stderr.drain<void>().catchError((_) {}));
         await _appendLaunchLog(plan.logPath, 'Process.start ok pid=${proc.pid}');
         // 握手：等待更新器写入启动日志（或日志增长），确保子进程已真正执行
         for (var i = 0; i < 30; i++) {
@@ -845,14 +852,14 @@ class UpdateService {
               await _appendLaunchLog(plan.logPath, 'updater ready (handshake ok)');
               return;
             }
-            if (i > 3 && await _processGone(proc.pid)) {
-              errors.add('$updater: 更新器进程已退出但未写入日志');
-              await _appendLaunchLog(plan.logPath, 'updater exited early');
+            if (exited) {
+              errors.add('$updater: 更新器提前退出（exit=$exitCode）');
+              await _appendLaunchLog(plan.logPath, 'updater exited early exit=$exitCode');
               break;
             }
           } catch (_) {}
         }
-        if (errors.isNotEmpty) continue;
+        if (exited) continue;
         errors.add('$updater: 更新器启动超时（未写入启动日志）');
         await _appendLaunchLog(plan.logPath, 'updater handshake timeout');
       } catch (e) {
@@ -879,20 +886,7 @@ class UpdateService {
     }
   }
 
-  Future<bool> _processGone(int targetPid) async {
-    if (!Platform.isWindows) return true;
-    try {
-      final r = await Process.run(
-        'tasklist',
-        ['/FI', 'PID eq $targetPid', '/FO', 'CSV', '/NH'],
-        runInShell: false,
-      );
-      final out = (r.stdout ?? '').toString();
-      return !out.contains('"$targetPid"');
-    } catch (_) {
-      return false;
-    }
-  }
+  static final List<Process> _launchedUpdaters = <Process>[];
 
 }
 

@@ -207,7 +207,16 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE prevInstance, LPWSTR command
   (void)showCommand;
 
   Options opts;
-  if (!ParseArguments(opts)) return 1;
+  if (!ParseArguments(opts)) {
+    // 参数解析失败也要留下现场，便于排查（默认写到系统临时目录）
+    wchar_t tempDir[MAX_PATH];
+    const DWORD tempLen = GetTempPathW(MAX_PATH, tempDir);
+    if (tempLen > 0 && tempLen < MAX_PATH) {
+      std::wstring fallbackLog = std::wstring(tempDir, tempLen) + L"sqtaks_updater_parse_error.log";
+      WriteLog(fallbackLog, std::wstring(L"parse failed, cmdline=") + GetCommandLineW());
+    }
+    return 1;
+  }
   EnsureParentDirectory(opts.log);
   const std::wstring selfExe = GetSelfExePath();
   WriteLog(opts.log, L"updater started, version=" + opts.version +
