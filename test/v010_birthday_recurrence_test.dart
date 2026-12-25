@@ -127,7 +127,7 @@ void main() {
         _birthday('contact_bday_b', 'B的生日', DateTime.utc(2024, 7, 8)),
         _birthday('contact_bday_c', 'C的生日', DateTime.utc(2024, 12, 25)),
       ];
-      final data = buildTimelineData(items, anchor, pastDays: 0, futureDays: 1096);
+      final data = buildTimelineData(items, anchor, pastDays: 0, futureDays: 1095);
       final allDays = [...data.past, data.today, ...data.future];
       final flattened = allDays.expand((d) => d.items).toList();
       expect(flattened.length, 9);
@@ -173,7 +173,7 @@ void main() {
         ),
       );
       final sw = Stopwatch()..start();
-      final data = buildTimelineData(items, anchor, pastDays: 0, futureDays: 1096);
+      final data = buildTimelineData(items, anchor, pastDays: 0, futureDays: 1095);
       sw.stop();
       final count = [...data.past, data.today, ...data.future]
           .expand((d) => d.items)

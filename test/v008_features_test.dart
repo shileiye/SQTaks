@@ -509,6 +509,12 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(tester.takeException(), isNull);
+    // v0.1.0：统一同步状态横幅常驻，同步策略卡片位置下移，需滚动到可见
+    await tester.scrollUntilVisible(
+      find.text('同步策略'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('同步策略'), findsOneWidget);
     // v0.0.9：新增三方同步总线/后台同步卡片后，同步源卡片位于下方，需滚动到可见
     await tester.scrollUntilVisible(

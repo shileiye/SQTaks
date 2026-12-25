@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,9 @@ import '../sync/sync_status.dart';
 import '../sync/sync_status_store.dart';
 
 const String kSyncStatusChannel = 'com.magicschedule/sync_status';
+
+/// 单元测试 / widget 测试环境禁用跨进程轮询，避免 FakeAsync 下残留后台定时器。
+bool get _isFlutterTest => !kIsWeb && Platform.environment['FLUTTER_TEST'] == 'true';
 
 final dbProvider = Provider<AppDatabase>((ref) => AppDatabase.instance);
 
@@ -41,7 +45,7 @@ final syncStatusProvider =
 class SyncStatusNotifier extends StateNotifier<SyncStatus> {
   SyncStatusNotifier(this.store) : super(store.value) {
     store.addListener(_onStoreChanged);
-    unawaited(store.load());
+    if (!_isFlutterTest) unawaited(store.load());
   }
 
   final SyncStatusStore store;
@@ -60,6 +64,7 @@ class SyncStatusNotifier extends StateNotifier<SyncStatus> {
 /// 跨进程状态感知：周期性检查 SQLite 中的 sync_status.revision，
 /// 后台 isolate / SyncAdapter / 原生周期任务写入后 1 秒内即可反映到前台 UI。
 final syncStatusMonitorProvider = Provider<void>((ref) {
+  if (_isFlutterTest) return;
   final store = ref.read(syncStatusStoreProvider);
   unawaited(store.load());
   final timer = Timer.periodic(const Duration(seconds: 1), (_) {
