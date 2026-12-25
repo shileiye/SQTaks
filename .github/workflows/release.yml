@@ -105,10 +105,13 @@ jobs:
       - name: Report Android build errors
         if: failure() && steps.build_apk.outcome == 'failure'
         run: |
-          grep -nE "^e: |error:|Execution failed|What went wrong|Unresolved|Caused by|FAILURE:|> Task .* FAILED|Manifest merger|AAPT" /tmp/flutter_build_apk.log | head -30 | cut -c1-250 | while IFS= read -r line; do
+          grep -nE "e: |error:|error\b|Execution failed|What went wrong|Unresolved|Caused by|FAILURE:|> Task .* FAILED|Manifest merger|AAPT|Could not|requires|Attribute application" /tmp/flutter_build_apk.log | head -40 | cut -c1-280 | while IFS= read -r line; do
             echo "::error title=APK_BUILD::${line//$'\r'/}"
           done
-          tail -40 /tmp/flutter_build_apk.log | cut -c1-250 | while IFS= read -r line; do
+          grep -n -A12 "What went wrong" /tmp/flutter_build_apk.log | head -40 | cut -c1-280 | while IFS= read -r line; do
+            echo "::error title=APK_CTX::${line//$'\r'/}"
+          done
+          tail -60 /tmp/flutter_build_apk.log | cut -c1-280 | while IFS= read -r line; do
             echo "::error title=APK_TAIL::${line//$'\r'/}"
           done
       - name: Collect APK
