@@ -46,19 +46,15 @@ class NotificationService {
   static final NotificationService instance = NotificationService._();
   final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   bool _initialized = false;
+  bool _timeZoneReady = false;
+  bool _pluginReady = false;
 
   static const _channelId = 'magic_schedule_alarms';
   static const _channelIdHigh = 'magic_schedule_lockscreen';
 
   Future<void> init() async {
     if (_initialized) return;
-    tzdata.initializeTimeZones();
-    try {
-      final info = await FlutterTimezone.getLocalTimezone();
-      tz.setLocalLocation(tz.getLocation(info.identifier));
-    } catch (_) {
-      tz.setLocalLocation(tz.UTC);
-    }
+    await _ensureTimeZone();
     const android = AndroidInitializationSettings('@mipmap/ic_launcher');
     const darwin = DarwinInitializationSettings(
       requestAlertPermission: true,
@@ -86,6 +82,7 @@ class NotificationService {
       }
     });
     if (ok != true) debugPrint('Notification initialization reported false');
+    _pluginReady = true;
     if (!kIsWeb && Platform.isAndroid) {
       await _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
           ?.requestNotificationsPermission();
@@ -93,6 +90,52 @@ class NotificationService {
           ?.requestExactAlarmsPermission();
     }
     _initialized = true;
+  }
+
+  /// 时区数据库与本地时区是 isolate 局部状态。Workmanager 的 callbackDispatcher 运行在另一个
+  /// isolate，若未初始化就调用 zonedSchedule 会抛 `LateInitializationError: _local`，导致真机上
+  /// 后台提醒全部被跳过。这里提供幂等的轻量初始化（不弹权限框），供后台 isolate 与调度入口复用。
+  Future<void> initForBackground() async {
+    await _ensureTimeZone();
+    await _ensurePluginForBackground();
+  }
+
+  Future<void> _ensureTimeZone() async {
+    if (_timeZoneReady) return;
+    tzdata.initializeTimeZones();
+    try {
+      final info = await FlutterTimezone.getLocalTimezone();
+      tz.setLocalLocation(tz.getLocation(info.identifier));
+    } catch (_) {
+      try {
+        tz.setLocalLocation(tz.UTC);
+      } catch (_) {}
+    }
+    _timeZoneReady = true;
+  }
+
+  Future<void> _ensurePluginForBackground() async {
+    if (_pluginReady) return;
+    // 后台 isolate 不请求权限、不注册 Windows AUMID，避免隐式弹窗与无界面操作
+    const settings = InitializationSettings(
+      android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+      iOS: DarwinInitializationSettings(
+        requestAlertPermission: false,
+        requestBadgePermission: false,
+        requestSoundPermission: false,
+      ),
+      macOS: DarwinInitializationSettings(
+        requestAlertPermission: false,
+        requestBadgePermission: false,
+        requestSoundPermission: false,
+      ),
+    );
+    try {
+      await _plugin.initialize(settings);
+      _pluginReady = true;
+    } catch (e) {
+      debugPrint('Background notification plugin init skipped: $e');
+    }
   }
 
   /// Windows 未打包桌面应用必须注册带 AUMID 的开始菜单快捷方式，
@@ -126,6 +169,8 @@ class NotificationService {
   }
 
   Future<void> scheduleUpcomingAlarms() async {
+    // 任意调用路径（含后台 isolate）都先确保时区与插件已就绪
+    await initForBackground();
     final enabled = await AppDatabase.instance.getSetting('notifications_enabled', '1');
     if (enabled != '1') return;
     try {

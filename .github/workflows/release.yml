@@ -163,6 +163,9 @@ jobs:
 
             **数据升级**
             - SQLite schema v5 → v6 自动迁移：`calendars` 与 `address_books` 新增 `sort_order` 并按升级前展示顺序初始化，v4 及更早版本可直接升级到 v6
+
+            **真机验证修复**
+            - 修复 Android 后台周期任务在独立 isolate 中未初始化时区导致定时提醒全部被跳过的问题（后台 isolate 幂等初始化时区与通知插件，不触发权限弹窗）
           files: |
             dist/SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip
             dist/SQTaks-v${{ env.APP_VERSION }}-android.apk
