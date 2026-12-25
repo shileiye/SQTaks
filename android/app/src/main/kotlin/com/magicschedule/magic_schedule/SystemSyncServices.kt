@@ -1,6 +1,7 @@
 package com.magicschedule.magic_schedule
 
 import android.accounts.Account
+import android.app.Service
 import android.content.AbstractThreadedSyncAdapter
 import android.content.ContentProviderClient
 import android.content.Context
