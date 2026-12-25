@@ -472,8 +472,10 @@ class SystemAccountSyncService {
     }
     // 派生生日/纪念日：显式月日锚定，避免 ROM 对 2/29、31 号的 RRULE 漂移
     final rrule = derived && allDay && (i.rrule ?? '').toUpperCase().contains('YEARLY')
-        ? ContactScheduleSync.systemCalendarRRule(
-            DateTime.fromMillisecondsSinceEpoch(s!, isUtc: true))
+        ? ContactScheduleSync.systemCalendarRRule(ContactDate(
+            month: DateTime.fromMillisecondsSinceEpoch(s, isUtc: true).month,
+            day: DateTime.fromMillisecondsSinceEpoch(s, isUtc: true).day,
+          ))
         : (i.rrule ?? '');
     return {
       'uid': i.uid,
@@ -526,7 +528,9 @@ class SystemAccountSyncService {
     if (ContactScheduleSync.isGeneratedUid(uid) &&
         normalized.contains('FREQ=YEARLY')) {
       final d = DateTime.fromMillisecondsSinceEpoch(startMs, isUtc: true);
-      return ContactScheduleSync.systemCalendarRRule(d);
+      return ContactScheduleSync.systemCalendarRRule(
+        ContactDate(month: d.month, day: d.day),
+      );
     }
     return normalized.join(';');
   }

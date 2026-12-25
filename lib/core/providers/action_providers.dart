@@ -10,10 +10,8 @@ import '../models/schedule_item.dart';
 import '../notifications/notification_service.dart';
 import '../platform/system_account.dart';
 import '../sync/contact_schedule_sync.dart';
-import '../sync/sync_engine.dart';
 import 'data_providers.dart';
 import 'sync_controller.dart';
-import 'sync_providers.dart';
 
 /// 业务操作 Provider：本地立即落库并触发实时同步，所有动作统一刷新 syncRevisionProvider。
 final syncAccountActionsProvider = Provider<SyncAccountActions>((ref) => SyncAccountActions(ref));

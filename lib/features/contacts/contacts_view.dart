@@ -154,7 +154,6 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
     final cardAccounts = accounts.where((a) => a['protocol'] == 'carddav').toList();
     // v0.1.0：统一消费同步状态，避免各页面各自拼装最近同步时间
     final syncStatus = ref.watch(syncStatusProvider);
-    final lastSync = syncStatus.latestSuccessAt;
 
     return async.when(
       loading: () => const LoadingSkeleton(),
@@ -195,7 +194,7 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
           searchFocus: _searchFocus,
           query: _query,
           c: c,
-          lastSync: lastSync,
+          syncStatus: syncStatus,
           hasCardDav: cardAccounts.isNotEmpty,
           selectionMode: _selectionMode,
           selectedUids: _selectedUids,
@@ -284,7 +283,7 @@ class _ContactListPanel extends StatelessWidget {
   final FocusNode searchFocus;
   final String query;
   final ScheduleColors c;
-  final int? lastSync;
+  final SyncStatus syncStatus;
   final bool hasCardDav;
   final bool selectionMode;
   final Set<String> selectedUids;
@@ -313,7 +312,7 @@ class _ContactListPanel extends StatelessWidget {
     required this.searchFocus,
     required this.query,
     required this.c,
-    required this.lastSync,
+    required this.syncStatus,
     required this.hasCardDav,
     required this.selectionMode,
     required this.selectedUids,

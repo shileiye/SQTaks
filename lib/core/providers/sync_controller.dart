@@ -11,6 +11,7 @@ import '../sync/contact_schedule_sync.dart';
 import '../sync/sync_engine.dart';
 import '../sync/sync_hub.dart';
 import '../sync/sync_status.dart';
+import '../sync/sync_status_store.dart';
 import '../sync/system_account_sync.dart';
 import '../sync/system_contact_sync.dart';
 import 'data_providers.dart';

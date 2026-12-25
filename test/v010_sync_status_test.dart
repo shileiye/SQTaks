@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -150,7 +150,7 @@ void main() {
       store.sourceDone('system', name: '系统账号');
       store.finish(message: '同步完成');
 
-      await pumpWidget(
+      await tester.pumpWidget(
         ProviderScope(
           overrides: [syncStatusStoreProvider.overrideWithValue(store)],
           child: const MaterialApp(

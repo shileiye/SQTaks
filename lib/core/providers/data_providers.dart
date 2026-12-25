@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/app_database.dart';
 import '../models/contact.dart';
 import '../models/schedule_item.dart';
-import 'sync_providers.dart';
 
 /// 只读数据 Provider：业务数据与配置统一从 SQLite 读取，由 syncRevisionProvider 驱动刷新。
 final syncRevisionProvider = StateProvider<int>((ref) => 0);
