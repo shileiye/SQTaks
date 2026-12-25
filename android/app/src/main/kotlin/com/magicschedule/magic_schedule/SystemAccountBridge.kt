@@ -39,6 +39,7 @@ object SystemAccountBridge {
     const val DEFAULT_ACCOUNT_NAME = "神奇日程"
     const val CALENDAR_DISPLAY_NAME = "神奇日程"
     private const val BACKGROUND_SYNC_WORK = "sqtaks_periodic_sync"
+    private const val NATIVE_EVENT_UID_PREFIX = "sysacc_event_"
 
     private const val PREFS = "sqtaks_system_account"
     private const val KEY_CALENDAR_ID = "calendar_id"
@@ -916,6 +917,7 @@ object SystemAccountBridge {
         markSelfWrite()
         val resolver = ctx.contentResolver
         val existing = HashMap<String, Pair<Long, String>>() // uid -> (eventId, hash)
+        val byId = HashMap<Long, Pair<String, String>>() // providerId -> (uid, hash)
         try {
             resolver.query(
                 eventsSyncUri(account),
@@ -931,6 +933,7 @@ object SystemAccountBridge {
                     val id = c.getLong(0)
                     val uid = c.getString(1) ?: ""
                     val hash = c.getString(2) ?: ""
+                    byId[id] = Pair(uid, hash)
                     if (uid.isNotEmpty()) existing[uid] = Pair(id, hash)
                 }
             }
@@ -951,8 +954,33 @@ object SystemAccountBridge {
             val allDay = e["allDay"] == true
             val rrule = e["rrule"]?.toString()?.trim() ?: ""
             val hash = e["hash"]?.toString() ?: eventHash(title, desc, loc, startMs, endMs, allDay, rrule)
-            val prev = existing[uid]
-            if (prev != null && prev.second == hash) continue
+            var prev = existing[uid]
+            var adoptedId: Long? = null
+            // v0.0.9：系统日历直接新建的事件没有 SYNC_DATA1，拉取时本地 uid 派生为 sysacc_event_<providerId>；
+            // 推送时认领原事件行（写入 SYNC_DATA1/SYNC_DATA2），避免重复插入同一条事件。
+            if (prev == null && uid.startsWith(NATIVE_EVENT_UID_PREFIX)) {
+                val pid = uid.removePrefix(NATIVE_EVENT_UID_PREFIX).toLongOrNull()
+                val row = if (pid != null) byId[pid] else null
+                if (pid != null && row != null && (row.first.isEmpty() || row.first == uid)) {
+                    prev = Pair(pid, row.second)
+                    adoptedId = pid
+                }
+            }
+            if (prev != null && prev.second == hash) {
+                if (adoptedId != null) {
+                    try {
+                        val cv = ContentValues().apply {
+                            put(CalendarContract.Events.SYNC_DATA1, uid)
+                            put(CalendarContract.Events.SYNC_DATA2, hash)
+                        }
+                        resolver.update(
+                            ContentUris.withAppendedId(eventsSyncUri(account), adoptedId), cv, null, null
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
+                continue
+            }
             val values = ContentValues().apply {
                 put(CalendarContract.Events.CALENDAR_ID, calId)
                 put(CalendarContract.Events.TITLE, title)

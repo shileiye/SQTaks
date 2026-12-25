@@ -377,6 +377,13 @@ class _SystemAccountCardState extends ConsumerState<_SystemAccountCard> {
 
   @override
   Widget build(BuildContext context) {
+    // v0.0.9：系统侧数据在后台/同步总线完成后刷新数量与诊断，不再停留在首次打开时的快照
+    ref.listen<int>(syncRevisionProvider, (prev, next) {
+      if (prev != next) _loadStatus();
+    });
+    ref.listen<SyncState>(syncControllerProvider, (prev, next) {
+      if (prev?.lastRun != next.lastRun) _loadStatus();
+    });
     final c = widget.c;
     final mobile = widget.mobile;
     final st = _status;

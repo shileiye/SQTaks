@@ -16,7 +16,7 @@ concurrency:
 env:
   FLUTTER_VERSION: '3.50.4'
   APP_VERSION: '0.0.9'
-  APP_BUILD: '9'
+  APP_BUILD: '10'
 
 jobs:
   test:
