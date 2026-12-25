@@ -78,7 +78,7 @@ class _CalendarListsDialogState extends ConsumerState<_CalendarListsDialog> {
                         Text('日历清单管理',
                             style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: c.text)),
                         const SizedBox(height: 3),
-                        Text('修改立即生效；CalDAV 清单会实时同步到服务端，多端保持一致',
+                        Text('长按整行或左侧把手拖动调整顺序；修改立即生效，CalDAV 清单会实时同步到服务端',
                             style: TextStyle(fontSize: 11, color: c.textSub)),
                       ],
                     ),
@@ -103,39 +103,59 @@ class _CalendarListsDialogState extends ConsumerState<_CalendarListsDialog> {
                   child: Text(_error!, style: TextStyle(fontSize: 11, color: c.danger)),
                 ),
               ),
-            Flexible(
-              child: ListView(
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-                children: [
-                  if (cals.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 24),
-                      child: EmptyState(
-                        title: '还没有日历清单',
-                        subtitle: '新建本地清单，或同步到已有 CalDAV 账户',
-                        onAction: () => _createList(context, ref, calDavAccounts),
-                        actionLabel: '新建清单',
+            if (cals.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24),
+                child: EmptyState(
+                  title: '还没有日历清单',
+                  subtitle: '新建本地清单，或同步到已有 CalDAV 账户',
+                  onAction: () => _createList(context, ref, calDavAccounts),
+                  actionLabel: '新建清单',
+                ),
+              )
+            else
+              Flexible(
+                child: ReorderableListView.builder(
+                  key: const Key('calendar-lists-reorder'),
+                  shrinkWrap: true,
+                  buildDefaultDragHandles: false,
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                  itemCount: cals.length,
+                  proxyDecorator: (child, index, animation) => Material(
+                    color: Colors.transparent,
+                    elevation: 4,
+                    borderRadius: BorderRadius.circular(10),
+                    child: child,
+                  ),
+                  onReorderItem: (oldIndex, newIndex) {
+                    final ids = cals.map((e) => e['id'] as String).toList();
+                    final moved = ids.removeAt(oldIndex);
+                    ids.insert(newIndex, moved);
+                    _run(() => ref.read(calendarActionsProvider).reorder(ids));
+                  },
+                  itemBuilder: (context, index) {
+                    final cal = cals[index];
+                    return ReorderableDelayedDragStartListener(
+                      key: ValueKey('cal-row-${cal['id']}'),
+                      index: index,
+                      child: _CalendarRow(
+                        cal: cal,
+                        accounts: accounts,
+                        c: c,
+                        onToggleVisible: (v) => _run(() =>
+                            ref.read(calendarActionsProvider).toggleVisible(cal['id'] as String, v)),
+                        onRename: () => _renameList(context, ref, cal),
+                        onAlias: isRemoteCal(cal) ? () => _aliasList(context, ref, cal) : null,
+                        onRecolor: (hex) {
+                          if (hex == null) return;
+                          _run(() => ref.read(calendarActionsProvider).recolor(cal['id'] as String, hex));
+                        },
+                        onDelete: () => _deleteList(context, ref, cal),
                       ),
-                    ),
-                  for (final cal in cals)
-                    _CalendarRow(
-                      cal: cal,
-                      accounts: accounts,
-                      c: c,
-                      onToggleVisible: (v) => _run(() =>
-                          ref.read(calendarActionsProvider).toggleVisible(cal['id'] as String, v)),
-                      onRename: () => _renameList(context, ref, cal),
-                      onAlias: isRemoteCal(cal) ? () => _aliasList(context, ref, cal) : null,
-                      onRecolor: (hex) {
-                        if (hex == null) return;
-                        _run(() => ref.read(calendarActionsProvider).recolor(cal['id'] as String, hex));
-                      },
-                      onDelete: () => _deleteList(context, ref, cal),
-                    ),
-                ],
+                    );
+                  },
+                ),
               ),
-            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
               child: Wrap(
@@ -163,74 +183,38 @@ class _CalendarListsDialogState extends ConsumerState<_CalendarListsDialog> {
   }
 
   Future<void> _renameList(BuildContext context, WidgetRef ref, Map<String, Object?> cal) async {
-    final controller = TextEditingController(text: cal['name'] as String? ?? '');
-    final ok = await showDialog<bool>(
+    final oldName = cal['name'] as String? ?? '';
+    final name = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('重命名清单'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(labelText: '清单名称'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
-        ],
+      builder: (_) => TextPromptDialog(
+        title: '重命名清单',
+        label: '清单名称',
+        initialValue: oldName,
+        maxLength: 40,
+        requiredMessage: '清单名称不能为空',
       ),
     );
-    final name = controller.text.trim();
-    controller.dispose();
-    if (ok != true || name.isEmpty) return;
-    final oldName = cal['name'] as String? ?? '';
-    if (name == oldName) return;
+    if (name == null || name.isEmpty || name == oldName) return;
     await _run(() => ref.read(calendarActionsProvider).rename(cal['id'] as String, name, oldName));
   }
 
   Future<void> _aliasList(BuildContext context, WidgetRef ref, Map<String, Object?> cal) async {
     final current = (cal['alias'] as String?) ?? '';
-    final controller = TextEditingController(text: current);
-    final ok = await showDialog<Object?>(
+    final value = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('设置清单别名'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('原名称：${cal['name'] ?? ''}',
-                style: TextStyle(fontSize: 11, color: colorsOf(ctx).textSub)),
-            const SizedBox(height: 8),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: '别名（留空恢复原名称）',
-                hintText: '如：家庭、工作',
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text('别名仅影响本机显示，不会修改服务端清单名称。',
-                style: TextStyle(fontSize: 10, color: colorsOf(ctx).textSub)),
-          ],
-        ),
-        actions: [
-          if (current.isNotEmpty)
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('清除别名'),
-            ),
-          TextButton(onPressed: () => Navigator.pop(ctx, null), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
-        ],
+      builder: (_) => TextPromptDialog(
+        title: '设置清单别名',
+        description: '原名称：${cal['name'] ?? ''}',
+        label: '别名（留空恢复原名称）',
+        hintText: '如：家庭、工作',
+        helperText: '别名仅影响本机显示，不会修改服务端清单名称。',
+        initialValue: current,
+        allowClear: true,
       ),
     );
-    final value = controller.text.trim();
-    controller.dispose();
-    if (ok == null) return;
-    final next = ok == false ? '' : value;
-    if (next == current) return;
-    await _run(() => ref.read(calendarActionsProvider).setAlias(cal['id'] as String, next));
+    if (value == null) return;
+    if (value == current) return;
+    await _run(() => ref.read(calendarActionsProvider).setAlias(cal['id'] as String, value));
   }
 
   Future<void> _deleteList(BuildContext context, WidgetRef ref, Map<String, Object?> cal) async {
@@ -327,6 +311,10 @@ class _CalendarRow extends StatelessWidget {
       ),
       child: Row(
         children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 2),
+            child: Icon(Icons.drag_indicator, size: 16, color: c.textSub),
+          ),
           PopupMenuButton<String>(
             tooltip: '修改颜色',
             onSelected: onRecolor,
@@ -436,104 +424,151 @@ bool isRemoteCal(Map<String, Object?> cal) => cal['source_type'] == 'caldav';
 
 Future<void> _createList(BuildContext context, WidgetRef ref,
     List<Map<String, Object?>> calDavAccounts, {bool preferRemote = false}) async {
-  final nameCtrl = TextEditingController();
-  var color = kCalendarPalette.first;
-  String? accountId = preferRemote && calDavAccounts.isNotEmpty
-      ? calDavAccounts.first['id'] as String?
-      : null;
-  final ok = await showDialog<bool>(
+  final result = await showDialog<_NewCalendarResult>(
     context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setState) {
-        final c = colorsOf(ctx);
-        return AlertDialog(
-          title: const Text('新建日历清单'),
-          content: SizedBox(
-            width: 420,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: nameCtrl,
-                    autofocus: true,
-                    decoration: const InputDecoration(labelText: '清单名称', hintText: '如：工作日程'),
-                  ),
-                  const SizedBox(height: 14),
-                  Text('颜色', style: TextStyle(fontSize: 11, color: c.textSub)),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final hex in kCalendarPalette)
-                        InkWell(
-                          onTap: () => setState(() => color = hex),
-                          borderRadius: BorderRadius.circular(100),
-                          child: Container(
-                            width: 26,
-                            height: 26,
-                            decoration: BoxDecoration(
-                              color: _hex(hex),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: color == hex ? c.text : Colors.transparent,
-                                width: 2,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  if (calDavAccounts.isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    Text('同步位置', style: TextStyle(fontSize: 11, color: c.textSub)),
-                    const SizedBox(height: 6),
-                    DropdownButtonFormField<String?>(
-                      initialValue: accountId,
-                      isExpanded: true,
-                      style: TextStyle(fontSize: 12, color: c.text),
-                      items: [
-                        const DropdownMenuItem<String?>(value: null, child: Text('仅本地（不同步）')),
-                        for (final a in calDavAccounts)
-                          DropdownMenuItem<String?>(
-                            value: a['id'] as String?,
-                            child: Text('CalDAV · ${a['display_name']}'),
-                          ),
-                      ],
-                      onChanged: (v) => setState(() => accountId = v),
-                    ),
-                    const SizedBox(height: 4),
-                    Text('选 CalDAV 将在服务端创建日历集合并实时同步；否则仅保存在本机 SQLite。',
-                        style: TextStyle(fontSize: 10, color: c.textSub)),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('创建'),
-            ),
-          ],
-        );
-      },
+    builder: (_) => _CreateCalendarDialog(
+      calDavAccounts: calDavAccounts,
+      preferRemote: preferRemote,
     ),
   );
-  final name = nameCtrl.text.trim();
-  final account = accountId == null
+  if (result == null) return;
+  final account = result.accountId == null
       ? null
-      : calDavAccounts.where((a) => a['id'] == accountId).firstOrNull;
-  nameCtrl.dispose();
-  if (ok != true || name.isEmpty) return;
+      : calDavAccounts.where((a) => a['id'] == result.accountId).firstOrNull;
   await ref.read(calendarActionsProvider).create(
-        name: name,
-        colorHex: color,
+        name: result.name,
+        colorHex: result.colorHex,
         syncAccount: account,
       );
+}
+
+class _NewCalendarResult {
+  final String name;
+  final String colorHex;
+  final String? accountId;
+  const _NewCalendarResult(this.name, this.colorHex, this.accountId);
+}
+
+class _CreateCalendarDialog extends StatefulWidget {
+  final List<Map<String, Object?>> calDavAccounts;
+  final bool preferRemote;
+  const _CreateCalendarDialog({required this.calDavAccounts, required this.preferRemote});
+
+  @override
+  State<_CreateCalendarDialog> createState() => _CreateCalendarDialogState();
+}
+
+class _CreateCalendarDialogState extends State<_CreateCalendarDialog> {
+  final TextEditingController _nameCtrl = TextEditingController();
+  String _color = kCalendarPalette.first;
+  String? _accountId;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _accountId = widget.preferRemote && widget.calDavAccounts.isNotEmpty
+        ? widget.calDavAccounts.first['id'] as String?
+        : null;
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colorsOf(context);
+    return AlertDialog(
+      title: const Text('新建日历清单'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                key: const Key('new-list-name'),
+                controller: _nameCtrl,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: '清单名称',
+                  hintText: '如：工作日程',
+                  errorText: _error,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text('颜色', style: TextStyle(fontSize: 11, color: c.textSub)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final hex in kCalendarPalette)
+                    InkWell(
+                      onTap: () => setState(() => _color = hex),
+                      borderRadius: BorderRadius.circular(100),
+                      child: Container(
+                        width: 26,
+                        height: 26,
+                        decoration: BoxDecoration(
+                          color: _hex(hex),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: _color == hex ? c.text : Colors.transparent,
+                            width: 2,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              if (widget.calDavAccounts.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Text('同步位置', style: TextStyle(fontSize: 11, color: c.textSub)),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<String?>(
+                  initialValue: _accountId,
+                  isExpanded: true,
+                  style: TextStyle(fontSize: 12, color: c.text),
+                  items: [
+                    const DropdownMenuItem<String?>(value: null, child: Text('仅本地（不同步）')),
+                    for (final a in widget.calDavAccounts)
+                      DropdownMenuItem<String?>(
+                        value: a['id'] as String?,
+                        child: Text('CalDAV · ${a['display_name']}'),
+                      ),
+                  ],
+                  onChanged: (v) => setState(() => _accountId = v),
+                ),
+                const SizedBox(height: 4),
+                Text('选 CalDAV 将在服务端创建日历集合并实时同步；否则仅保存在本机 SQLite。',
+                    style: TextStyle(fontSize: 10, color: c.textSub)),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        FilledButton(
+          key: const Key('new-list-save'),
+          onPressed: () {
+            final v = _nameCtrl.text.trim();
+            if (v.isEmpty) {
+              setState(() => _error = '清单名称不能为空');
+              return;
+            }
+            Navigator.pop(context, _NewCalendarResult(v, _color, _accountId));
+          },
+          child: const Text('创建'),
+        ),
+      ],
+    );
+  }
 }
 
 Color _hex(String? hex) {

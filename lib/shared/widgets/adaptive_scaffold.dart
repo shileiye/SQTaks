@@ -3,7 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/update/app_version.dart';
+import '../../core/update/update_controller.dart';
 import '../../features/calendars/calendar_lists_dialog.dart';
+import '../../features/settings/update_dialog.dart';
 import 'common.dart';
 
 enum AppView { calendar, contacts, agenda, tasks, timeline, sync, settings }
@@ -163,8 +166,9 @@ class AdaptiveScaffold extends ConsumerWidget {
                       if (!isPad) ...[
                         const SizedBox(width: 10),
                         Expanded(child: Text('神奇日程', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: c.text))),
-                        Text('v0.0.6', style: TextStyle(fontSize: 10, color: c.textSub)),
-                      ],
+                        _SidebarUpgrade(c: c, compact: false),
+                      ] else
+                        _SidebarUpgrade(c: c, compact: true),
                     ],
                   ),
                   const SizedBox(height: 18),
@@ -191,8 +195,6 @@ class AdaptiveScaffold extends ConsumerWidget {
                     ),
                   const SizedBox(height: 8),
                   Expanded(child: _CalendarLegend(c: c, compact: isPad)),
-                  const SizedBox(height: 8),
-                  _SyncBadge(c: c, compact: isPad, state: syncState, lastSyncAt: latestSync),
                 ],
               ),
             ),
@@ -208,7 +210,7 @@ class AdaptiveScaffold extends ConsumerWidget {
                     children: [
                       Text(title, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: c.text)),
                       const SizedBox(width: 12),
-                      if (view != AppView.timeline) ...[
+                      if (view != AppView.timeline && view != AppView.sync && view != AppView.settings) ...[
                         _ArrowButton(icon: Icons.chevron_left, color: c.textSub, onTap: onPrev),
                         if (onToday != null)
                           TextButton(onPressed: onToday, child: Text('今天', style: TextStyle(color: c.primary))),
@@ -225,7 +227,10 @@ class AdaptiveScaffold extends ConsumerWidget {
                         ),
                       ],
                       const Spacer(),
-                      if (onSearchChanged != null && view != AppView.contacts)
+                      if (onSearchChanged != null &&
+                          view != AppView.contacts &&
+                          view != AppView.sync &&
+                          view != AppView.settings)
                         _SearchField(
                           width: isPad ? 150 : 210,
                           textColor: c.text,
@@ -447,58 +452,76 @@ class _CalendarLegend extends ConsumerWidget {
                   padding: const EdgeInsets.only(top: 6),
                   child: Text('暂无日历清单', style: TextStyle(fontSize: 11, color: c.textSub)),
                 )
-              : Scrollbar(
-                  child: ListView.builder(
-                    key: const Key('calendar-legend-list'),
-                    padding: EdgeInsets.zero,
-                    primary: false,
-                    itemExtent: 30,
-                    itemCount: cals.length,
-                    itemBuilder: (context, index) {
-                      final cal = cals[index];
-                      final visible = (cal['visible'] as int? ?? 1) == 1;
-                      final isTask = cal['kind'] == 'task';
-                      return InkWell(
+              : ReorderableListView.builder(
+                  key: const Key('calendar-legend-list'),
+                  padding: EdgeInsets.zero,
+                  buildDefaultDragHandles: false,
+                  itemCount: cals.length,
+                  proxyDecorator: (child, index, animation) => Material(
+                    color: c.sidebar,
+                    elevation: 4,
+                    borderRadius: BorderRadius.circular(8),
+                    child: child,
+                  ),
+                  onReorderItem: (oldIndex, newIndex) {
+                    final ids = cals.map((e) => e['id'] as String).toList();
+                    final moved = ids.removeAt(oldIndex);
+                    ids.insert(newIndex, moved);
+                    ref.read(calendarActionsProvider).reorder(ids);
+                  },
+                  itemBuilder: (context, index) {
+                    final cal = cals[index];
+                    final visible = (cal['visible'] as int? ?? 1) == 1;
+                    final isTask = cal['kind'] == 'task';
+                    return ReorderableDelayedDragStartListener(
+                      key: ValueKey('legend-${cal['id']}'),
+                      index: index,
+                      child: InkWell(
                         borderRadius: BorderRadius.circular(6),
                         onTap: () => ref
                             .read(calendarActionsProvider)
                             .toggleVisible(cal['id'] as String, !visible),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 10,
-                              height: 10,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: c.calendarColor(cal['color_hex'] as String?, 0),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            if (isTask) ...[
-                              Icon(Icons.checklist, size: 11, color: c.textSub),
-                              const SizedBox(width: 3),
-                            ],
-                            Expanded(
-                              child: Text(
-                                calendarDisplayName(cal),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: visible ? c.text : c.textSub,
-                                  decoration: visible ? null : TextDecoration.lineThrough,
+                        child: SizedBox(
+                          height: 30,
+                          child: Row(
+                            children: [
+                              Icon(Icons.drag_indicator, size: 13, color: c.divider),
+                              const SizedBox(width: 2),
+                              Container(
+                                width: 10,
+                                height: 10,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: c.calendarColor(cal['color_hex'] as String?, 0),
                                 ),
                               ),
-                            ),
-                            if (visible)
-                              Icon(Icons.check, size: 13, color: c.success)
-                            else
-                              Icon(Icons.circle_outlined, size: 11, color: c.divider),
-                          ],
+                              const SizedBox(width: 7),
+                              if (isTask) ...[
+                                Icon(Icons.checklist, size: 11, color: c.textSub),
+                                const SizedBox(width: 3),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  calendarDisplayName(cal),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: visible ? c.text : c.textSub,
+                                    decoration: visible ? null : TextDecoration.lineThrough,
+                                  ),
+                                ),
+                              ),
+                              if (visible)
+                                Icon(Icons.check, size: 13, color: c.success)
+                              else
+                                Icon(Icons.circle_outlined, size: 11, color: c.divider),
+                            ],
+                          ),
                         ),
-                      );
-                    },
-                  ),
+                      ),
+                    );
+                  },
                 ),
         ),
       ],
@@ -506,32 +529,72 @@ class _CalendarLegend extends ConsumerWidget {
   }
 }
 
-class _SyncBadge extends StatelessWidget {
+
+/// 侧栏版本号与升级图标：检测到可用新版本（或正在下载/待安装）时在版本号后显示升级图标，
+/// 点击弹出「软件更新」弹窗查看更新内容并下载安装。
+class _SidebarUpgrade extends ConsumerWidget {
   final ScheduleColors c;
   final bool compact;
-  final SyncState state;
-  final int? lastSyncAt;
-  const _SyncBadge({required this.c, required this.compact, required this.state, required this.lastSyncAt});
+  const _SidebarUpgrade({required this.c, required this.compact});
+
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(8)),
-        child: Row(
-          children: [
-            Icon(state.running ? Icons.sync : Icons.cloud_done_outlined,
-                size: 14, color: state.running ? c.warning : c.success),
-            if (!compact) ...[
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  lastSyncAt == null ? '本地 SQLite · 同步就绪' : '上次成功同步 ${formatLastSyncTime(lastSyncAt)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 10, color: c.textSub),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final info = ref.watch(appInfoProvider).value;
+    final state = ref.watch(updateControllerProvider);
+    final version = info?.version ?? kAppFallbackVersion;
+    final showIcon = state.phase == UpdatePhase.available ||
+        state.phase == UpdatePhase.downloading ||
+        state.phase == UpdatePhase.verifying ||
+        state.phase == UpdatePhase.readyToInstall ||
+        state.phase == UpdatePhase.permissionRequired;
+    final releaseVersion = state.release?.version.toString();
+    final tooltip = releaseVersion != null && releaseVersion.isNotEmpty
+        ? '发现新版本 v$releaseVersion，点击查看更新'
+        : '查看软件更新';
+    final button = InkWell(
+      key: const Key('sidebar-update-button'),
+      borderRadius: BorderRadius.circular(100),
+      onTap: () => showUpdateDialog(context),
+      child: Tooltip(
+        message: tooltip,
+        child: Container(
+          width: 22,
+          height: 22,
+          decoration: BoxDecoration(
+            color: c.primary.withValues(alpha: 0.12),
+            shape: BoxShape.circle,
+          ),
+          child: Stack(
+            clipBehavior: Clip.none,
+            alignment: Alignment.center,
+            children: [
+              Icon(Icons.system_update_alt, size: 13, color: c.primary),
+              Positioned(
+                top: -1,
+                right: -1,
+                child: Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(color: c.danger, shape: BoxShape.circle),
                 ),
               ),
             ],
-          ],
+          ),
         ),
-      );
+      ),
+    );
+    if (compact) {
+      return showIcon ? button : const SizedBox.shrink();
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('v$version', style: TextStyle(fontSize: 10, color: c.textSub)),
+        if (showIcon) ...[
+          const SizedBox(width: 4),
+          button,
+        ],
+      ],
+    );
+  }
 }

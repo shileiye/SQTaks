@@ -50,8 +50,20 @@ final weekStartProvider = FutureProvider<int>((ref) async =>
     int.tryParse(await AppDatabase.instance.getSetting('week_start', '1')) ?? 1);
 
 final calendarsProvider = FutureProvider<List<Map<String, Object?>>>((ref) async {
-  ref.watch(syncRevisionProvider);
   return AppDatabase.instance.getCalendars();
+});
+
+/// 数据刷新桥接：内容 revision 变化时通过 invalidate（refresh 语义）刷新数据 Provider，
+/// 保留旧值直到新数据返回，避免整页回退到骨架屏打断用户操作。
+final dataRefreshBridgeProvider = Provider<void>((ref) {
+  ref.listen<int>(syncRevisionProvider, (prev, next) {
+    if (prev == next) return;
+    ref.invalidate(calendarsProvider);
+    ref.invalidate(itemsProvider);
+    ref.invalidate(contactsProvider);
+    ref.invalidate(addressBooksProvider);
+    ref.invalidate(syncAccountsProvider);
+  });
 });
 
 final visibleCalendarIdsProvider = Provider<List<String>>((ref) {
@@ -60,25 +72,56 @@ final visibleCalendarIdsProvider = Provider<List<String>>((ref) {
 });
 
 final itemsProvider = FutureProvider<List<ScheduleItem>>((ref) async {
-  ref.watch(syncRevisionProvider);
   return AppDatabase.instance.getItems();
 });
 
 final contactsProvider = FutureProvider<List<Contact>>((ref) async {
-  ref.watch(syncRevisionProvider);
   return AppDatabase.instance.getContacts();
 });
 
-/// 通讯录（本地 / 系统 / CardDAV 地址簿）列表，含别名与只读标记。
+/// 通讯录（本地 / 系统 / CardDAV 地址簿）列表，含别名、只读标记与启用状态。
 final addressBooksProvider = FutureProvider<List<Map<String, Object?>>>((ref) async {
-  ref.watch(syncRevisionProvider);
   return AppDatabase.instance.getAddressBooks();
 });
 
+/// 可见通讯录：已禁用的远程通讯录不同步、不显示（仅在同步中心管理开关）。
+final visibleAddressBooksProvider = Provider<List<Map<String, Object?>>>((ref) {
+  final books = ref.watch(addressBooksProvider).value ?? const <Map<String, Object?>>[];
+  return books.where((b) => (b['enabled'] as int? ?? 1) == 1).toList();
+});
+
+/// 可见联系人：仅属于已禁用通讯录的联系人不显示；仍属于任一启用通讯录（或无归属）的正常显示。
+final visibleContactsProvider = Provider<List<Contact>>((ref) {
+  final contacts = ref.watch(contactsProvider).value ?? const <Contact>[];
+  final books = ref.watch(addressBooksProvider).value;
+  if (books == null) return contacts;
+  final enabled = books
+      .where((b) => (b['enabled'] as int? ?? 1) == 1)
+      .map((b) => b['id'] as String)
+      .toSet();
+  return contacts.where((c) => c.bookIds.isEmpty || c.bookIds.any(enabled.contains)).toList();
+});
+
 final syncAccountsProvider = FutureProvider<List<Map<String, Object?>>>((ref) async {
-  ref.watch(syncRevisionProvider);
   return AppDatabase.instance.getSyncAccounts();
 });
+
+/// 同步源管理动作（当前仅重命名显示名，不改地址与密钥）。
+final syncAccountActionsProvider = Provider<SyncAccountActions>((ref) => SyncAccountActions(ref));
+
+class SyncAccountActions {
+  final Ref ref;
+  SyncAccountActions(this.ref);
+
+  Future<bool> rename(String id, String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return false;
+    final value = trimmed.length > 40 ? trimmed.substring(0, 40) : trimmed;
+    await AppDatabase.instance.updateSyncAccountName(id, value);
+    ref.read(syncRevisionProvider.notifier).state++;
+    return true;
+  }
+}
 
 /// 同步操作控制器：串行执行、实时防抖同步并刷新相关 Provider。
 final syncControllerProvider = NotifierProvider<SyncController, SyncState>(SyncController.new);
@@ -103,9 +146,20 @@ class SyncController extends Notifier<SyncState> {
     return const SyncState();
   }
 
-  void _invalidateAll() {
-    ref.read(syncRevisionProvider.notifier).state++;
+  /// 同步完成后的局部刷新：同步源时间/错误/日历与通讯录的最近同步时间静默刷新；
+  /// 只有远端变更真正落到本地（拉取 / 合并 / 冲突副本）才递增内容 revision 刷新业务列表，
+  /// 仅推送成功不触发列表重载，避免打断正在进行的操作。
+  void _refreshAfterSync(bool localDataChanged) {
+    ref.invalidate(syncAccountsProvider);
+    ref.invalidate(calendarsProvider);
+    ref.invalidate(addressBooksProvider);
+    if (localDataChanged) {
+      ref.read(syncRevisionProvider.notifier).state++;
+    }
   }
+
+  bool _hasLocalChanges(SyncResult r) =>
+      r.pulled > 0 || r.conflicts > 0 || r.merged > 0;
 
   /// 增删改实时同步：本地落库并刷新界面后排队。
   /// - 实时同步模式：防抖 300ms 推送全部远端同步源；
@@ -149,6 +203,7 @@ class SyncController extends Notifier<SyncState> {
     state = SyncState(running: true, message: '正在实时同步…', lastRun: state.lastRun);
     final engine = ref.read(syncEngineProvider);
     final messages = <String>[];
+    var localChanged = false;
     try {
       await _drainPreTasks(messages);
       final accounts = await AppDatabase.instance.getSyncAccounts();
@@ -157,6 +212,7 @@ class SyncController extends Notifier<SyncState> {
         final protocol = acc['protocol'] as String? ?? '';
         if (protocol == 'native') continue;
         final r = await engine.syncAccount(acc);
+        if (_hasLocalChanges(r)) localChanged = true;
         messages.add(r.toString());
       }
     } catch (e) {
@@ -169,7 +225,7 @@ class SyncController extends Notifier<SyncState> {
         message: messages.isEmpty ? null : messages.join('\n'),
         lastRun: DateTime.now(),
       );
-      _invalidateAll();
+      _refreshAfterSync(localChanged);
       unawaited(NotificationService.instance.scheduleUpcomingAlarms());
       if (_realtimeAgain) {
         _realtimeAgain = false;
@@ -193,14 +249,16 @@ class SyncController extends Notifier<SyncState> {
     _syncing = true;
     state = SyncState(running: true, message: '正在同步…', lastRun: state.lastRun);
     final messages = <String>[];
+    var localChanged = false;
     try {
       await _drainPreTasks(messages);
       final result = await ref.read(syncEngineProvider).syncAll();
+      localChanged = _hasLocalChanges(result);
       messages.add(result.toString());
       state = SyncState(running: false, message: messages.join('\n'), lastRun: DateTime.now());
     } finally {
       _syncing = false;
-      _invalidateAll();
+      _refreshAfterSync(localChanged);
       unawaited(NotificationService.instance.scheduleUpcomingAlarms());
     }
   }
@@ -220,12 +278,14 @@ class SyncController extends Notifier<SyncState> {
     _syncing = true;
     state = SyncState(
         running: true, message: '正在同步 ${account['display_name']}…', lastRun: state.lastRun);
+    var localChanged = false;
     try {
       final result = await ref.read(syncEngineProvider).syncAccount(account);
+      localChanged = _hasLocalChanges(result);
       state = SyncState(running: false, message: result.toString(), lastRun: DateTime.now());
     } finally {
       _syncing = false;
-      _invalidateAll();
+      _refreshAfterSync(localChanged);
       unawaited(NotificationService.instance.scheduleUpcomingAlarms());
     }
   }
@@ -307,6 +367,7 @@ class CalendarActions {
       'visible': 1,
       'sync_enabled': 1,
       'last_synced_at': syncAccount == null ? now : null,
+      'sort_order': await AppDatabase.instance.nextCalendarSortOrder(),
     });
     _refresh();
     if (syncAccount != null) {
@@ -348,6 +409,12 @@ class CalendarActions {
     _refresh();
     final cal = await AppDatabase.instance.getCalendar(id);
     await _propagateMeta(cal);
+  }
+
+  /// 长按拖动排序：按传入顺序持久化日历清单 sort_order（仅影响本机展示顺序）。
+  Future<void> reorder(List<String> orderedIds) async {
+    await AppDatabase.instance.reorderCalendars(orderedIds);
+    _refresh();
   }
 
   /// 设置本地别名（仅影响本机展示，不改动远端 displayname）；传空清除别名。
@@ -413,20 +480,64 @@ class ContactActions {
     ref.read(syncRevisionProvider.notifier).state++;
   }
 
-  Future<void> save(Contact contact) async {
-    final isNew = contact.id == null;
+  /// 保存联系人。[bookIds] 非空时同时精确设置其所属通讯录（编辑/新建弹窗使用）：
+  /// - 仅接受启用中的可写通讯录（本地新建通讯录与可写 CardDAV）；系统通讯录、只读或已禁用的远程通讯录保持原归属不被移除；
+  /// - 目标集合为空时回落到本地通讯录；取消勾选的远程通讯录会从远端删除该 vCard。
+  Future<void> save(Contact contact, {Set<String>? bookIds}) async {
+    final existing = await AppDatabase.instance.getContactByUid(contact.uid);
+    final isNew = existing == null;
     final toSave = isNew
         ? contact
         : contact.copyWith(updatedAt: DateTime.now().toUtc());
     await AppDatabase.instance.saveContact(toSave);
-    if (isNew) {
-      // 新建联系人默认归属「本地通讯录」，可再同步到其它本地/远程通讯录
-      await AppDatabase.instance.addContactToBook(toSave.uid, AddressBook.localDefaultId);
+    final uid = toSave.uid;
+    var membershipsChanged = false;
+    final removedBooks = <String>{};
+    if (isNew || bookIds != null) {
+      final current = isNew
+          ? <String>{}
+          : (await AppDatabase.instance.getContactBookIds(uid)).toSet();
+      if (bookIds == null) {
+        // 新建联系人默认归属「本地通讯录」，可再同步到其它本地/远程通讯录
+        await AppDatabase.instance.addContactToBook(uid, AddressBook.localDefaultId);
+        membershipsChanged = true;
+      } else {
+        final books = await AppDatabase.instance.getAddressBooks();
+        final target = <String>{};
+        for (final b in books) {
+          final id = b['id'] as String;
+          final isRemote = b['kind'] == 'carddav';
+          final readOnly = isRemote && (b['read_only'] as int? ?? 0) == 1;
+          final enabled = (b['enabled'] as int? ?? 1) == 1;
+          final isSystem = b['kind'] == 'system';
+          if (bookIds.contains(id) && enabled && !readOnly && !isSystem) {
+            target.add(id);
+          } else if (current.contains(id) && (isSystem || readOnly || (isRemote && !enabled))) {
+            // 不可在此处调整的归属：沿用原状态，避免误移除
+            target.add(id);
+          }
+        }
+        if (target.isEmpty) target.add(AddressBook.localDefaultId);
+        final removed = current.difference(target);
+        final added = target.difference(current);
+        if (removed.isNotEmpty || added.isNotEmpty) {
+          await AppDatabase.instance.setContactBooks(uid, target);
+          membershipsChanged = true;
+          removedBooks.addAll(removed);
+        }
+      }
     }
     await ContactScheduleSync.reconcile();
     _refresh();
     await NotificationService.instance.scheduleUpcomingAlarms();
-    ref.read(syncControllerProvider.notifier).triggerRealtime();
+    if (removedBooks.isNotEmpty) {
+      unawaited(_removeFromRemoteBooks(uid, removedBooks));
+    }
+    if (membershipsChanged) {
+      await _triggerMembershipSync();
+    } else {
+      ref.read(syncControllerProvider.notifier).triggerRealtime();
+    }
   }
 
   /// 单个联系人：将所属通讯录替换为目标集合（增删归属，远程通讯录自动推送/删除）。
@@ -534,6 +645,24 @@ class ContactActions {
     await NotificationService.instance.scheduleUpcomingAlarms();
     ref.read(syncControllerProvider.notifier).triggerRealtime();
   }
+
+  /// 批量删除联系人：软删除本地记录并清理生日/纪念日生成日程；
+  /// 所属 CardDAV 资源由随后的同步从远端删除；不主动删除手机系统通讯录中的联系人。
+  Future<int> deleteMany(List<Contact> contacts) async {
+    var removed = 0;
+    for (final c in contacts) {
+      final existing = await AppDatabase.instance.getContactByUid(c.uid);
+      if (existing == null || existing.deleted) continue;
+      await AppDatabase.instance.deleteContact(c.uid);
+      removed++;
+    }
+    if (removed == 0) return 0;
+    await ContactScheduleSync.reconcile();
+    _refresh();
+    await NotificationService.instance.scheduleUpcomingAlarms();
+    ref.read(syncControllerProvider.notifier).triggerRealtime();
+    return removed;
+  }
 }
 
 final addressBookActionsProvider = Provider<AddressBookActions>((ref) => AddressBookActions(ref));
@@ -542,9 +671,66 @@ final addressBookActionsProvider = Provider<AddressBookActions>((ref) => Address
 class AddressBookActions {
   final Ref ref;
   AddressBookActions(this.ref);
+  static const _uuid = Uuid();
+
+  void _refresh() => ref.read(syncRevisionProvider.notifier).state++;
 
   Future<void> setAlias(String id, String alias) async {
     await AppDatabase.instance.setAddressBookAlias(id, alias);
-    ref.read(syncRevisionProvider.notifier).state++;
+    _refresh();
+  }
+
+  /// 新建本地通讯录（清单），排在现有通讯录末尾。
+  Future<String> createLocal({
+    required String name,
+    String colorHex = '#2563EB',
+  }) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) throw ArgumentError('通讯录名称不能为空');
+    final id = 'local_${_uuid.v4()}';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await AppDatabase.instance.upsertAddressBook({
+      'id': id,
+      'name': trimmed,
+      'alias': null,
+      'color_hex': colorHex,
+      'kind': 'local',
+      'account_id': null,
+      'url': null,
+      'read_only': 0,
+      'enabled': 1,
+      'last_synced_at': null,
+      'created_at': now,
+      'sort_order': await AppDatabase.instance.nextAddressBookSortOrder(),
+    });
+    _refresh();
+    return id;
+  }
+
+  Future<void> renameLocal(String id, String name) async {
+    if (await AppDatabase.instance.renameLocalAddressBook(id, name)) _refresh();
+  }
+
+  Future<void> recolor(String id, String colorHex) async {
+    if (await AppDatabase.instance.recolorAddressBook(id, colorHex)) _refresh();
+  }
+
+  /// 删除本地通讯录：仅解除归属，失去全部归属的联系人回归本地通讯录。
+  Future<bool> delete(String id) async {
+    final ok = await AppDatabase.instance.deleteAddressBook(id);
+    if (ok) _refresh();
+    return ok;
+  }
+
+  /// 启用/禁用远程通讯录（仅本地同步设置；禁用后不同步且不显示）。
+  Future<void> setEnabled(String id, bool enabled) async {
+    await AppDatabase.instance.setAddressBookEnabled(id, enabled);
+    _refresh();
+  }
+
+  /// 长按拖动排序：持久化通讯录展示顺序。
+  Future<void> reorder(List<String> orderedIds) async {
+    await AppDatabase.instance.reorderAddressBooks(orderedIds);
+    _refresh();
   }
 }

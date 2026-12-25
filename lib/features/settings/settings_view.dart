@@ -6,6 +6,8 @@ import '../../core/notifications/notification_service.dart';
 import '../../core/platform/desktop_integration.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/update/app_version.dart';
+import '../../core/update/update_controller.dart';
 import '../calendars/calendar_lists_dialog.dart';
 import 'update_section.dart';
 
@@ -21,6 +23,8 @@ class SettingsView extends ConsumerWidget {
     final brightness = settings['brightness'] ?? 'system';
     final w = MediaQuery.sizeOf(context).width;
     final previewColor = ScheduleColors.forTheme(themeId, brightness == 'dark');
+    final info = ref.watch(appInfoProvider).value;
+    final versionLabel = info?.versionLabel ?? 'v$kAppFallbackVersion';
 
     return ListView(
       padding: const EdgeInsets.all(20),
@@ -145,7 +149,7 @@ class SettingsView extends ConsumerWidget {
         ]),
         const UpdateSection(),
         const SizedBox(height: 20),
-        Text('神奇日程管理 v0.0.6 · 本地优先 · SQLite 统一存储',
+        Text('神奇日程管理 $versionLabel · 本地优先 · SQLite 统一存储',
             textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: c.textSub)),
       ],
     );

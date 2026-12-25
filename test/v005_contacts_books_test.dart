@@ -282,4 +282,65 @@ void main() {
     // 清理测试联系人以免影响其它用例
     await AppDatabase.instance.deleteContact(c.uid, hard: true);
   });
+
+
+  test('远程通讯录禁用：禁用后不拉取不推送不删除，重新启用后恢复，发现流程保留禁用与重命名', () async {
+    const accountId = 'disabled_book_account';
+    const account = <String, Object?>{
+      'id': accountId,
+      'protocol': 'carddav',
+      'provider': 'synology',
+      'display_name': '群晖 Contacts（旧名）',
+      'base_url': 'https://nas.example.com/carddav/u/addrA/',
+      'username': 'u',
+      'secret_ref': 'sync_secret_$accountId',
+      'enabled': 1,
+      'allow_self_signed': 1,
+    };
+    await AppDatabase.instance.upsertSyncAccount(account);
+    await AppDatabase.instance.updateSyncAccountName(accountId, '家庭通讯录');
+    final server = _FakeCardDavServer();
+    final engine = SyncEngine(client: _FakeClient(server.handle), secretReader: (_) async => 'pw');
+
+    final first = await engine.syncAccount(account);
+    expect(first.ok, isTrue, reason: first.error);
+    var books = await AppDatabase.instance.getAddressBooks();
+    final bookB = books.firstWhere(
+        (b) => b['kind'] == 'carddav' && (b['url'] as String).endsWith('/addrB/'));
+    expect((await AppDatabase.instance.getContacts()).length, 2);
+
+    // 禁用 Book B：远端 Book B 清空并新增一个联系人
+    await AppDatabase.instance.setAddressBookEnabled(bookB['id'] as String, false);
+    server.resources['/carddav/u/addrB/']!.clear();
+    server.resources['/carddav/u/addrB/']!['/carddav/u/addrB/new.vcf'] =
+        _vcard('new-uid', '新联系人', '13800138009');
+    server.puts.clear();
+    server.deletes.clear();
+    final second = await engine.syncAccount(account);
+    expect(second.ok, isTrue, reason: second.error);
+    // 未对禁用通讯录发出写入/删除，也未拉取其远端变更
+    expect(server.puts.any((u) => u.contains('/addrB/')), isFalse);
+    expect(server.deletes.any((u) => u.contains('/addrB/')), isFalse);
+    var contacts = await AppDatabase.instance.getContacts();
+    expect(contacts.any((c) => c.displayName == '新联系人'), isFalse);
+    expect(contacts.any((c) => c.displayName == '李四'), isTrue);
+    // 发现流程保留禁用状态、重命名后的同步源名称与本地禁用集合
+    books = await AppDatabase.instance.getAddressBooks();
+    final bAfter = books.firstWhere((b) => b['id'] == bookB['id']);
+    expect(bAfter['enabled'], 0);
+    expect(await AppDatabase.instance.getEnabledAddressBookIds(),
+        isNot(contains(bookB['id'])));
+    final renamed =
+        (await AppDatabase.instance.getSyncAccounts()).firstWhere((a) => a['id'] == accountId);
+    expect(renamed['display_name'], '家庭通讯录');
+
+    // 重新启用：下次同步拉取 Book B 的新联系人，并按远端变更移除李四的该通讯录归属
+    await AppDatabase.instance.setAddressBookEnabled(bookB['id'] as String, true);
+    final third = await engine.syncAccount(account);
+    expect(third.ok, isTrue, reason: third.error);
+    contacts = await AppDatabase.instance.getContacts();
+    expect(contacts.any((c) => c.displayName == '新联系人'), isTrue);
+    expect(contacts.any((c) => c.displayName == '李四'), isFalse);
+    await AppDatabase.instance.deleteSyncAccount(accountId);
+  });
 }

@@ -15,7 +15,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
 
-  static const int schemaVersion = 5;
+  static const int schemaVersion = 6;
 
   Future<Database> get database async {
     final existing = _db;
@@ -82,7 +82,8 @@ class AppDatabase {
             visible INTEGER NOT NULL DEFAULT 1,
             sync_enabled INTEGER NOT NULL DEFAULT 1,
             ctag TEXT,
-            last_synced_at INTEGER
+            last_synced_at INTEGER,
+            sort_order INTEGER NOT NULL DEFAULT 0
           )
         ''');
         await db.execute('''
@@ -159,6 +160,17 @@ class AppDatabase {
               conflictAlgorithm: ConflictAlgorithm.ignore);
           await _migrateV5Data(db);
         }
+        if (oldV < 6) {
+          // v0.0.6 → v0.0.7：日历清单与通讯录支持长按拖动排序，按升级前展示顺序初始化 sort_order
+          // 注意：v4→v6 直升时 address_books 由 v5 步骤新建且已带 sort_order 列，需先判重
+          if (!await _hasColumn(db, 'calendars', 'sort_order')) {
+            await db.execute('ALTER TABLE calendars ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0');
+          }
+          if (!await _hasColumn(db, 'address_books', 'sort_order')) {
+            await db.execute('ALTER TABLE address_books ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0');
+          }
+          await _migrateV6Order(db);
+        }
       },
     );
   }
@@ -176,7 +188,8 @@ class AppDatabase {
         read_only INTEGER NOT NULL DEFAULT 0,
         enabled INTEGER NOT NULL DEFAULT 1,
         last_synced_at INTEGER,
-        created_at INTEGER NOT NULL DEFAULT 0
+        created_at INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0
       )
     ''');
     await db.execute('''
@@ -300,6 +313,26 @@ class AppDatabase {
     final rows = await db.query('settings', where: 'key = ?', whereArgs: ['auto_sync_enabled']);
     if (rows.isEmpty) {
       await db.insert('settings', {'key': 'auto_sync_enabled', 'value': '1'});
+    }
+  }
+
+  static Future<bool> _hasColumn(Database db, String table, String column) async {
+    final rows = await db.rawQuery('PRAGMA table_info($table)');
+    return rows.any((r) => r['name'] == column);
+  }
+
+  /// v6 迁移：把升级前的展示顺序固化为 sort_order（间隔 10，便于后续插入排序）。
+  static Future<void> _migrateV6Order(Database db) async {
+    final cals = await db.query('calendars', columns: ['id'], orderBy: 'kind, id');
+    for (var i = 0; i < cals.length; i++) {
+      await db.update('calendars', {'sort_order': i * 10},
+          where: 'id = ?', whereArgs: [cals[i]['id']]);
+    }
+    final books = await db.query('address_books', columns: ['id'],
+        orderBy: "CASE kind WHEN 'local' THEN 0 WHEN 'system' THEN 1 ELSE 2 END, id");
+    for (var i = 0; i < books.length; i++) {
+      await db.update('address_books', {'sort_order': i * 10},
+          where: 'id = ?', whereArgs: [books[i]['id']]);
     }
   }
 
@@ -488,8 +521,8 @@ class AppDatabase {
   // ---------- 日历 / 清单 ----------
   Future<List<Map<String, Object?>>> getCalendars({String? kind}) async {
     final db = await database;
-    if (kind == null) return db.query('calendars', orderBy: 'kind, id');
-    return db.query('calendars', where: 'kind = ?', whereArgs: [kind], orderBy: 'id');
+    if (kind == null) return db.query('calendars', orderBy: 'sort_order, kind, id');
+    return db.query('calendars', where: 'kind = ?', whereArgs: [kind], orderBy: 'sort_order, id');
   }
 
   Future<void> upsertCalendar(Map<String, Object?> cal) async {
@@ -511,6 +544,24 @@ class AppDatabase {
   Future<void> updateCalendarFields(String id, Map<String, Object?> fields) async {
     final db = await database;
     await db.update('calendars', fields, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<int> nextCalendarSortOrder() async {
+    final db = await database;
+    final rows = await db.rawQuery('SELECT MAX(sort_order) AS m FROM calendars');
+    final max = rows.isEmpty ? null : rows.first['m'] as int?;
+    return (max ?? -10) + 10;
+  }
+
+  /// 按传入顺序重排日历清单（sort_order 间隔 10）。
+  Future<void> reorderCalendars(List<String> orderedIds) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      for (var i = 0; i < orderedIds.length; i++) {
+        await txn.update('calendars', {'sort_order': i * 10},
+            where: 'id = ?', whereArgs: [orderedIds[i]]);
+      }
+    });
   }
 
   Future<void> deleteCalendar(String id, {bool deleteItems = true}) async {
@@ -663,6 +714,13 @@ class AppDatabase {
         where: 'id = ?', whereArgs: [id]);
   }
 
+  /// 仅修改同步源的本机显示名称，不改动地址、账号与密钥。
+  Future<void> updateSyncAccountName(String id, String displayName) async {
+    final db = await database;
+    await db.update('sync_accounts', {'display_name': displayName},
+        where: 'id = ?', whereArgs: [id]);
+  }
+
   Future<void> deleteSyncAccount(String id) async {
     final db = await database;
     final books = await db.query('address_books',
@@ -709,7 +767,7 @@ class AppDatabase {
   // ---------- 通讯录（地址簿） ----------
   Future<List<Map<String, Object?>>> getAddressBooks() async {
     final db = await database;
-    return db.query('address_books', orderBy: "CASE kind WHEN 'local' THEN 0 WHEN 'system' THEN 1 ELSE 2 END, id");
+    return db.query('address_books', orderBy: 'sort_order, id');
   }
 
   Future<Map<String, Object?>?> getAddressBook(String id) async {
@@ -733,14 +791,79 @@ class AppDatabase {
     await updateAddressBookFields(id, {'alias': trimmed.isEmpty ? null : trimmed});
   }
 
-  Future<void> deleteAddressBook(String id) async {
+  Future<int> nextAddressBookSortOrder() async {
     final db = await database;
-    if (id == AddressBook.localDefaultId || id == AddressBook.systemDefaultId) return;
+    final rows = await db.rawQuery('SELECT MAX(sort_order) AS m FROM address_books');
+    final max = rows.isEmpty ? null : rows.first['m'] as int?;
+    return (max ?? -10) + 10;
+  }
+
+  /// 远程通讯录启用/禁用（仅本地同步配置，不影响远端数据）。
+  Future<void> setAddressBookEnabled(String id, bool enabled) async {
+    await updateAddressBookFields(id, {'enabled': enabled ? 1 : 0});
+  }
+
+  /// 重命名本地通讯录（直接修改其名称；默认通讯录允许改名但不允许删除）。
+  Future<bool> renameLocalAddressBook(String id, String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return false;
+    final book = await getAddressBook(id);
+    if (book == null || book['kind'] != 'local') return false;
+    await updateAddressBookFields(id, {'name': trimmed});
+    return true;
+  }
+
+  Future<bool> recolorAddressBook(String id, String colorHex) async {
+    final book = await getAddressBook(id);
+    if (book == null || book['kind'] != 'local') return false;
+    await updateAddressBookFields(id, {'color_hex': colorHex});
+    return true;
+  }
+
+  /// 按传入顺序重排通讯录。
+  Future<void> reorderAddressBooks(List<String> orderedIds) async {
+    final db = await database;
     await db.transaction((txn) async {
+      for (var i = 0; i < orderedIds.length; i++) {
+        await txn.update('address_books', {'sort_order': i * 10},
+            where: 'id = ?', whereArgs: [orderedIds[i]]);
+      }
+    });
+  }
+
+  /// 删除本地通讯录：仅解除归属、不删除联系人；失去全部归属的联系人自动回落到本地默认通讯录。
+  /// 默认通讯录、系统通讯录与远程通讯录不可在此删除。
+  Future<bool> deleteAddressBook(String id) async {
+    final db = await database;
+    if (id == AddressBook.localDefaultId || id == AddressBook.systemDefaultId) return false;
+    final book = await getAddressBook(id);
+    if (book == null || book['kind'] != 'local') return false;
+    await db.transaction((txn) async {
+      final members = await txn.query('contact_books',
+          columns: ['contact_uid'], where: 'book_id = ?', whereArgs: [id]);
       await txn.delete('contact_books', where: 'book_id = ?', whereArgs: [id]);
+      for (final m in members) {
+        final uid = m['contact_uid'] as String;
+        final rest = await txn.query('contact_books',
+            columns: ['book_id'], where: 'contact_uid = ?', whereArgs: [uid]);
+        if (rest.isEmpty) {
+          await txn.insert('contact_books',
+              {'contact_uid': uid, 'book_id': AddressBook.localDefaultId},
+              conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+      }
       await txn.delete('contact_sync_state', where: 'book_id = ?', whereArgs: [id]);
       await txn.delete('address_books', where: 'id = ?', whereArgs: [id]);
     });
+    return true;
+  }
+
+  /// 当前启用的通讯录 ID 集合。
+  Future<Set<String>> getEnabledAddressBookIds() async {
+    final db = await database;
+    final rows = await db.query('address_books', columns: ['id'],
+        where: 'enabled = 1');
+    return rows.map((r) => r['id'] as String).toSet();
   }
 
   Future<Map<String, List<String>>> getContactBooksMap() async {

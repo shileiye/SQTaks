@@ -4,8 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 /// 内置兜底版本：package_info 不可用（如单元测试环境）时使用，与 pubspec.yaml 保持一致。
-const String kAppFallbackVersion = '0.0.6';
-const String kAppFallbackBuild = '6';
+const String kAppFallbackVersion = '0.0.7';
+const String kAppFallbackBuild = '7';
 
 enum UpdatePlatform { windows, android, macos, ios, linux, other }
 

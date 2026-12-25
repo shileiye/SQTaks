@@ -21,6 +21,7 @@ class SyncCenterView extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = colorsOf(context);
     final accounts = ref.watch(syncAccountsProvider).value ?? [];
+    final allBooks = ref.watch(addressBooksProvider).value ?? const <Map<String, Object?>>[];
     final sync = ref.watch(syncControllerProvider);
     final settings = ref.watch(settingsProvider).value ?? const <String, String>{};
 
@@ -93,10 +94,17 @@ class SyncCenterView extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: _AccountCard(
+              key: ValueKey('account-card-${acc['id']}'),
               account: acc,
+              books: [
+                for (final b in allBooks)
+                  if (b['account_id'] == acc['id']) b,
+              ],
               c: c,
               syncing: sync.running,
               onSync: () => ref.read(syncControllerProvider.notifier).syncOne(acc),
+              onRename: () => _renameAccount(context, ref, acc),
+              onToggleBook: (book, enabled) => _toggleBook(context, ref, acc, book, enabled),
               onDelete: () async {
                 final id = acc['id'] as String;
                 await AppDatabase.instance.deleteSyncAccount(id);
@@ -159,17 +167,62 @@ class SyncCenterView extends ConsumerWidget {
   }
 }
 
+Future<void> _renameAccount(
+    BuildContext context, WidgetRef ref, Map<String, Object?> account) async {
+  final id = account['id'] as String;
+  final current = account['display_name'] as String? ?? '';
+  final value = await showDialog<String>(
+    context: context,
+    builder: (_) => TextPromptDialog(
+      title: '编辑同步源名称',
+      description: '仅修改本机显示名称，不会改变服务器地址或账号。',
+      label: '显示名称',
+      initialValue: current,
+      confirmLabel: '保存',
+      maxLength: 40,
+      requiredMessage: '名称不能为空',
+      fieldKey: const Key('rename-account-field'),
+      confirmKey: const Key('rename-account-save'),
+    ),
+  );
+  if (value == null || value.isEmpty || value == current) return;
+  await ref.read(syncAccountActionsProvider).rename(id, value);
+}
+
+Future<void> _toggleBook(BuildContext context, WidgetRef ref, Map<String, Object?> account,
+    Map<String, Object?> book, bool enabled) async {
+  final id = book['id'] as String;
+  final name = addressBookDisplayName(book);
+  await ref.read(addressBookActionsProvider).setEnabled(id, enabled);
+  if (!context.mounted) return;
+  if (enabled && (account['enabled'] as int? ?? 1) == 1) {
+    unawaited(ref.read(syncControllerProvider.notifier).syncOne(account));
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已启用「$name」，正在同步该通讯录')));
+  } else if (!enabled) {
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已停用「$name」：不再同步，也不会显示在联系人中')));
+  }
+}
+
 class _AccountCard extends StatelessWidget {
   final Map<String, Object?> account;
+  final List<Map<String, Object?>> books;
   final ScheduleColors c;
   final bool syncing;
   final VoidCallback onSync;
+  final VoidCallback onRename;
+  final void Function(Map<String, Object?> book, bool enabled) onToggleBook;
   final VoidCallback onDelete;
   const _AccountCard({
+    super.key,
     required this.account,
+    required this.books,
     required this.c,
     required this.syncing,
     required this.onSync,
+    required this.onRename,
+    required this.onToggleBook,
     required this.onDelete,
   });
 
@@ -194,11 +247,15 @@ class _AccountCard extends StatelessWidget {
     final location = protocol == 'native'
         ? NativeCalendarBridge.instance.platformLabel
         : (account['base_url'] as String? ?? '');
+    final enabledBooks = books.where((b) => (b['enabled'] as int? ?? 1) == 1).length;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
           color: c.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.divider)),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
         children: [
           Container(
               width: 42,
@@ -255,15 +312,129 @@ class _AccountCard extends StatelessWidget {
             ]),
           ),
           IconButton(
+            key: Key('rename-account-${account['id']}'),
+            onPressed: onRename,
+            tooltip: '编辑名称',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(Icons.edit_outlined, size: 18, color: c.textSub),
+          ),
+          IconButton(
             onPressed: syncing ? null : onSync,
             tooltip: '立即同步',
+            visualDensity: VisualDensity.compact,
             icon: Icon(Icons.sync, color: syncing ? c.textSub : c.primary),
           ),
           IconButton(
             onPressed: onDelete,
             tooltip: '移除同步源',
+            visualDensity: VisualDensity.compact,
             icon: Icon(Icons.delete_outline, color: c.textSub),
           ),
+        ],
+          ),
+          if (protocol == 'carddav') ...[
+            Divider(height: 22, color: c.divider),
+            Row(
+              children: [
+                Icon(Icons.library_books_outlined, size: 15, color: c.primary),
+                const SizedBox(width: 6),
+                Text('同步的通讯录 ($enabledBooks/${books.length})',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c.text)),
+                const Spacer(),
+                Text('关闭后不同步、不显示',
+                    style: TextStyle(fontSize: 10, color: c.textSub)),
+              ],
+            ),
+            const SizedBox(height: 3),
+            Text('可按通讯录单独启用或停用；停用后不再拉取与推送，也不会显示在联系人中，本地已有数据保留，可随时重新启用。',
+                style: TextStyle(fontSize: 10, color: c.textSub, height: 1.4)),
+            const SizedBox(height: 8),
+            if (books.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text('尚未发现通讯录，点击「立即同步」后显示可同步的通讯录。',
+                    style: TextStyle(fontSize: 11, color: c.textSub)),
+              )
+            else
+              for (final b in books)
+                Builder(builder: (context) {
+                  final id = b['id'] as String;
+                  final enabled = (b['enabled'] as int? ?? 1) == 1;
+                  final readOnly = b['kind'] == 'carddav' && (b['read_only'] as int? ?? 0) == 1;
+                  return Container(
+                    key: Key('sync-book-row-$id'),
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+                    decoration: BoxDecoration(
+                      color: enabled ? c.bg : c.surfaceAlt,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: enabled
+                                ? bookColor(b['color_hex'] as String?)
+                                : c.textSub.withValues(alpha: 0.45),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(addressBookDisplayName(b),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: enabled ? c.text : c.textSub)),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: c.surface,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      readOnly ? 'CardDAV · 只读' : 'CardDAV',
+                                      style: TextStyle(
+                                          fontSize: 9,
+                                          color: readOnly ? c.warning : c.textSub),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                enabled
+                                    ? '上次同步：${formatLastSyncTime(b['last_synced_at'])}'
+                                    : '已停用 · 不同步、不显示',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    color: enabled ? c.success : c.textSub),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch(
+                          key: Key('book-toggle-$id'),
+                          value: enabled,
+                          onChanged: (v) => onToggleBook(b, v),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+          ],
         ],
       ),
     );

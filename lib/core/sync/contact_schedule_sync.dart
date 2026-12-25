@@ -83,8 +83,11 @@ class ContactScheduleSync {
   static Future<int> reconcile() async {
     final db = AppDatabase.instance;
     final contacts = await db.getContacts();
+    // 已停用（禁用同步且不显示）的远程通讯录中的联系人暂不生成日程事件；重新启用后自动恢复
+    final enabledBooks = await db.getEnabledAddressBookIds();
     final desired = <String, ScheduleItem>{};
     for (final c in contacts) {
+      if (c.bookIds.isNotEmpty && !c.bookIds.any(enabledBooks.contains)) continue;
       for (final item in desiredItems(c)) {
         desired[item.uid] = item;
       }

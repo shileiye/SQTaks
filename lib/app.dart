@@ -9,6 +9,7 @@ import 'core/notifications/notification_service.dart';
 import 'core/platform/desktop_shell_service.dart';
 import 'core/providers/app_providers.dart';
 import 'core/theme/app_theme.dart';
+import 'core/update/update_controller.dart';
 import 'core/utils/date_utils.dart';
 import 'features/agenda/agenda_view.dart';
 import 'features/calendar/calendar_view.dart';
@@ -80,6 +81,8 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       );
       // 启动即启用自动同步调度：按设置的间隔定时拉取远端变更并同步到本地
       unawaited(ref.read(autoSyncSchedulerProvider).start());
+      // 启动后静默检查更新：发现新版本时在左上角版本号后显示升级图标
+      ref.read(updateControllerProvider.notifier).scheduleAutoCheck();
     });
   }
 
@@ -164,6 +167,8 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   @override
   Widget build(BuildContext context) {
     final c = colorsOf(context);
+    // 数据 Provider 通过 invalidate（保留旧值）静默刷新，避免整页回退骨架屏打断操作
+    ref.watch(dataRefreshBridgeProvider);
     final view = ref.watch(appViewProvider);
     ref.listen<AsyncValue<Map<String, String>>>(settingsProvider, (prev, next) {
       final v = next.value;
@@ -188,10 +193,8 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     Color colorOf(ScheduleItem i) => _colorOf(i, c, cals);
     final actions = ref.read(itemActionsProvider);
 
-    final Widget body = itemsAsync.when(
-      loading: () => const LoadingSkeleton(),
-      error: (e, _) => EmptyState(title: '读取本地数据失败', subtitle: '$e'),
-      data: (_) => switch (view) {
+    final Widget body = itemsAsync.hasValue
+        ? switch (view) {
         AppView.calendar => CalendarView(
             anchor: _anchor, mode: _calendarMode, items: filtered, weekStart: weekStart,
             compact: compact, onDayTap: _handleDayTap,
@@ -214,8 +217,10 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
             colorOf: colorOf),
         AppView.sync => const SyncCenterView(),
         AppView.settings => const SettingsView(),
-      },
-    );
+      }
+        : (itemsAsync.hasError && !itemsAsync.isLoading
+            ? EmptyState(title: '读取本地数据失败', subtitle: '${itemsAsync.error}')
+            : const LoadingSkeleton());
 
     final today = DateTime.now();
     final todayItems = itemsOnDay(visibleItems, today);

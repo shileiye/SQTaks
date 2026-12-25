@@ -188,19 +188,21 @@ class SyncEngine {
 
   Future<SyncResult> syncAll() async {
     final accounts = await AppDatabase.instance.getSyncAccounts();
-    var pulled = 0, pushed = 0, conflicts = 0;
+    var pulled = 0, pushed = 0, conflicts = 0, merged = 0;
     final errors = <String>[];
     for (final acc in accounts) {
       final r = await syncAccount(acc);
       pulled += r.pulled;
       pushed += r.pushed;
       conflicts += r.conflicts;
+      merged += r.merged;
       if (r.error != null) errors.add('${r.accountName}: ${r.error}');
     }
     return SyncResult('全部同步',
         pulled: pulled,
         pushed: pushed,
         conflicts: conflicts,
+        merged: merged,
         error: errors.isEmpty ? null : errors.join('；'));
   }
 
@@ -313,6 +315,11 @@ class SyncEngine {
 
     var pulled = 0, pushed = 0, conflicts = 0, merged = 0;
     final existingCals = await AppDatabase.instance.getCalendars();
+    var nextCalSort = 0;
+    for (final c in existingCals) {
+      final sort = (c['sort_order'] as int?) ?? 0;
+      if (sort >= nextCalSort) nextCalSort = sort + 10;
+    }
     for (final remoteCal in remoteCalendars) {
       final components = remoteCal.components.toList();
       for (final comp in components) {
@@ -340,6 +347,7 @@ class SyncEngine {
           'external_url': externalUrl,
           'visible': existingCal?['visible'] ?? 1,
           'sync_enabled': existingCal?['sync_enabled'] ?? 1,
+          'sort_order': existingCal?['sort_order'] ?? nextCalSort++,
         });
 
         final resources = await _reportCalendar(client, remoteCal.url, headers, comp);
@@ -662,6 +670,11 @@ class SyncEngine {
     final existingBooks = await AppDatabase.instance.getAddressBooks();
     const palette = ['#7C3AED', '#C2790A', '#B45373', '#0E7490', '#2563EB', '#16806A'];
     var colorIndex = 0;
+    var nextBookSort = 0;
+    for (final b in existingBooks) {
+      final sort = (b['sort_order'] as int?) ?? 0;
+      if (sort >= nextBookSort) nextBookSort = sort + 10;
+    }
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     for (final remoteBook in remoteBooks) {
       final bookUrl = remoteBook.url.toString();
@@ -673,6 +686,8 @@ class SyncEngine {
           break;
         }
       }
+      // 保留用户对该远程通讯录的启用/禁用选择、别名、颜色与排序；仅新发现的通讯录才追加到末尾
+      final enabled = (existingBook?['enabled'] as int? ?? 1) == 1;
       await AppDatabase.instance.upsertAddressBook({
         'id': bookId,
         'name': remoteBook.name.isEmpty ? 'CardDAV 通讯录' : remoteBook.name,
@@ -682,10 +697,14 @@ class SyncEngine {
         'account_id': accountId,
         'url': bookUrl,
         'read_only': remoteBook.readOnly ? 1 : 0,
-        'enabled': 1,
+        'enabled': enabled ? 1 : 0,
         'last_synced_at': existingBook?['last_synced_at'],
         'created_at': existingBook?['created_at'] ?? nowMs,
+        'sort_order': existingBook?['sort_order'] ?? nextBookSort,
       });
+      if (existingBook == null) nextBookSort += 10;
+      // 已禁用的远程通讯录：不同步（不拉取、不推送、不删除），重新启用后下次同步恢复增量同步
+      if (!enabled) continue;
       try {
         final stats = await _syncCardDavBook(client, accountId, bookId, remoteBook, headers, nowMs);
         pulled += stats.pulled;

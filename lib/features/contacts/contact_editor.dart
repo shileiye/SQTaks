@@ -2,9 +2,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
+import '../../core/models/address_book.dart';
 import '../../core/models/contact.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/common.dart';
+import 'address_books_dialog.dart';
 
 Future<bool?> showContactEditorDialog(BuildContext context, {Contact? contact}) {
   return showDialog<bool>(
@@ -51,6 +54,8 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
   bool _syncEvents = true;
   bool _saving = false;
   String? _error;
+  Set<String> _selectedBooks = <String>{};
+  bool _booksInitialized = false;
 
   @override
   void initState() {
@@ -155,7 +160,7 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
             syncEvents: _syncEvents,
           );
     try {
-      await ref.read(contactActionsProvider).save(contact);
+      await ref.read(contactActionsProvider).save(contact, bookIds: _selectedBooks);
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) {
@@ -195,6 +200,33 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
     final c = colorsOf(context);
     final isMobile = MediaQuery.sizeOf(context).width < 600;
     final editing = widget.contact != null;
+    final booksAsync = ref.watch(addressBooksProvider);
+    final books = booksAsync.value ?? const <Map<String, Object?>>[];
+    // 可在此处调整归属的通讯录：启用中的本地通讯录与可写 CardDAV（本地系统通讯录、只读或禁用的远程通讯录保持原归属）
+    final selectableBooks = books
+        .where((b) =>
+            isEnabledBook(b) &&
+            b['kind'] != 'system' &&
+            !(b['kind'] == 'carddav' && isReadOnlyBook(b)))
+        .toList();
+    if (!_booksInitialized && booksAsync.hasValue) {
+      _booksInitialized = true;
+      final selectableIds = selectableBooks.map((b) => b['id'] as String).toSet();
+      if (editing) {
+        _selectedBooks = widget.contact!.bookIds.where(selectableIds.contains).toSet();
+      } else {
+        _selectedBooks = selectableIds.contains(AddressBook.localDefaultId)
+            ? {AddressBook.localDefaultId}
+            : (selectableIds.isEmpty ? <String>{} : {selectableIds.first});
+      }
+    }
+    final preservedCount = editing
+        ? widget.contact!.bookIds
+            .where((id) => !selectableBooks.any((b) => b['id'] == id))
+            .length
+        : 0;
+    final allSelected = selectableBooks.isNotEmpty &&
+        selectableBooks.every((b) => _selectedBooks.contains(b['id']));
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: EdgeInsets.symmetric(horizontal: isMobile ? 12 : 40, vertical: 24),
@@ -310,6 +342,111 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
                       decoration: const InputDecoration(hintText: '可选'),
                     ), c),
                     const SizedBox(height: 4),
+                    _sectionTitle('所属通讯录', c),
+                    Container(
+                      key: const Key('contact-books-section'),
+                      padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
+                      decoration: BoxDecoration(
+                        color: c.bg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: c.divider),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  selectableBooks.isEmpty
+                                      ? '暂无可选通讯录'
+                                      : '选择保存后要同步到的通讯录',
+                                  style: TextStyle(fontSize: 11, color: c.textSub),
+                                ),
+                              ),
+                              if (selectableBooks.isNotEmpty)
+                                TextButton(
+                                  key: const Key('contact-books-select-all'),
+                                  style: TextButton.styleFrom(
+                                    minimumSize: const Size(0, 28),
+                                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                                    textStyle: const TextStyle(fontSize: 11),
+                                  ),
+                                  onPressed: () => setState(() {
+                                    if (allSelected) {
+                                      _selectedBooks.clear();
+                                    } else {
+                                      _selectedBooks.addAll(
+                                          selectableBooks.map((b) => b['id'] as String));
+                                    }
+                                  }),
+                                  child: Text(allSelected ? '取消全选' : '全选'),
+                                ),
+                            ],
+                          ),
+                          for (final b in selectableBooks)
+                            InkWell(
+                              key: Key('contact-book-option-${b['id']}'),
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () => setState(() {
+                                final id = b['id'] as String;
+                                if (!_selectedBooks.remove(id)) _selectedBooks.add(id);
+                              }),
+                              child: SizedBox(
+                                height: 34,
+                                child: Row(
+                                  children: [
+                                    Checkbox(
+                                      value: _selectedBooks.contains(b['id']),
+                                      onChanged: (_) => setState(() {
+                                        final id = b['id'] as String;
+                                        if (!_selectedBooks.remove(id)) _selectedBooks.add(id);
+                                      }),
+                                      visualDensity: VisualDensity.compact,
+                                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    const SizedBox(width: 2),
+                                    Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: BoxDecoration(
+                                        color: bookColor(b['color_hex'] as String?),
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(addressBookDisplayName(b),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                              fontSize: 12, fontWeight: FontWeight.w500, color: c.text)),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(bookKindLabel(b, withReadOnly: false),
+                                        style: TextStyle(fontSize: 9, color: c.textSub)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          if (preservedCount > 0)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text('已关联 $preservedCount 个只读/系统通讯录（保留，不随此处修改移除）',
+                                  style: TextStyle(fontSize: 10, color: c.textSub)),
+                            ),
+                          if (selectableBooks.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                '加入 CardDAV 通讯录会在保存后同步上传；取消勾选会从对应远程通讯录移除；全部取消时默认保存在本地通讯录。',
+                                style: TextStyle(fontSize: 10, color: c.textSub, height: 1.35),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
                     _sectionTitle('同步到日程', c),
                     _SyncSwitch(
                       title: '生日同步到日程',

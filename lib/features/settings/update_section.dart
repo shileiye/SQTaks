@@ -101,7 +101,7 @@ class _UpdateSectionState extends ConsumerState<UpdateSection> {
           Text('更新将从 GitHub Releases 获取最新正式版，并按当前平台自动选择安装包。',
               style: TextStyle(fontSize: 11, color: c.textSub, height: 1.4)),
           const SizedBox(height: 12),
-          _StatusPanel(
+          UpdateStatusPanel(
             c: c,
             info: info,
             state: state,
@@ -187,7 +187,8 @@ class _InfoPill extends StatelessWidget {
       );
 }
 
-class _StatusPanel extends StatelessWidget {
+/// 版本状态面板：设置页「关于与更新」与主界面「软件更新」弹窗复用同一组件与状态机。
+class UpdateStatusPanel extends StatelessWidget {
   final ScheduleColors c;
   final AppInfo info;
   final UpdateState state;
@@ -199,8 +200,11 @@ class _StatusPanel extends StatelessWidget {
   final VoidCallback onReleasePage;
   final VoidCallback onOpenLocation;
   final VoidCallback onOpenPermission;
+  /// 按钮 Key 前缀：设置页用 `update`，弹窗用 `update-dialog`，避免两处同时存在时冲突。
+  final String keyPrefix;
 
-  const _StatusPanel({
+  const UpdateStatusPanel({
+    super.key,
     required this.c,
     required this.info,
     required this.state,
@@ -212,6 +216,7 @@ class _StatusPanel extends StatelessWidget {
     required this.onReleasePage,
     required this.onOpenLocation,
     required this.onOpenPermission,
+    this.keyPrefix = 'update',
   });
 
   String get _checkedTime {
@@ -408,7 +413,7 @@ class _StatusPanel extends StatelessWidget {
       case UpdatePhase.upToDate:
         return [
           FilledButton.tonalIcon(
-            key: const Key('update-check-button'),
+            key: Key('$keyPrefix-check-button'),
             onPressed: onCheck,
             icon: const Icon(Icons.refresh, size: 16),
             label: const Text('检查更新'),
@@ -417,7 +422,7 @@ class _StatusPanel extends StatelessWidget {
       case UpdatePhase.checking:
         return [
           FilledButton.tonalIcon(
-            key: const Key('update-check-button'),
+            key: Key('$keyPrefix-check-button'),
             onPressed: null,
             icon: const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
             label: const Text('检查中…'),
@@ -427,13 +432,13 @@ class _StatusPanel extends StatelessWidget {
         return [
           if (canDownload)
             FilledButton.icon(
-              key: const Key('update-download-button'),
+              key: Key('$keyPrefix-download-button'),
               onPressed: onDownload,
               icon: const Icon(Icons.download, size: 16),
               label: Text(info.platform.supportsAutoInstall ? '下载并安装' : '下载更新'),
             ),
           OutlinedButton.icon(
-            key: const Key('update-release-page'),
+            key: Key('$keyPrefix-release-page'),
             onPressed: onReleasePage,
             icon: const Icon(Icons.open_in_new, size: 15),
             label: const Text('查看发行页'),
@@ -443,7 +448,7 @@ class _StatusPanel extends StatelessWidget {
       case UpdatePhase.verifying:
         return [
           OutlinedButton.icon(
-            key: const Key('update-cancel-button'),
+            key: Key('$keyPrefix-cancel-button'),
             onPressed: onCancel,
             icon: const Icon(Icons.close, size: 16),
             label: const Text('取消下载'),
@@ -452,7 +457,7 @@ class _StatusPanel extends StatelessWidget {
       case UpdatePhase.readyToInstall:
         return [
           FilledButton.icon(
-            key: const Key('update-install-button'),
+            key: Key('$keyPrefix-install-button'),
             onPressed: onInstall,
             icon: const Icon(Icons.system_update_alt, size: 16),
             label: Text(switch (info.platform) {
@@ -462,7 +467,7 @@ class _StatusPanel extends StatelessWidget {
             }),
           ),
           OutlinedButton.icon(
-            key: const Key('update-release-page'),
+            key: Key('$keyPrefix-release-page'),
             onPressed: onReleasePage,
             icon: const Icon(Icons.open_in_new, size: 15),
             label: const Text('查看发行页'),
@@ -471,13 +476,13 @@ class _StatusPanel extends StatelessWidget {
       case UpdatePhase.permissionRequired:
         return [
           FilledButton.icon(
-            key: const Key('update-permission-button'),
+            key: Key('$keyPrefix-permission-button'),
             onPressed: onOpenPermission,
             icon: const Icon(Icons.security, size: 16),
             label: const Text('前往授权'),
           ),
           OutlinedButton.icon(
-            key: const Key('update-install-button'),
+            key: Key('$keyPrefix-install-button'),
             onPressed: onInstall,
             icon: const Icon(Icons.refresh, size: 16),
             label: const Text('重新安装'),
@@ -486,7 +491,7 @@ class _StatusPanel extends StatelessWidget {
       case UpdatePhase.installing:
         return [
           FilledButton.icon(
-            key: const Key('update-installing-button'),
+            key: Key('$keyPrefix-installing-button'),
             onPressed: null,
             icon: const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
             label: const Text('安装中…'),
@@ -495,13 +500,13 @@ class _StatusPanel extends StatelessWidget {
       case UpdatePhase.error:
         return [
           FilledButton.icon(
-            key: const Key('update-retry-button'),
+            key: Key('$keyPrefix-retry-button'),
             onPressed: onRetry,
             icon: const Icon(Icons.refresh, size: 16),
             label: const Text('重试'),
           ),
           OutlinedButton.icon(
-            key: const Key('update-release-page'),
+            key: Key('$keyPrefix-release-page'),
             onPressed: onReleasePage,
             icon: const Icon(Icons.open_in_new, size: 15),
             label: const Text('查看发行页 / 手动下载'),

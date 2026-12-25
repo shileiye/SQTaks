@@ -194,3 +194,114 @@ String formatLastSyncTime(Object? lastSyncMs) {
   final time = '${two(d.hour)}:${two(d.minute)}';
   return sameDay ? '今天 $time' : '${d.year}-${two(d.month)}-${two(d.day)} $time';
 }
+
+/// 文本输入弹窗：由 State 持有 TextEditingController，避免弹窗关闭动画期间控制器被提前释放。
+/// 返回 null 表示取消；allowClear 时点击「清除别名」返回空字符串。
+class TextPromptDialog extends StatefulWidget {
+  final Key? fieldKey;
+  final Key? confirmKey;
+  final String title;
+  final String? description;
+  final String label;
+  final String? hintText;
+  final String? helperText;
+  final String initialValue;
+  final String confirmLabel;
+  final int? maxLength;
+  final bool allowClear;
+  final String? requiredMessage;
+
+  const TextPromptDialog({
+    super.key,
+    this.fieldKey,
+    this.confirmKey,
+    required this.title,
+    this.description,
+    required this.label,
+    this.hintText,
+    this.helperText,
+    this.initialValue = '',
+    this.confirmLabel = '保存',
+    this.maxLength,
+    this.allowClear = false,
+    this.requiredMessage,
+  });
+
+  @override
+  State<TextPromptDialog> createState() => _TextPromptDialogState();
+}
+
+class _TextPromptDialogState extends State<TextPromptDialog> {
+  late final TextEditingController _controller;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colorsOf(context);
+    return AlertDialog(
+      backgroundColor: c.surface,
+      title: Text(widget.title),
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.description != null && widget.description!.isNotEmpty) ...[
+              Text(widget.description!, style: TextStyle(fontSize: 11, color: c.textSub, height: 1.4)),
+              const SizedBox(height: 10),
+            ],
+            TextField(
+              key: widget.fieldKey,
+              controller: _controller,
+              autofocus: true,
+              maxLength: widget.maxLength,
+              decoration: InputDecoration(
+                labelText: widget.label,
+                hintText: widget.hintText,
+                helperText: widget.helperText,
+                helperMaxLines: 2,
+                errorText: _error,
+              ),
+            ),
+            if (widget.allowClear && widget.initialValue.trim().isNotEmpty)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(context, ''),
+                  child: const Text('清除别名'),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        FilledButton(
+          key: widget.confirmKey,
+          onPressed: () {
+            final value = _controller.text.trim();
+            if (widget.requiredMessage != null && value.isEmpty) {
+              setState(() => _error = widget.requiredMessage);
+              return;
+            }
+            Navigator.pop(context, value);
+          },
+          child: Text(widget.confirmLabel),
+        ),
+      ],
+    );
+  }
+}

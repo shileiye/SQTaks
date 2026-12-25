@@ -1,10 +1,22 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/models/address_book.dart';
 import '../../core/models/contact.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/common.dart';
+
+const kBookPalette = [
+  '#2563EB',
+  '#16806A',
+  '#C2790A',
+  '#B45373',
+  '#0E7490',
+  '#6D4AC4',
+  '#B45309',
+  '#3B729F',
+];
 
 Color bookColor(String? hex) {
   if (hex == null) return const Color(0xFF2563EB);
@@ -13,12 +25,159 @@ Color bookColor(String? hex) {
   return v == null ? const Color(0xFF2563EB) : Color(v);
 }
 
-/// 通讯录管理：展示本地 / 系统 / CardDAV 地址簿，支持为远程通讯录创建别名与查看联系人数量。
+String bookKindLabel(Map<String, Object?> b, {bool withReadOnly = true}) {
+  final kind = b['kind'] as String? ?? 'local';
+  if (kind == 'carddav') {
+    final readOnly = (b['read_only'] as int? ?? 0) == 1;
+    return withReadOnly && readOnly ? 'CardDAV · 只读' : 'CardDAV';
+  }
+  if (kind == 'system') return '本机系统';
+  return '本地';
+}
+
+bool isReadOnlyBook(Map<String, Object?> b) =>
+    b['kind'] == 'carddav' && (b['read_only'] as int? ?? 0) == 1;
+
+bool isEnabledBook(Map<String, Object?> b) => (b['enabled'] as int? ?? 1) == 1;
+
+/// 通讯录管理：本地通讯录支持新建 / 重命名 / 改色 / 删除；远程通讯录支持创建别名；
+/// 全部通讯录支持长按拖动排序（仅影响本机展示顺序）。已禁用的远程通讯录在同步中心管理，不在此显示。
 Future<void> showAddressBooksDialog(BuildContext context, WidgetRef ref) {
   return showDialog<void>(
     context: context,
     builder: (_) => const _AddressBooksDialog(),
   );
+}
+
+/// 联系人「+N」折叠弹层：展示该联系人所属的全部可见通讯录，并可跳转通讯录管理。
+Future<void> showContactBooksPopup(
+    BuildContext context, WidgetRef ref, Contact contact, String contactName) {
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) => _ContactBooksPopup(contact: contact, contactName: contactName),
+  );
+}
+
+class _ContactBooksPopup extends ConsumerWidget {
+  final Contact contact;
+  final String contactName;
+  const _ContactBooksPopup({required this.contact, required this.contactName});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = colorsOf(context);
+    final books = ref.watch(visibleAddressBooksProvider);
+    final mine = [
+      for (final id in contact.bookIds)
+        if (books.where((b) => b['id'] == id).firstOrNull != null)
+          books.where((b) => b['id'] == id).first,
+    ];
+    final width = MediaQuery.sizeOf(context).width;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(16),
+      child: Container(
+        key: const Key('contact-books-popup'),
+        width: width < 600 ? width - 32 : 300,
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.7),
+        padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+        decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(14)),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text('所属通讯录（${mine.length}）',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: c.text)),
+                ),
+                InkWell(
+                  onTap: () => Navigator.pop(context),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(Icons.close, size: 16, color: c.textSub),
+                  ),
+                ),
+              ],
+            ),
+            if (contactName.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 1, bottom: 6),
+                child: Text(contactName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 10, color: c.textSub)),
+              ),
+            if (mine.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text('未归属任何通讯录', style: TextStyle(fontSize: 11, color: c.textSub)),
+              )
+            else
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
+                  children: [
+                    for (final b in mine)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 5),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                color: bookColor(b['color_hex'] as String?),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(addressBookDisplayName(b),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12, color: c.text)),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(bookKindLabel(b),
+                                style: TextStyle(
+                                    fontSize: 9,
+                                    color: isReadOnlyBook(b) ? c.warning : c.textSub)),
+                            if (isReadOnlyBook(b)) ...[
+                              const SizedBox(width: 3),
+                              Icon(Icons.lock_outline, size: 11, color: c.warning),
+                            ],
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            Divider(height: 14, color: c.divider),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                key: const Key('contact-books-popup-manage'),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 30),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  textStyle: const TextStyle(fontSize: 11),
+                ),
+                onPressed: () {
+                  Navigator.pop(context);
+                  showAddressBooksDialog(context, ref);
+                },
+                child: const Text('管理通讯录 →'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _AddressBooksDialog extends ConsumerWidget {
@@ -27,10 +186,10 @@ class _AddressBooksDialog extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = colorsOf(context);
-    final books = ref.watch(addressBooksProvider).value ?? const <Map<String, Object?>>[];
+    final books = ref.watch(visibleAddressBooksProvider);
     final contacts = ref.watch(contactsProvider).value ?? const <Contact>[];
     final width = MediaQuery.sizeOf(context).width;
-    final dialogWidth = width < 600 ? width - 24 : 520.0;
+    final dialogWidth = width < 600 ? width - 24 : 540.0;
     final counts = <String, int>{};
     for (final ct in contacts) {
       for (final id in ct.bookIds) {
@@ -59,8 +218,8 @@ class _AddressBooksDialog extends ConsumerWidget {
                         Text('通讯录管理',
                             style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: c.text)),
                         const SizedBox(height: 3),
-                        Text('同一联系人可归属多个通讯录；远程通讯录支持创建别名（仅影响本机显示）',
-                            style: TextStyle(fontSize: 11, color: c.textSub)),
+                        Text('长按整行或左侧把手拖动调整顺序；本地通讯录可重命名/改色/删除，远程通讯录可设置别名',
+                            style: TextStyle(fontSize: 11, color: c.textSub, height: 1.35)),
                       ],
                     ),
                   ),
@@ -72,99 +231,192 @@ class _AddressBooksDialog extends ConsumerWidget {
                 ],
               ),
             ),
-            Flexible(
-              child: books.isEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text('暂无通讯录', style: TextStyle(fontSize: 12, color: c.textSub)),
-                    )
-                  : ListView.builder(
-                      shrinkWrap: true,
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                      itemCount: books.length,
-                      itemBuilder: (context, i) {
-                        final b = books[i];
-                        final id = b['id'] as String;
-                        final alias = (b['alias'] as String?)?.trim() ?? '';
-                        final readOnly = b['kind'] == 'carddav' && (b['read_only'] as int? ?? 0) == 1;
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
-                          decoration: BoxDecoration(
-                            color: c.bg,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: c.divider),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 12,
-                                height: 12,
-                                decoration: BoxDecoration(
-                                  color: bookColor(b['color_hex'] as String?),
-                                  shape: BoxShape.circle,
-                                ),
+            if (books.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text('暂无通讯录', style: TextStyle(fontSize: 12, color: c.textSub)),
+              )
+            else
+              Flexible(
+                child: ReorderableListView.builder(
+                  key: const Key('address-books-reorder'),
+                  shrinkWrap: true,
+                  buildDefaultDragHandles: false,
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                  itemCount: books.length,
+                  proxyDecorator: (child, index, animation) => Material(
+                    color: Colors.transparent,
+                    elevation: 4,
+                    borderRadius: BorderRadius.circular(10),
+                    child: child,
+                  ),
+                  onReorderItem: (oldIndex, newIndex) {
+                    final ids = books.map((b) => b['id'] as String).toList();
+                    final moved = ids.removeAt(oldIndex);
+                    ids.insert(newIndex, moved);
+                    ref.read(addressBookActionsProvider).reorder(ids);
+                  },
+                  itemBuilder: (context, i) {
+                    final b = books[i];
+                    final id = b['id'] as String;
+                    final kind = b['kind'] as String? ?? 'local';
+                    final isLocal = kind == 'local';
+                    final isSystem = kind == 'system';
+                    final isRemote = kind == 'carddav';
+                    final isDefaultLocal = id == AddressBook.localDefaultId;
+                    final alias = (b['alias'] as String?)?.trim() ?? '';
+                    final readOnly = isReadOnlyBook(b);
+                    return ReorderableDelayedDragStartListener(
+                      key: ValueKey('book-row-$id'),
+                      index: i,
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.fromLTRB(8, 8, 4, 8),
+                        decoration: BoxDecoration(
+                          color: c.bg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: c.divider),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.drag_indicator, size: 18, color: c.textSub),
+                            const SizedBox(width: 4),
+                            Container(
+                              width: 12,
+                              height: 12,
+                              decoration: BoxDecoration(
+                                color: bookColor(b['color_hex'] as String?),
+                                shape: BoxShape.circle,
                               ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            addressBookDisplayName(b),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                                fontSize: 13, fontWeight: FontWeight.w600, color: c.text),
-                                          ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          addressBookDisplayName(b),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                              fontSize: 13, fontWeight: FontWeight.w600, color: c.text),
                                         ),
-                                        const SizedBox(width: 6),
-                                        _Tag(
-                                          label: switch (b['kind']) {
-                                            'carddav' => 'CardDAV',
-                                            'system' => '本机系统',
-                                            _ => '本地',
-                                          },
-                                          c: c,
-                                        ),
-                                        if (alias.isNotEmpty && alias != b['name']) ...[
-                                          const SizedBox(width: 4),
-                                          Flexible(
-                                            child: Text('原名：${b['name']}',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(fontSize: 9, color: c.textSub)),
-                                          ),
-                                        ],
-                                        if (readOnly) ...[
-                                          const SizedBox(width: 4),
-                                          _Tag(label: '只读', c: c, color: c.warning),
-                                        ],
+                                      ),
+                                      const SizedBox(width: 6),
+                                      _Tag(
+                                        label: switch (kind) {
+                                          'carddav' => 'CardDAV',
+                                          'system' => '本机系统',
+                                          _ => '本地',
+                                        },
+                                        c: c,
+                                      ),
+                                      if (isDefaultLocal) ...[
+                                        const SizedBox(width: 4),
+                                        _Tag(label: '默认', c: c, color: c.primary),
                                       ],
-                                    ),
+                                      if (readOnly) ...[
+                                        const SizedBox(width: 4),
+                                        _Tag(label: '只读', c: c, color: c.warning),
+                                      ],
+                                    ],
+                                  ),
+                                  if (isRemote && alias.isNotEmpty && alias != b['name']) ...[
                                     const SizedBox(height: 2),
-                                    Text(
-                                      '${counts[id] ?? 0} 位联系人'
-                                      '${b['kind'] == 'carddav' ? ' · 上次同步：${formatLastSyncTime(b['last_synced_at'])}' : ''}',
-                                      style: TextStyle(fontSize: 10, color: c.textSub),
-                                    ),
+                                    Text('原名：${b['name']}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 9, color: c.textSub)),
                                   ],
-                                ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${counts[id] ?? 0} 位联系人'
+                                    '${isRemote ? ' · 上次同步：${formatLastSyncTime(b['last_synced_at'])}' : (isDefaultLocal ? ' · 默认通讯录，不可删除' : (isSystem ? ' · 由本机系统同步维护' : ' · 本地通讯录'))}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 10, color: c.textSub),
+                                  ),
+                                ],
                               ),
+                            ),
+                            if (isRemote)
                               IconButton(
+                                key: Key('book-alias-$id'),
                                 tooltip: '设置别名',
                                 visualDensity: VisualDensity.compact,
                                 icon: Icon(Icons.label_outline, size: 18, color: c.textSub),
                                 onPressed: () => _editAlias(context, ref, b),
                               ),
+                            if (isLocal) ...[
+                              IconButton(
+                                key: Key('book-rename-$id'),
+                                tooltip: '重命名',
+                                visualDensity: VisualDensity.compact,
+                                icon: Icon(Icons.edit_outlined, size: 17, color: c.textSub),
+                                onPressed: () => _renameLocal(context, ref, b),
+                              ),
+                              PopupMenuButton<String>(
+                                key: Key('book-recolor-$id'),
+                                tooltip: '修改颜色',
+                                enabled: true,
+                                onSelected: (hex) =>
+                                    ref.read(addressBookActionsProvider).recolor(id, hex),
+                                itemBuilder: (_) => [
+                                  for (final hex in kBookPalette)
+                                    PopupMenuItem(
+                                      value: hex,
+                                      child: Row(children: [
+                                        Container(
+                                          width: 14,
+                                          height: 14,
+                                          decoration: BoxDecoration(
+                                              color: bookColor(hex), shape: BoxShape.circle),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(hex, style: TextStyle(fontSize: 12, color: c.text)),
+                                      ]),
+                                    ),
+                                ],
+                                child: Padding(
+                                  padding: const EdgeInsets.all(8),
+                                  child: Icon(Icons.palette_outlined, size: 17, color: c.textSub),
+                                ),
+                              ),
                             ],
-                          ),
-                        );
-                      },
-                    ),
+                            if (isLocal && !isDefaultLocal)
+                              IconButton(
+                                key: Key('book-delete-$id'),
+                                tooltip: '删除通讯录',
+                                visualDensity: VisualDensity.compact,
+                                icon: Icon(Icons.delete_outline, size: 18, color: c.danger),
+                                onPressed: () => _deleteLocal(context, ref, b, counts[id] ?? 0),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.tonalIcon(
+                  key: const Key('new-local-book'),
+                  onPressed: () => _createLocal(context, ref),
+                  icon: const Icon(Icons.add, size: 17),
+                  label: const Text('新建本地通讯录'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    textStyle: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ),
             ),
           ],
         ),
@@ -174,46 +426,175 @@ class _AddressBooksDialog extends ConsumerWidget {
 
   Future<void> _editAlias(BuildContext context, WidgetRef ref, Map<String, Object?> b) async {
     final current = (b['alias'] as String?) ?? '';
-    final controller = TextEditingController(text: current);
+    final value = await showDialog<String>(
+      context: context,
+      builder: (_) => TextPromptDialog(
+        title: '设置通讯录别名',
+        description: '原名：${b['name'] ?? ''}',
+        label: '别名（留空恢复原名称）',
+        hintText: '如：我的联系人、团队',
+        helperText: '别名仅影响本机显示，不会修改服务端通讯录名称。',
+        initialValue: current,
+        allowClear: true,
+        fieldKey: const Key('book-alias-field'),
+        confirmKey: const Key('book-alias-save'),
+      ),
+    );
+    if (value == null) return;
+    if (value == current) return;
+    await ref.read(addressBookActionsProvider).setAlias(b['id'] as String, value);
+  }
+
+  Future<void> _renameLocal(BuildContext context, WidgetRef ref, Map<String, Object?> b) async {
+    final current = b['name'] as String? ?? '';
+    final value = await showDialog<String>(
+      context: context,
+      builder: (_) => TextPromptDialog(
+        title: '重命名通讯录',
+        description: '修改后立即生效；仅影响本机显示名称，不会影响其中的联系人。',
+        label: '通讯录名称',
+        initialValue: current,
+        maxLength: 30,
+        requiredMessage: '名称不能为空',
+        fieldKey: const Key('book-rename-field'),
+        confirmKey: const Key('book-rename-save'),
+      ),
+    );
+    if (value == null || value.isEmpty || value == current) return;
+    await ref.read(addressBookActionsProvider).renameLocal(b['id'] as String, value);
+  }
+
+  Future<void> _deleteLocal(
+      BuildContext context, WidgetRef ref, Map<String, Object?> b, int count) async {
+    final c = colorsOf(context);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('设置通讯录别名'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('原名：${b['name'] ?? ''}',
-                style: TextStyle(fontSize: 11, color: colorsOf(ctx).textSub)),
-            const SizedBox(height: 8),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: '别名（留空恢复原名称）',
-                hintText: '如：我的联系人、团队',
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text('别名仅影响本机显示，不会修改服务端通讯录名称。',
-                style: TextStyle(fontSize: 10, color: colorsOf(ctx).textSub)),
-          ],
-        ),
+        title: Text('删除通讯录「${addressBookDisplayName(b)}」？'),
+        content: Text(
+            '将解除 $count 位联系人与该通讯录的归属关系，不会删除联系人；'
+            '仅属于该通讯录的联系人会自动归入「本地通讯录」。此操作不可恢复。'),
         actions: [
-          if (current.isNotEmpty)
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('清除别名')),
-          TextButton(onPressed: () => Navigator.pop(ctx, null), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+            key: const Key('book-delete-confirm'),
+            style: FilledButton.styleFrom(backgroundColor: c.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除'),
+          ),
         ],
       ),
     );
-    final value = controller.text.trim();
-    controller.dispose();
-    // false 表示清除；null 表示取消（showDialog 默认返回 null）
-    if (ok == null) return;
-    final next = ok ? value : '';
-    if (next == current) return;
-    await ref.read(addressBookActionsProvider).setAlias(b['id'] as String, next);
+    if (ok != true) return;
+    await ref.read(addressBookActionsProvider).delete(b['id'] as String);
+  }
+
+  Future<void> _createLocal(BuildContext context, WidgetRef ref) async {
+    final result = await showDialog<_NewBookResult>(
+      context: context,
+      builder: (_) => const _CreateBookDialog(),
+    );
+    if (result == null) return;
+    await ref.read(addressBookActionsProvider)
+        .createLocal(name: result.name, colorHex: result.colorHex);
+  }
+}
+
+class _NewBookResult {
+  final String name;
+  final String colorHex;
+  const _NewBookResult(this.name, this.colorHex);
+}
+
+class _CreateBookDialog extends StatefulWidget {
+  const _CreateBookDialog();
+
+  @override
+  State<_CreateBookDialog> createState() => _CreateBookDialogState();
+}
+
+class _CreateBookDialogState extends State<_CreateBookDialog> {
+  final TextEditingController _nameCtrl = TextEditingController();
+  String _color = kBookPalette[1];
+  String? _error;
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colorsOf(context);
+    return AlertDialog(
+      backgroundColor: c.surface,
+      title: const Text('新建本地通讯录'),
+      content: SizedBox(
+        width: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              key: const Key('new-book-name'),
+              controller: _nameCtrl,
+              autofocus: true,
+              maxLength: 30,
+              decoration: InputDecoration(
+                labelText: '通讯录名称',
+                hintText: '如：客户、大学同学',
+                errorText: _error,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text('颜色', style: TextStyle(fontSize: 11, color: c.textSub)),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final hex in kBookPalette)
+                  InkWell(
+                    onTap: () => setState(() => _color = hex),
+                    borderRadius: BorderRadius.circular(100),
+                    child: Container(
+                      width: 26,
+                      height: 26,
+                      decoration: BoxDecoration(
+                        color: bookColor(hex),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: _color == hex ? c.text : Colors.transparent,
+                          width: 2,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text('本地通讯录仅保存在本机；可在联系人编辑中勾选它，或之后把联系人「同步到通讯录」。',
+                style: TextStyle(fontSize: 10, color: c.textSub, height: 1.4)),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        FilledButton(
+          key: const Key('new-book-save'),
+          onPressed: () {
+            final v = _nameCtrl.text.trim();
+            if (v.isEmpty) {
+              setState(() => _error = '请输入通讯录名称');
+              return;
+            }
+            Navigator.pop(context, _NewBookResult(v, _color));
+          },
+          child: const Text('创建'),
+        ),
+      ],
+    );
   }
 }
 
@@ -267,8 +648,8 @@ class _SyncToBooksDialogState extends ConsumerState<_SyncToBooksDialog> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_initialized) return;
-    final books = ref.watch(addressBooksProvider).value;
-    if (books == null) return;
+    final books = ref.watch(visibleAddressBooksProvider);
+    if (books.isEmpty) return;
     _initialized = true;
     if (_single) {
       _selected.addAll(widget.contacts.first.bookIds);
@@ -302,7 +683,7 @@ class _SyncToBooksDialogState extends ConsumerState<_SyncToBooksDialog> {
   @override
   Widget build(BuildContext context) {
     final c = colorsOf(context);
-    final books = ref.watch(addressBooksProvider).value ?? const <Map<String, Object?>>[];
+    final books = ref.watch(visibleAddressBooksProvider);
     final width = MediaQuery.sizeOf(context).width;
     final dialogWidth = width < 600 ? width - 24 : 440.0;
     final count = widget.contacts.length;
@@ -358,7 +739,7 @@ class _SyncToBooksDialogState extends ConsumerState<_SyncToBooksDialog> {
                     for (final b in books)
                       Builder(builder: (context) {
                         final id = b['id'] as String;
-                        final readOnly = b['kind'] == 'carddav' && (b['read_only'] as int? ?? 0) == 1;
+                        final readOnly = isReadOnlyBook(b);
                         final containCount = widget.contacts.where((ct) => ct.bookIds.contains(id)).length;
                         return Material(
                           color: Colors.transparent,

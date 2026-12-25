@@ -27,12 +27,17 @@ void main() {
     final future = event('将来日程', 3);
     final undated = ScheduleItem.create(
       kind: ItemKind.task, title: '未排期任务', calendarId: 'tasks_work');
+    // 仅内容日时间线只渲染有内容的日期；补充前后若干天以便验证上下滚动
+    final fillers = <ScheduleItem>[
+      for (var i = 1; i <= 6; i++) event('过去安排 $i', -i - 1),
+      for (var i = 1; i <= 6; i++) event('未来安排 $i', i + 4),
+    ];
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.build('clear_sky', ThemeMode.light),
       home: Scaffold(
         body: TimelineView(
           anchor: anchor,
-          items: [past, today, future, undated],
+          items: [past, today, future, undated, ...fillers],
           onItemTap: (_) {},
           onToggleDone: (_) {},
           onScheduleTask: (_, __) {},

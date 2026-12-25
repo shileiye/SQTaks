@@ -75,6 +75,71 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
     });
   }
 
+  Future<void> _batchDelete() async {
+    final chosen = ref
+        .read(visibleContactsProvider)
+        .where((ct) => _selectedUids.contains(ct.uid))
+        .toList();
+    if (chosen.isEmpty) return;
+    final books = ref.read(addressBooksProvider).value ?? const <Map<String, Object?>>[];
+    final remoteIds = books
+        .where((b) => b['kind'] == 'carddav')
+        .map((b) => b['id'] as String)
+        .toSet();
+    final remoteCount = chosen.where((c) => c.bookIds.any(remoteIds.contains)).length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final dc = colorsOf(ctx);
+        return AlertDialog(
+          title: Text('删除所选 ${chosen.length} 位联系人？'),
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '将删除本地记录${remoteCount > 0 ? '，并在下次同步时从所属 $remoteCount 个 CardDAV 通讯录移除对应 vCard' : ''}。',
+                  style: TextStyle(fontSize: 12, color: dc.text, height: 1.5),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '同时移除由这些联系人生成的生日与纪念日日程；不会删除手机系统通讯录中的联系人。',
+                  style: TextStyle(fontSize: 12, color: dc.textSub, height: 1.5),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: dc.danger.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text('此操作不可恢复，请确认后继续。',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: dc.danger)),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+            FilledButton(
+              key: const Key('batch-delete-confirm'),
+              style: FilledButton.styleFrom(backgroundColor: dc.danger),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text('删除 ${chosen.length} 位'),
+            ),
+          ],
+        );
+      },
+    );
+    if (ok != true) return;
+    final removed = await ref.read(contactActionsProvider).deleteMany(chosen);
+    if (!mounted) return;
+    _exitSelection();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已删除 $removed 位联系人')));
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = colorsOf(context);
@@ -82,7 +147,8 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
     final width = MediaQuery.sizeOf(context).width;
     final twoPane = width >= 860;
     final accounts = ref.watch(syncAccountsProvider).value ?? [];
-    final books = ref.watch(addressBooksProvider).value ?? const <Map<String, Object?>>[];
+    // 已禁用（不显示）的远程通讯录不在联系人页出现；仅属于禁用通讯录的联系人同样不显示
+    final books = ref.watch(visibleAddressBooksProvider);
     final cardAccounts = accounts.where((a) => a['protocol'] == 'carddav').toList();
     int? lastSync;
     for (final a in cardAccounts) {
@@ -93,13 +159,17 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
     return async.when(
       loading: () => const LoadingSkeleton(),
       error: (e, _) => EmptyState(title: '读取联系人失败', subtitle: '$e'),
-      data: (contacts) {
+      data: (_) {
+        final contacts = ref.watch(visibleContactsProvider);
         final q = _query.trim().toLowerCase();
+        final validBookIds = books.map((b) => b['id'] as String).toSet();
+        final effectiveFilter =
+            _bookFilter != null && validBookIds.contains(_bookFilter) ? _bookFilter : null;
         // 清理已不存在的选中项
         final validUids = contacts.map((e) => e.uid).toSet();
         _selectedUids.removeWhere((uid) => !validUids.contains(uid));
         final filtered = contacts.where((ct) {
-          if (_bookFilter != null && !ct.bookIds.contains(_bookFilter)) return false;
+          if (effectiveFilter != null && !ct.bookIds.contains(effectiveFilter)) return false;
           if (q.isEmpty) return true;
           return ct.displayName.toLowerCase().contains(q) ||
               ct.company.toLowerCase().contains(q) ||
@@ -118,7 +188,7 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
           contacts: filtered,
           total: contacts.length,
           books: books,
-          bookFilter: _bookFilter,
+          bookFilter: effectiveFilter,
           selectedUid: selected?.uid,
           searchController: _search,
           searchFocus: _searchFocus,
@@ -154,6 +224,7 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
               if (ok == true && mounted) _exitSelection();
             });
           },
+          onBatchDelete: _batchDelete,
           onManageBooks: () => showAddressBooksDialog(context, ref),
           onQueryChanged: (v) => setState(() => _query = v),
           onBookFilterChanged: (id) => setState(() => _bookFilter = id),
@@ -221,6 +292,7 @@ class _ContactListPanel extends StatelessWidget {
   final VoidCallback onExitSelection;
   final VoidCallback onSelectAll;
   final VoidCallback onBatchSync;
+  final VoidCallback onBatchDelete;
   final VoidCallback onManageBooks;
   final ValueChanged<String> onQueryChanged;
   final ValueChanged<String?> onBookFilterChanged;
@@ -249,6 +321,7 @@ class _ContactListPanel extends StatelessWidget {
     required this.onExitSelection,
     required this.onSelectAll,
     required this.onBatchSync,
+    required this.onBatchDelete,
     required this.onManageBooks,
     required this.onQueryChanged,
     required this.onBookFilterChanged,
@@ -402,6 +475,18 @@ class _ContactListPanel extends StatelessWidget {
                           ),
                           child: const Text('同步到通讯录'),
                         ),
+                        TextButton.icon(
+                          key: const Key('contacts-batch-delete'),
+                          onPressed: selectedUids.isEmpty ? null : onBatchDelete,
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 28),
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            foregroundColor: c.danger,
+                            textStyle: const TextStyle(fontSize: 11),
+                          ),
+                          icon: Icon(Icons.delete_outline, size: 14, color: c.danger),
+                          label: const Text('删除'),
+                        ),
                         TextButton(
                           onPressed: onExitSelection,
                           style: TextButton.styleFrom(
@@ -510,7 +595,7 @@ class _BookFilterChip extends StatelessWidget {
       );
 }
 
-class _ContactTile extends StatelessWidget {
+class _ContactTile extends ConsumerWidget {
   final Contact contact;
   final List<Map<String, Object?>> books;
   final bool selected;
@@ -530,11 +615,14 @@ class _ContactTile extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final sub = [contact.company, contact.title].where((s) => s.isNotEmpty).join(' · ');
     final hasBirthday = contact.birthday != null;
     final eventCount = contact.events.length;
     final hasTags = hasBirthday || eventCount > 0 || books.isNotEmpty;
+    // 列表最多直接展示 2 个通讯录标签；其余折叠为 +N，点击查看全部
+    final shownBooks = books.take(2).toList();
+    final hiddenBookCount = books.length - shownBooks.length;
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: InkWell(
@@ -578,14 +666,23 @@ class _ContactTile extends StatelessWidget {
                         spacing: 5,
                         runSpacing: 4,
                         children: [
-                          // 所属通讯录标签（支持多个，别名优先）
-                          for (final b in books)
+                          // 所属通讯录标签（最多 2 个，其余折叠为 +N 弹层）
+                          for (final b in shownBooks)
                             _MiniTag(
                               icon: Icons.folder_outlined,
                               label: addressBookDisplayName(b),
                               active: true,
                               c: c,
                               color: bookColor(b['color_hex'] as String?),
+                              maxWidth: 96,
+                            ),
+                          if (hiddenBookCount > 0)
+                            _OverflowTag(
+                              key: Key('book-overflow-${contact.uid}'),
+                              count: hiddenBookCount,
+                              c: c,
+                              onTap: () => showContactBooksPopup(
+                                  context, ref, contact, contact.displayName),
                             ),
                           if (hasBirthday)
                             _MiniTag(
@@ -622,27 +719,68 @@ class _MiniTag extends StatelessWidget {
   final bool active;
   final ScheduleColors c;
   final Color? color;
-  const _MiniTag({required this.icon, required this.label, required this.active, required this.c, this.color});
+  final double maxWidth;
+  const _MiniTag({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.c,
+    this.color,
+    this.maxWidth = double.infinity,
+  });
 
   @override
   Widget build(BuildContext context) {
     final accent = color ?? c.primary;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: active ? accent.withValues(alpha: 0.10) : c.surfaceAlt,
-        borderRadius: BorderRadius.circular(5),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 11, color: active ? accent : c.textSub),
-          const SizedBox(width: 3),
-          Text(label, style: TextStyle(fontSize: 9, color: active ? accent : c.textSub)),
-        ],
+    return Tooltip(
+      message: label,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        decoration: BoxDecoration(
+          color: active ? accent.withValues(alpha: 0.10) : c.surfaceAlt,
+          borderRadius: BorderRadius.circular(5),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 11, color: active ? accent : c.textSub),
+            const SizedBox(width: 3),
+            Flexible(
+              child: Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 9, color: active ? accent : c.textSub)),
+            ),
+          ],
+        ),
       ),
     );
   }
+}
+
+/// 折叠的通讯录数量胶囊：点击弹出该联系人的完整通讯录列表。
+class _OverflowTag extends StatelessWidget {
+  final int count;
+  final ScheduleColors c;
+  final VoidCallback onTap;
+  const _OverflowTag({super.key, required this.count, required this.c, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(5),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: c.surfaceAlt,
+            borderRadius: BorderRadius.circular(5),
+            border: Border.all(color: c.divider),
+          ),
+          child: Text('+$count',
+              style: TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: c.textSub)),
+        ),
+      );
 }
 
 class _Avatar extends StatelessWidget {
@@ -706,7 +844,7 @@ class ContactDetailPanel extends ConsumerWidget {
     final now = DateTime.now();
     final nextBirthday = contact.birthday?.nextOccurrence(now);
     final activeEvents = contact.events.where((e) => e.date.isValid).toList();
-    final books = ref.watch(addressBooksProvider).value ?? const <Map<String, Object?>>[];
+    final books = ref.watch(visibleAddressBooksProvider);
     final myBooks = [for (final id in contact.bookIds) if (books.where((b) => b['id'] == id).firstOrNull != null) books.where((b) => b['id'] == id).first];
 
     return ListView(
