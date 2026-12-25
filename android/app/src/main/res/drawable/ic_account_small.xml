@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 账号认证器 smallIcon：供系统账号列表 / 联系人分账号面板使用，单色矢量避免彩色图标发虚 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7,2h10a2,2 0,0 1,2 2v16a2,2 0,0 1,-2 2H7a2,2 0,0 1,-2 -2V4a2,2 0,0 1,2 -2zM7,4v16h10V4H7zM8,7h8v2H8V7zM8,11h8v2H8v-2zM8,15h5v2H8v-2z" />
+</vector>

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -10,7 +11,8 @@ import 'package:workmanager/workmanager.dart';
 
 import '../database/app_database.dart';
 import '../models/schedule_item.dart';
-import '../sync/sync_engine.dart';
+import '../platform/system_account.dart';
+import '../sync/sync_hub.dart';
 import '../utils/date_utils.dart';
 import '../utils/rrule.dart';
 
@@ -21,12 +23,17 @@ void callbackDispatcher() {
   Workmanager().executeTask((task, inputData) async {
     if (task == backgroundSyncTask) {
       try {
-        // 后台任务独立进程初始化数据库，先拉取远端变更再调度提醒
+        // v0.0.9：后台任务执行统一的三方同步总线（系统 ↔ 本地 ↔ 远端），再调度提醒
         await AppDatabase.instance.database;
         final autoEnabled = await AppDatabase.instance.getSetting('auto_sync_enabled', '1');
-        if (autoEnabled == '1') {
+        // Android 的完整三方同步由原生 SyncPeriodicWorker / SyncAdapter 启动无界面引擎执行
+        // （该引擎注册了系统账号通道）；此处仅负责非 Android 平台的远端同步与提醒重排。
+        if (autoEnabled == '1' && !Platform.isAndroid) {
           try {
-            await SyncEngine().syncAll();
+            try {
+              await SystemAccountBridge.instance.consumePending();
+            } catch (_) {}
+            await SyncHub().run(includeSystem: true, includeRemote: true, importOther: true);
           } catch (e) {
             debugPrint('Background sync skipped: $e');
           }
@@ -152,23 +159,92 @@ class NotificationService {
 
   Future<void> initBackground() async {
     if (kIsWeb) return;
-    if (Platform.isAndroid || Platform.isIOS) {
-      int minutes = 15;
-      try {
-        final raw = await AppDatabase.instance.getSetting('sync_interval_minutes', '15');
-        minutes = (int.tryParse(raw) ?? 15).clamp(15, 1440);
-      } catch (_) {}
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    int minutes = 15;
+    var enabled = true;
+    try {
+      final raw = await AppDatabase.instance.getSetting('sync_interval_minutes', '15');
+      minutes = (int.tryParse(raw) ?? 15).clamp(15, 1440);
+      enabled = (await AppDatabase.instance.getSetting('auto_sync_enabled', '1')) != '0';
+    } catch (_) {}
+    await updateBackgroundSync(minutes: minutes, enabled: enabled);
+  }
+
+  /// v0.0.9：按设置注册/重排/取消后台周期同步任务（间隔变化、自动同步开关变化时调用）。
+  /// Android WorkManager 周期任务最小间隔为 15 分钟；小于 15 分钟的设置仅在前台生效。
+  Future<void> updateBackgroundSync({required int minutes, required bool enabled}) async {
+    if (kIsWeb) return;
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    try {
       await Workmanager().initialize(callbackDispatcher);
+      await Workmanager().cancelByUniqueName(backgroundSyncTask);
+      if (!enabled) {
+        debugPrint('Background sync disabled');
+        return;
+      }
       await Workmanager().registerPeriodicTask(
         backgroundSyncTask,
         backgroundSyncTask,
-        frequency: Duration(minutes: minutes),
+        frequency: Duration(minutes: minutes.clamp(15, 1440)),
         constraints: Constraints(networkType: NetworkType.connected),
+        existingWorkPolicy: ExistingPeriodicWorkPolicy.update,
       );
+    } catch (e) {
+      debugPrint('Background sync schedule failed: $e');
+    }
+    // Android：原生 WorkManager Worker 执行完整三方同步（启动无界面引擎，注册了系统账号通道）
+    if (Platform.isAndroid) {
+      try {
+        await SystemAccountBridge.instance
+            .scheduleBackgroundSync(minutes: minutes, enabled: enabled);
+      } catch (e) {
+        debugPrint('Native background sync schedule failed: $e');
+      }
     }
   }
 
-  Future<void> scheduleUpcomingAlarms() async {
+  bool _alarmsRunning = false;
+  bool _alarmsQueued = false;
+  Timer? _alarmsDebounce;
+  final List<Completer<void>> _alarmsWaiters = [];
+
+  /// v0.0.9：合并通知重排。保存/删除/同步等路径可能在短时间内多次触发，
+  /// 这里用 20ms 合并窗口 + 单飞队列，把多轮「cancelAll + 逐条 zonedSchedule」合并为一次，
+  /// 避免主线程被平台调用阻塞造成保存/删除卡顿。
+  Future<void> scheduleUpcomingAlarms() {
+    final waiter = Completer<void>();
+    _alarmsWaiters.add(waiter);
+    _alarmsDebounce?.cancel();
+    _alarmsDebounce = Timer(const Duration(milliseconds: 20), _drainAlarmQueue);
+    return waiter.future;
+  }
+
+  Future<void> _drainAlarmQueue() async {
+    if (_alarmsRunning) {
+      _alarmsQueued = true;
+      return;
+    }
+    _alarmsRunning = true;
+    try {
+      do {
+        _alarmsQueued = false;
+        final waiters = List<Completer<void>>.of(_alarmsWaiters);
+        _alarmsWaiters.clear();
+        try {
+          await _rescheduleAlarms();
+        } catch (e) {
+          debugPrint('scheduleUpcomingAlarms failed: $e');
+        }
+        for (final w in waiters) {
+          if (!w.isCompleted) w.complete();
+        }
+      } while (_alarmsQueued || _alarmsWaiters.isNotEmpty);
+    } finally {
+      _alarmsRunning = false;
+    }
+  }
+
+  Future<void> _rescheduleAlarms() async {
     // 任意调用路径（含后台 isolate）都先确保时区与插件已就绪
     await initForBackground();
     final enabled = await AppDatabase.instance.getSetting('notifications_enabled', '1');

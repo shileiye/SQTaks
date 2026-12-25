@@ -8,12 +8,94 @@ import android.content.Context
 import android.content.Intent
 import android.content.SyncResult
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import io.flutter.FlutterInjector
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * v0.0.9：无界面同步引擎执行器（参照 DAVx⁵ 由 SyncAdapter 在后台完成同步的思路）。
+ * 系统在通讯录/日历变更、网络恢复或周期到达时调度 SyncAdapter；这里启动无界面
+ * FlutterEngine 执行 Dart 入口 `backgroundSyncMain`，由统一的三方同步总线完成
+ * 「系统 ↔ 本地 ↔ 远端」同步，随后销毁引擎。这样应用未打开时也能自动同步。
+ */
+object HeadlessSyncRunner {
+    private val running = AtomicBoolean(false)
+    private const val CHANNEL = "com.magicschedule/background_sync"
+
+    /** 返回是否执行/已由前台引擎接管；超时或异常返回 false（调用方保留 pending 标记）。 */
+    fun run(app: Context, timeoutMs: Long = 90_000L): Boolean {
+        // 前台 Flutter 引擎存活：notifyDart 已回调 Dart 侧同步，无需再起无界面引擎
+        if (SystemAccountBridge.onChanged != null) return true
+        if (!running.compareAndSet(false, true)) return false
+        val latch = CountDownLatch(1)
+        var engine: FlutterEngine? = null
+        val main = Handler(Looper.getMainLooper())
+        try {
+            val loader = FlutterInjector.instance().flutterLoader()
+            if (!loader.initialized()) {
+                loader.startInitialization(app)
+            }
+            main.post {
+                try {
+                    loader.ensureInitializationCompleteAsync(app, null, main) {
+                        try {
+                            val eng = FlutterEngine(app)
+                            engine = eng
+                            // 为无界面引擎注册系统账号通道（不注册前台 ContentObserver，不覆盖 onChanged）
+                            try {
+                                SystemAccountPlugin(app, eng.dartExecutor.binaryMessenger, false).configure()
+                            } catch (_: Throwable) {
+                            }
+                            MethodChannel(eng.dartExecutor.binaryMessenger, CHANNEL)
+                                .setMethodCallHandler { call, result ->
+                                    if (call.method == "done" || call.method == "error") {
+                                        result.success(null)
+                                        latch.countDown()
+                                    } else {
+                                        result.notImplemented()
+                                    }
+                                }
+                            eng.dartExecutor.executeDartEntrypoint(
+                                DartExecutor.DartEntrypoint(
+                                    loader.findAppBundlePath(),
+                                    "backgroundSyncMain"
+                                )
+                            )
+                        } catch (_: Throwable) {
+                            latch.countDown()
+                        }
+                    }
+                } catch (_: Throwable) {
+                    latch.countDown()
+                }
+            }
+            val finished = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            main.post {
+                try {
+                    engine?.destroy()
+                } catch (_: Throwable) {
+                }
+            }
+            return finished
+        } catch (_: Throwable) {
+            return false
+        } finally {
+            running.set(false)
+        }
+    }
+}
 
 /**
  * SyncAdapter（参照 DAVx⁵ 的 Contacts/Calendar SyncAdapter 服务）：
- * 由系统 SyncManager 周期/手动调度；这里不直接访问网络，而是把「系统侧有变更」通知 Flutter 侧
- * 的统一同步服务（SQLite 为唯一事实源）；Flutter 不在运行时写入待同步标记，下次启动补同步。
+ * 由系统 SyncManager 周期/数据变更/网络恢复时调度，触发统一三方同步。
+ * 前台引擎存活时把变更通知 Dart 侧（ContentObserver 实时链路）；否则由无界面引擎执行完整同步。
  */
 open class SystemAreaSyncAdapter(
     context: Context,
@@ -32,8 +114,13 @@ open class SystemAreaSyncAdapter(
         // 只处理本应用注册的账号；其它触发忽略
         if (account != null && account.type != SystemAccountBridge.ACCOUNT_TYPE) return
         try {
+            // 先记录待同步标记，任何后续失败都能在下一次前台启动补同步
             SystemAccountBridge.recordPending(area)
             SystemAccountBridge.notifyDart(area)
+            val handled = HeadlessSyncRunner.run(app)
+            if (handled) {
+                SystemAccountBridge.consumePending(app)
+            }
             syncResult?.stats?.let { it.numUpdates = it.numUpdates + 1 }
         } catch (_: Throwable) {
         }

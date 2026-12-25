@@ -531,6 +531,13 @@ void main() {
     // 顶栏不显示日期切换与搜索日程控件
     expect(find.text('搜索日程或任务'), findsNothing);
     expect(find.text('今天'), findsNothing);
+    // v0.0.9：新增卡片后需滚动到同步源卡片
+    await tester.scrollUntilVisible(
+      find.text('同步的通讯录 (1/2)'),
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
     // 远程通讯录开关与状态
     expect(find.text('同步的通讯录 (1/2)'), findsOneWidget);
     expect(find.byKey(const Key('sync-book-row-card_work')), findsOneWidget);
@@ -545,7 +552,13 @@ void main() {
     expect(fakeBooks.enabled['card_work'], isFalse);
     expect(find.textContaining('已停用「Work Contacts」'), findsOneWidget);
 
-    // 重命名同步源
+    // 重命名同步源：先滚回同步源卡片头部
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('rename-account-acc1')),
+      -300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
     await tester.tap(find.byKey(const Key('rename-account-acc1')));
     await tester.pumpAndSettle();
     expect(find.text('编辑同步源名称'), findsOneWidget);

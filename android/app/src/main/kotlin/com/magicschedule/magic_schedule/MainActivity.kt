@@ -18,6 +18,14 @@ class MainActivity : FlutterActivity() {
         systemAccount.configure()
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        try {
+            if (::systemAccount.isInitialized) systemAccount.dispose()
+        } catch (_: Throwable) {
+        }
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (::nativeCalendar.isInitialized) {

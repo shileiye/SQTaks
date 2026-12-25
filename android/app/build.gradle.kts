@@ -62,4 +62,6 @@ flutter {
 dependencies {
     // flutter_local_notifications v19+ 定时通知所需的核心库脱糖
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    // v0.0.9：原生后台周期同步 Worker（与 workmanager 插件同一 WorkManager 版本）
+    implementation("androidx.work:work-runtime:2.11.2")
 }

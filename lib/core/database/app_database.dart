@@ -626,11 +626,18 @@ class AppDatabase {
         orderBy: 'COALESCE(start_at, due_at, created_at) ASC');
     final items = rows.map(ScheduleItem.fromMap).toList();
     if (items.isEmpty) return items;
-    final alarmRows = await db.query('alarms', where: 'item_uid IN (${List.filled(items.length, '?').join(',')})',
-        whereArgs: items.map((i) => i.uid).toList());
+    // v0.0.9：分批查询提醒（SQLite 绑定变量上限 999，条目多时一次 IN 会失败）
     final alarmMap = <String, List<int>>{};
-    for (final r in alarmRows) {
-      alarmMap.putIfAbsent(r['item_uid'] as String, () => []).add(r['trigger_minutes'] as int);
+    const chunkSize = 400;
+    for (var start = 0; start < items.length; start += chunkSize) {
+      final end = start + chunkSize > items.length ? items.length : start + chunkSize;
+      final uids = [for (var i = start; i < end; i++) items[i].uid];
+      final alarmRows = await db.query('alarms',
+          where: 'item_uid IN (${List.filled(uids.length, '?').join(',')})',
+          whereArgs: uids);
+      for (final r in alarmRows) {
+        alarmMap.putIfAbsent(r['item_uid'] as String, () => []).add(r['trigger_minutes'] as int);
+      }
     }
     return items.map((i) => i.copyWith(alarmMinutes: alarmMap[i.uid] ?? const [])).toList();
   }

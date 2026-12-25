@@ -318,6 +318,12 @@ void main() {
     expect(find.text('同步策略'), findsOneWidget);
     expect(find.text('实时同步'), findsWidgets);
     expect(find.text('定时同步'), findsWidgets);
+    await tester.scrollUntilVisible(
+      find.text('系统通讯录（本机）'),
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
     expect(find.text('系统通讯录（本机）'), findsOneWidget);
   });
 }

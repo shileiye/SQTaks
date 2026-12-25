@@ -2,5 +2,5 @@
 <account-authenticator xmlns:android="http://schemas.android.com/apk/res/android"
     android:accountType="com.magicschedule.magic_schedule.account"
     android:icon="@mipmap/ic_launcher"
-    android:label="神奇日程"
-    android:smallIcon="@mipmap/ic_launcher" />
+    android:label="@string/account_label"
+    android:smallIcon="@drawable/ic_account_small" />

@@ -40,6 +40,16 @@ class SystemAccountSyncResult {
 
   bool get ok => error == null;
 
+  /// v0.0.9：本次系统账号同步是否让本地数据发生变化（拉取/更新/删除/导入）。
+  bool get localChanged =>
+      contactsPulled > 0 ||
+      contactsUpdated > 0 ||
+      contactsDeleted > 0 ||
+      eventsPulled > 0 ||
+      eventsUpdated > 0 ||
+      eventsDeleted > 0 ||
+      imported > 0;
+
   @override
   String toString() {
     if (!ok) return '系统账号同步失败：$error';
@@ -433,7 +443,7 @@ class SystemAccountSyncService {
   bool _isLocalEventToMirror(ScheduleItem i) {
     if (i.kind != ItemKind.event) return false;
     if (i.deleted) return false;
-    if (ContactScheduleSync.isGeneratedUid(i.uid)) return false;
+    // v0.0.9：联系人生成的生日/纪念日事件也镜像到系统日历（仅本地与系统，不推送到 CalDAV）
     if (i.uid.startsWith(kNativeImportUidPrefix)) return false;
     if (i.calendarId == kNativeImportCalendarId) return false;
     if ((i.startAt ?? i.effectiveStart) == null) return false;

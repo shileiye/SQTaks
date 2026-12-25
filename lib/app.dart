@@ -66,6 +66,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   DateTime _anchor = DateTime.now();
   TaskBucket _taskBucket = TaskBucket.today;
   String _query = '';
+  DateTime? _lastResumeSync;
 
   @override
   void initState() {
@@ -97,10 +98,16 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      // 从托盘/后台恢复时刷新一次配置，并按需立即拉取远端变更
+      // 从托盘/后台恢复：刷新配置；后台 isolate 可能已更新数据库，先刷新界面数据
       final scheduler = ref.read(autoSyncSchedulerProvider);
       unawaited(scheduler.refresh());
-      if (scheduler.isEnabled) {
+      ref.read(syncRevisionProvider.notifier).state++;
+      // v0.0.9：恢复后的补同步增加 20 秒节流，避免频繁切换应用时重复全量对账造成卡顿
+      final now = DateTime.now();
+      final last = _lastResumeSync;
+      final due = last == null || now.difference(last) > const Duration(seconds: 20);
+      if (scheduler.isEnabled && due) {
+        _lastResumeSync = now;
         unawaited(ref.read(syncControllerProvider.notifier).syncAll());
       }
     }
@@ -131,11 +138,11 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   }
 
   Future<void> _openEditor({ScheduleItem? item, DateTime? date, ItemKind kind = ItemKind.event}) async {
-    final changed = await showDialog<bool>(
+    // 保存成功后由 ItemActions 递增 syncRevision 统一刷新，避免重复读库
+    await showDialog<bool>(
       context: context,
       builder: (_) => ItemEditor(item: item, initialDate: date, initialKind: kind),
     );
-    if (changed == true && mounted) ref.invalidate(itemsProvider);
   }
 
   Future<void> _handleDayTap(DateTime day) async {

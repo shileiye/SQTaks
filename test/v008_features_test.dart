@@ -39,6 +39,8 @@ class _StubSystemAccountBridge implements SystemAccountBridge {
         supported: true,
         accountExists: true,
         accountName: kSystemAccountName,
+        calendarId: 1,
+        calendarDisplayName: '神奇日程',
         contactsCount: 12,
         eventsCount: 5,
         contactsSyncable: true,
@@ -46,7 +48,15 @@ class _StubSystemAccountBridge implements SystemAccountBridge {
         autoSync: true,
       );
   @override
-  Future<SystemAccountStatus> ensureAccount({String accountName = kSystemAccountName}) => status();
+  Future<SystemAccountStatus> ensureAccount({
+    String accountName = kSystemAccountName,
+    int periodSeconds = 0,
+  }) =>
+      status();
+  @override
+  Future<void> updatePeriodicSync(int minutes) async {}
+  @override
+  Future<void> scheduleBackgroundSync({required int minutes, required bool enabled}) async {}
   @override
   Future<void> removeAccount() async {}
   @override
@@ -500,6 +510,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(tester.takeException(), isNull);
     expect(find.text('同步策略'), findsOneWidget);
+    // v0.0.9：新增三方同步总线/后台同步卡片后，同步源卡片位于下方，需滚动到可见
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('account-more-acc1')),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
     expect(find.byKey(const Key('account-more-acc1')), findsOneWidget);
     expect(find.byKey(const Key('rename-account-acc1')), findsNothing);
     expect(find.byKey(const Key('book-toggle-book1')), findsOneWidget);
@@ -539,7 +556,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byKey(const Key('system-account-card')), findsOneWidget);
     expect(find.text('系统账号同步'), findsOneWidget);
-    expect(find.text('已接入'), findsOneWidget);
+    expect(find.text('已接入并修复'), findsOneWidget);
     expect(find.byKey(const Key('system-account-sync')), findsOneWidget);
     expect(find.byKey(const Key('system-account-remove')), findsOneWidget);
     expect(find.byKey(const Key('system-account-contacts-switch')), findsOneWidget);

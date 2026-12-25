@@ -8,7 +8,7 @@ import android.os.Looper
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.Settings
-import io.flutter.embedding.android.FlutterActivity
+import android.content.Context
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -19,7 +19,11 @@ import java.util.concurrent.Executors
  * 负责系统账号状态、联系人/日历镜像与拉取、以及 ContentObserver 实时变更回调。
  * 所有 ContentResolver 操作放到单线程执行器，避免阻塞主线程。
  */
-class SystemAccountPlugin(private val activity: FlutterActivity, messenger: BinaryMessenger) {
+class SystemAccountPlugin(
+    private val context: Context,
+    messenger: BinaryMessenger,
+    private val withObservers: Boolean = true
+) {
     private val channel = MethodChannel(messenger, CHANNEL)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
@@ -33,22 +37,42 @@ class SystemAccountPlugin(private val activity: FlutterActivity, messenger: Bina
     }
 
     fun configure() {
-        val app = activity.applicationContext
+        val app = context.applicationContext
         SystemAccountBridge.appContext = app
-        SystemAccountBridge.onChanged = { area ->
-            try {
-                channel.invokeMethod("onSystemDataChanged", mapOf("area" to area))
-            } catch (_: Throwable) {
-                SystemAccountBridge.recordPending(area)
+        if (withObservers) {
+            // 仅前台引擎注册监听与实时回调；无界面同步引擎只提供通道方法，避免干扰 headless 判定
+            SystemAccountBridge.onChanged = { area ->
+                try {
+                    channel.invokeMethod("onSystemDataChanged", mapOf("area" to area))
+                } catch (_: Throwable) {
+                    SystemAccountBridge.recordPending(area)
+                }
             }
+            registerObservers()
         }
-        registerObservers()
         channel.setMethodCallHandler { call, result -> handle(call, result) }
+    }
+
+    /** v0.0.9：Activity 销毁时清理监听，使 SyncAdapter 能判断前台引擎已不可用并启动无界面同步。 */
+    fun dispose() {
+        try {
+            val resolver = context.applicationContext.contentResolver
+            contactsObserver?.let { resolver.unregisterContentObserver(it) }
+            calendarObserver?.let { resolver.unregisterContentObserver(it) }
+        } catch (_: Throwable) {
+        }
+        contactsObserver = null
+        calendarObserver = null
+        pendingContactsNotify?.let { mainHandler.removeCallbacks(it) }
+        pendingCalendarNotify?.let { mainHandler.removeCallbacks(it) }
+        pendingContactsNotify = null
+        pendingCalendarNotify = null
+        SystemAccountBridge.onChanged = null
     }
 
     private fun registerObservers() {
         try {
-            val resolver = activity.applicationContext.contentResolver
+            val resolver = context.applicationContext.contentResolver
             if (contactsObserver == null) {
                 contactsObserver = object : ContentObserver(mainHandler) {
                     override fun onChange(selfChange: Boolean) = onSystemChanged("contacts")
@@ -67,9 +91,9 @@ class SystemAccountPlugin(private val activity: FlutterActivity, messenger: Bina
 
     private fun onSystemChanged(area: String) {
         if (SystemAccountBridge.isSuppressed()) return
-        if (SystemAccountBridge.findAccount(activity) == null) return
+        if (SystemAccountBridge.findAccount(context) == null) return
         val runnable = Runnable {
-            if (!SystemAccountBridge.isSuppressed() && SystemAccountBridge.findAccount(activity) != null) {
+            if (!SystemAccountBridge.isSuppressed() && SystemAccountBridge.findAccount(context) != null) {
                 SystemAccountBridge.notifyDart(area)
             }
         }
@@ -108,12 +132,20 @@ class SystemAccountPlugin(private val activity: FlutterActivity, messenger: Bina
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
-        val ctx = activity.applicationContext
+        val ctx = context.applicationContext
         when (call.method) {
             "status" -> respond(result) { SystemAccountBridge.status(ctx) }
             "ensureAccount" -> {
                 val name = call.argument<String>("accountName") ?: SystemAccountBridge.DEFAULT_ACCOUNT_NAME
-                respond(result) { SystemAccountBridge.ensureAccount(ctx, name) }
+                val periodSeconds = (call.argument<Number>("periodSeconds") ?: 0).toLong()
+                respond(result) { SystemAccountBridge.ensureAccount(ctx, name, periodSeconds) }
+            }
+            "updatePeriodicSync" -> {
+                val minutes = (call.argument<Number>("minutes") ?: 15).toInt()
+                respond(result) {
+                    SystemAccountBridge.updatePeriodicSync(ctx, minutes)
+                    null
+                }
             }
             "removeAccount" -> respond(result) {
                 SystemAccountBridge.removeAccount(ctx)
@@ -158,12 +190,21 @@ class SystemAccountPlugin(private val activity: FlutterActivity, messenger: Bina
                 try {
                     val intent = Intent(
                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:${activity.packageName}")
+                        Uri.parse("package:${context.packageName}")
                     ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                    activity.startActivity(intent)
+                    context.startActivity(intent)
                     true
                 } catch (_: Throwable) {
                     false
+                }
+            }
+            "scheduleBackgroundSync" -> {
+                val args = call.arguments as? Map<*, *>
+                val minutes = (args?.get("minutes") as? Number)?.toInt() ?: 15
+                val enabled = args?.get("enabled") != false
+                respond(result) {
+                    SystemAccountBridge.scheduleBackgroundSync(ctx, minutes, enabled)
+                    null
                 }
             }
             else -> result.notImplemented()

@@ -42,11 +42,19 @@ class FakeSystemAccountBridge implements SystemAccountBridge {
       );
 
   @override
-  Future<SystemAccountStatus> ensureAccount({String accountName = kSystemAccountName}) async {
+  Future<SystemAccountStatus> ensureAccount({
+    String accountName = kSystemAccountName,
+    int periodSeconds = 0,
+  }) async {
     this.accountName = accountName;
     accountExists = true;
     return status();
   }
+
+  @override
+  Future<void> updatePeriodicSync(int minutes) async {}
+  @override
+  Future<void> scheduleBackgroundSync({required int minutes, required bool enabled}) async {}
 
   @override
   Future<void> removeAccount() async {

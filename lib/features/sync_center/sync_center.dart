@@ -14,6 +14,7 @@ import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/common.dart';
 import '../calendars/calendar_lists_dialog.dart';
 import '../contacts/address_books_dialog.dart';
+import 'account_repair_dialog.dart';
 
 class SyncCenterView extends ConsumerWidget {
   const SyncCenterView({super.key});
@@ -46,6 +47,14 @@ class SyncCenterView extends ConsumerWidget {
           ),
         ],
         const SizedBox(height: 16),
+        _SyncBusCard(
+          c: c,
+          mobile: mobile,
+          androidAccount: androidAccount,
+          accounts: accounts,
+          sync: sync,
+        ),
+        const SizedBox(height: 16),
         if (androidAccount) ...[
           _SystemAccountCard(
             c: c,
@@ -55,6 +64,8 @@ class SyncCenterView extends ConsumerWidget {
           ),
           const SizedBox(height: 16),
         ],
+        _BackgroundSyncCard(c: c, mobile: mobile, settings: settings),
+        const SizedBox(height: 16),
         _SyncPolicyCard(c: c, settings: settings, mobile: mobile),
         const SizedBox(height: 16),
         Text('已配置同步源 (${visibleAccounts.length})',
@@ -235,6 +246,26 @@ class _SystemAccountCardState extends ConsumerState<_SystemAccountCard> {
   bool get _enabled => widget.account != null;
   bool _on(String key) => (widget.settings[key] ?? '1') != '0';
 
+  /// v0.0.9：账号已接入但系统侧关键状态异常（标签/日历名称、同步开关或自动同步）时提示修复。
+  bool get _needsRepair {
+    final st = _status;
+    if (st == null || !st.accountExists) return false;
+    final cal = st.calendarDisplayName?.trim();
+    return !st.contactsSyncable ||
+        !st.calendarSyncable ||
+        !st.autoSync ||
+        cal == null ||
+        cal.isEmpty ||
+        cal != '神奇日程';
+  }
+
+  Future<void> _openRepair() async {
+    await showSystemAccountRepairDialog(context);
+    if (!mounted) return;
+    await _loadStatus();
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
@@ -378,7 +409,7 @@ class _SystemAccountCardState extends ConsumerState<_SystemAccountCard> {
                   const SizedBox(height: 2),
                   Text(
                     exists
-                        ? '账号「${st?.accountName ?? kSystemAccountName}」· 已加入系统通讯录与日历'
+                        ? '账号「${st?.accountName ?? kSystemAccountName}」· 系统日历「${st?.calendarDisplayName?.trim().isNotEmpty == true ? st!.calendarDisplayName!.trim() : '神奇日程'}」'
                         : '未接入系统账号：联系人/日程仅保存在本应用，系统通讯录与日历不会自动同步',
                     style: TextStyle(
                         fontSize: 11,
@@ -391,14 +422,16 @@ class _SystemAccountCardState extends ConsumerState<_SystemAccountCard> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: exists ? c.success.withValues(alpha: 0.12) : c.surfaceAlt,
+                  color: exists
+                      ? (_needsRepair ? c.warning.withValues(alpha: 0.14) : c.success.withValues(alpha: 0.12))
+                      : c.surfaceAlt,
                   borderRadius: BorderRadius.circular(100),
                 ),
-                child: Text(exists ? '已接入' : '未接入',
+                child: Text(exists ? (_needsRepair ? '需修复' : '已接入并修复') : '未接入',
                     style: TextStyle(
                         fontSize: 10,
                         fontWeight: FontWeight.w600,
-                        color: exists ? c.success : c.textSub)),
+                        color: exists ? (_needsRepair ? c.warning : c.success) : c.textSub)),
               ),
             ],
           ),
@@ -422,6 +455,33 @@ class _SystemAccountCardState extends ConsumerState<_SystemAccountCard> {
                   valueColor: c.success,
                 ),
               ],
+            ),
+          ],
+          if (exists && _needsRepair) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: const Key('system-account-repair-banner'),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: c.warning.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text('系统账号或日历名称显示异常，可一键修复（不影响本地数据）',
+                        style: TextStyle(fontSize: 10, color: c.warning, height: 1.45)),
+                  ),
+                  const SizedBox(width: 8),
+                  _OutlinedAction(
+                    c: c,
+                    key: const Key('system-account-repair-banner-btn'),
+                    icon: Icons.build_outlined,
+                    label: '修复账号',
+                    onTap: _busy ? null : _openRepair,
+                  ),
+                ],
+              ),
             ),
           ],
           const SizedBox(height: 10),
@@ -474,6 +534,13 @@ class _SystemAccountCardState extends ConsumerState<_SystemAccountCard> {
                   icon: _busy ? Icons.hourglass_top : Icons.sync,
                   label: _busy ? '同步中…' : '立即同步',
                   onTap: _busy ? null : _syncNow,
+                ),
+                _OutlinedAction(
+                  c: c,
+                  key: const Key('system-account-repair'),
+                  icon: Icons.build_outlined,
+                  label: '修复账号',
+                  onTap: _busy ? null : _openRepair,
                 ),
                 _OutlinedAction(
                   c: c,
@@ -1140,6 +1207,274 @@ void _showAddDialog(BuildContext context, WidgetRef ref, String preset) async {
     }
   }
   unawaited(ref.read(syncControllerProvider.notifier).syncOne(account));
+}
+
+/// v0.0.9：三方同步总线说明卡（系统账号 / 本应用 SQLite / 远程服务）。
+class _SyncBusCard extends StatelessWidget {
+  final ScheduleColors c;
+  final bool mobile;
+  final bool androidAccount;
+  final List<Map<String, Object?>> accounts;
+  final SyncState sync;
+  const _SyncBusCard({
+    required this.c,
+    required this.mobile,
+    required this.androidAccount,
+    required this.accounts,
+    required this.sync,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final sysOn = androidAccount &&
+        accounts.any((a) => a['protocol'] == 'native' && (a['enabled'] as int? ?? 1) == 1);
+    final remoteCount = accounts
+        .where((a) => a['protocol'] != 'native' && (a['enabled'] as int? ?? 1) == 1)
+        .length;
+    final remoteColor = c.calendarColors.length > 4 ? c.calendarColors[4] : c.primary;
+    final bullets = <String>[
+      sysOn
+          ? '系统侧改动：2 秒内回写应用，并继续推送到远程服务'
+          : '接入系统账号后：系统侧联系人/日历改动自动回写应用并推送到远程服务',
+      remoteCount > 0
+          ? '远程改动：自动拉取后写入应用，并回写系统账号'
+          : '添加远程同步源后：远端改动自动拉取并回写系统账号',
+      '应用内改动：立即写入系统账号与远程服务',
+    ];
+    return Container(
+      key: const Key('sync-bus-card'),
+      padding: EdgeInsets.all(mobile ? 14 : 16),
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.divider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text('三方同步总线',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
+              const Spacer(),
+              Text(
+                sync.running
+                    ? '同步中…'
+                    : (sysOn && remoteCount > 0 ? '自动 · 实时推送' : '自动 · 等待接入'),
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c.primary),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '系统、应用、远程服务以本地 SQLite 为中转：任意一端修改都会自动收敛到另外两端。',
+            style: TextStyle(fontSize: 11, color: c.textSub, height: 1.45),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _BusNode(
+                  c: c,
+                  title: '系统账号',
+                  subtitle: sysOn ? '通讯录 · 日历' : '未接入',
+                  color: c.success,
+                  bg: c.success.withValues(alpha: 0.12),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _BusNode(
+                  c: c,
+                  title: '本应用',
+                  subtitle: 'SQLite 事实源',
+                  color: c.primary,
+                  bg: c.primary.withValues(alpha: 0.12),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _BusNode(
+                  c: c,
+                  title: '远程服务',
+                  subtitle: remoteCount > 0 ? '已连接 $remoteCount 个' : '未配置',
+                  color: remoteColor,
+                  bg: remoteColor.withValues(alpha: 0.12),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: c.surfaceAlt, borderRadius: BorderRadius.circular(8)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final b in bullets)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 5),
+                          child: Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(color: c.primary, shape: BoxShape.circle),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(b,
+                              style: TextStyle(fontSize: 10, color: c.textSub, height: 1.45)),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '一致性规则：按修改时间最新者生效；双方同时修改时保留冲突副本，不静默覆盖；拉取异常时不会传播删除。',
+            style: TextStyle(fontSize: 10, color: c.textSub, height: 1.45),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BusNode extends StatelessWidget {
+  final ScheduleColors c;
+  final String title;
+  final String subtitle;
+  final Color color;
+  final Color bg;
+  const _BusNode({
+    required this.c,
+    required this.title,
+    required this.subtitle,
+    required this.color,
+    required this.bg,
+  });
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(10)),
+        child: Column(
+          children: [
+            Text(title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color)),
+            const SizedBox(height: 3),
+            Text(subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 9, color: c.textSub)),
+          ],
+        ),
+      );
+}
+
+/// v0.0.9：后台自动同步说明卡（关闭应用仍生效 / 前台实时 / 恢复刷新 + 周期说明）。
+class _BackgroundSyncCard extends StatelessWidget {
+  final ScheduleColors c;
+  final bool mobile;
+  final Map<String, String> settings;
+  const _BackgroundSyncCard({required this.c, required this.mobile, required this.settings});
+
+  @override
+  Widget build(BuildContext context) {
+    final autoSync = (settings['auto_sync_enabled'] ?? '1') != '0';
+    final realtime = settings['sync_mode'] != 'scheduled';
+    final interval = int.tryParse(settings['sync_interval_minutes'] ?? '15') ?? 15;
+    final intervalText = interval >= 60 && interval % 60 == 0 ? '${interval ~/ 60} 小时' : '$interval 分钟';
+    final rows = <(String, String, bool)>[
+      ('关闭应用后仍自动同步', '系统变更由 SyncAdapter 唤醒无界面引擎；周期同步由后台任务执行，无需打开应用', autoSync),
+      ('应用在前台时实时推送', '本地修改 300ms 防抖后立即写入系统账号与远程服务', realtime),
+      ('应用恢复时刷新数据', '从后台回来先刷新界面，再按需补一次同步（20 秒节流）', true),
+    ];
+    return Container(
+      key: const Key('background-sync-card'),
+      padding: EdgeInsets.all(mobile ? 14 : 16),
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.divider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text('后台自动同步',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: autoSync ? c.success.withValues(alpha: 0.12) : c.surfaceAlt,
+                  borderRadius: BorderRadius.circular(100),
+                ),
+                child: Text(autoSync ? '已开启' : '已关闭',
+                    style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: autoSync ? c.success : c.textSub)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          for (final r in rows)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 5),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(r.$3 ? Icons.check_circle_outline : Icons.remove_circle_outline,
+                      size: 15, color: r.$3 ? c.success : c.textSub),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(r.$1,
+                            style: TextStyle(
+                                fontSize: 12, fontWeight: FontWeight.w600, color: c.text)),
+                        const SizedBox(height: 2),
+                        Text(r.$2,
+                            style: TextStyle(fontSize: 10, color: c.textSub, height: 1.45)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 6),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: c.surfaceAlt, borderRadius: BorderRadius.circular(8)),
+            child: Text(
+              autoSync
+                  ? '后台周期：每 15 分钟（受系统最小周期限制）；前台按设置间隔（当前 $intervalText，范围 1–1440 分钟）'
+                  : '自动同步已关闭：仅手动同步时才会更新系统账号与远程服务',
+              style: TextStyle(fontSize: 10, color: c.textSub, height: 1.45),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _SyncPolicyCard extends ConsumerWidget {

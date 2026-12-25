@@ -11,12 +11,18 @@ import '../notifications/notification_service.dart';
 import '../sync/auto_sync_scheduler.dart';
 import '../sync/contact_schedule_sync.dart';
 import '../sync/sync_engine.dart';
+import '../sync/sync_hub.dart';
 import '../sync/system_contact_sync.dart';
 import '../sync/system_account_sync.dart';
 import '../platform/system_account.dart';
 
 final dbProvider = Provider<AppDatabase>((ref) => AppDatabase.instance);
 final syncEngineProvider = Provider<SyncEngine>((ref) => SyncEngine());
+/// v0.0.9：三方同步总线（系统 ↔ 本地 ↔ 远端）；复用注入的 SyncEngine 与系统账号服务便于测试。
+final syncHubProvider = Provider<SyncHub>((ref) => SyncHub(
+      engine: ref.read(syncEngineProvider),
+      systemService: ref.read(systemAccountSyncProvider),
+    ));
 final systemContactSyncProvider =
     Provider<SystemContactSyncService>((ref) => SystemContactSyncService());
 final systemAccountSyncProvider =
@@ -210,22 +216,22 @@ class SyncController extends Notifier<SyncState> {
     _realtimeBusy = true;
     _syncing = true;
     state = SyncState(running: true, message: '正在实时同步…', lastRun: state.lastRun);
-    final engine = ref.read(syncEngineProvider);
     final messages = <String>[];
     var localChanged = false;
     try {
       await _drainPreTasks(messages);
-      final accounts = await AppDatabase.instance.getSyncAccounts();
-      final enabled = accounts.where((a) => (a['enabled'] as int? ?? 1) == 1).toList();
-      final sysAccountSupported = SystemAccountBridge.instance.isSupported;
-      for (final acc in enabled) {
-        final protocol = acc['protocol'] as String? ?? '';
-        // 桌面端原生日历不参与实时推送（保持既有行为）；Android 系统账号参与实时同步
-        if (protocol == 'native' && !sysAccountSupported) continue;
-        final r = await engine.syncAccount(acc);
-        if (_hasLocalChanges(r)) localChanged = true;
-        messages.add(r.toString());
-      }
+      // v0.0.9：统一走三方同步总线（本地修改 → 系统账号 + 远端，顺序固定）
+      final report = await ref.read(syncHubProvider).run(
+            includeSystem: true,
+            includeRemote: true,
+            importOther: false,
+            onProgress: (m) {
+              state = SyncState(running: true, message: m, lastRun: state.lastRun);
+            },
+          );
+      localChanged = report.localChanged;
+      messages.addAll(report.messages);
+      if (report.messages.isEmpty) messages.add('没有已启用的同步源');
     } catch (e) {
       messages.add('$e');
     } finally {
@@ -263,9 +269,21 @@ class SyncController extends Notifier<SyncState> {
     var localChanged = false;
     try {
       await _drainPreTasks(messages);
-      final result = await ref.read(syncEngineProvider).syncAll();
-      localChanged = _hasLocalChanges(result);
-      messages.add(result.toString());
+      // v0.0.9：全量同步 = 三方同步总线（系统 → 远端 → 系统回写 → 收敛）
+      final report = await ref.read(syncHubProvider).run(
+            includeSystem: true,
+            includeRemote: true,
+            importOther: true,
+            onProgress: (m) {
+              state = SyncState(running: true, message: m, lastRun: state.lastRun);
+            },
+          );
+      localChanged = report.localChanged;
+      messages.addAll(report.messages);
+      if (report.messages.isEmpty) messages.add('没有已启用的同步源');
+      state = SyncState(running: false, message: messages.join('\n'), lastRun: DateTime.now());
+    } catch (e) {
+      messages.add('$e');
       state = SyncState(running: false, message: messages.join('\n'), lastRun: DateTime.now());
     } finally {
       _syncing = false;
@@ -292,9 +310,40 @@ class SyncController extends Notifier<SyncState> {
     if (!bridge.isSupported) return;
     bridge.setOnSystemDataChanged(onSystemDataChanged);
     try {
+      final st = await bridge.status();
+      if (st.accountExists) {
+        // v0.0.9：启动自愈（幂等）——刷新账号标签资源、修复日历显示名/可见性、按设置下发周期同步
+        final minutes = await _syncIntervalMinutes();
+        await bridge.ensureAccount(
+          accountName: kSystemAccountName,
+          periodSeconds: minutes * 60,
+        );
+      }
       final pending = await bridge.consumePending();
       if (pending) await _runSystemAccountSync();
     } catch (_) {}
+  }
+
+  Future<int> _syncIntervalMinutes() async {
+    try {
+      final raw = await AppDatabase.instance.getSetting('sync_interval_minutes', '15');
+      return (int.tryParse(raw) ?? 15).clamp(15, 1440);
+    } catch (_) {
+      return 15;
+    }
+  }
+
+  /// v0.0.9：手动修复系统账号（标签、日历名称/可见性、同步开关与周期），返回最新诊断状态。
+  Future<SystemAccountStatus> repairSystemAccount() async {
+    final bridge = SystemAccountBridge.instance;
+    if (!bridge.isSupported) return const SystemAccountStatus(supported: false);
+    // 先完成账号/日历修复并返回结果（不依赖数据库读取，避免慢 IO 阻塞修复反馈）
+    final st = await bridge.ensureAccount(accountName: kSystemAccountName);
+    // 再异步按当前设置下发周期同步（失败不影响修复结果）
+    unawaited(_syncIntervalMinutes().then((minutes) => bridge.updatePeriodicSync(minutes)).catchError((_) {}));
+    ref.invalidate(syncAccountsProvider);
+    ref.read(syncRevisionProvider.notifier).state++;
+    return st;
   }
 
   /// 系统侧数据变化回调（ContentObserver / SyncAdapter 通知，可能在任意 isolate 时刻触发）。
@@ -319,12 +368,21 @@ class SyncController extends Notifier<SyncState> {
     var localChanged = false;
     final messages = <String>[];
     try {
-      final engine = ref.read(syncEngineProvider);
-      for (final acc in accounts) {
-        final r = await engine.syncAccount(acc);
-        if (_hasLocalChanges(r)) localChanged = true;
-        messages.add(r.toString());
-      }
+      var mode = 'realtime';
+      try {
+        mode = await AppDatabase.instance.getSetting('sync_mode', 'realtime');
+      } catch (_) {}
+      // v0.0.9：系统侧变更 → 本地 → 远端（实时模式下同一次总线完成；定时模式等待下个周期）
+      final report = await ref.read(syncHubProvider).run(
+            includeSystem: true,
+            includeRemote: mode != 'scheduled',
+            importOther: false,
+            onProgress: (m) {
+              state = SyncState(running: true, message: m, lastRun: state.lastRun);
+            },
+          );
+      localChanged = report.localChanged;
+      messages.addAll(report.messages);
     } catch (e) {
       messages.add('$e');
     } finally {
@@ -335,10 +393,6 @@ class SyncController extends Notifier<SyncState> {
         lastRun: DateTime.now(),
       );
       _refreshAfterSync(localChanged);
-      if (localChanged) {
-        // 系统侧合并到本地的联系人/日程继续推送到 CalDAV / CardDAV
-        triggerRealtime();
-      }
       unawaited(NotificationService.instance.scheduleUpcomingAlarms());
       if (_sysAgain) {
         _sysAgain = false;
@@ -381,11 +435,21 @@ class SyncController extends Notifier<SyncState> {
     );
     if (r.ok) {
       await db.markSyncAccountSuccess(id, at: DateTime.now().millisecondsSinceEpoch);
+      try {
+        await SystemAccountBridge.instance.updatePeriodicSync(await _syncIntervalMinutes());
+      } catch (_) {}
     } else {
       await db.setSyncAccountError(id, r.error);
     }
     ref.read(syncRevisionProvider.notifier).state++;
-    if (r.ok) triggerRealtime();
+    if (r.ok) {
+      // 接入后立即把本地/系统数据推送到已配置的远端同步源
+      unawaited(ref.read(syncHubProvider).run(
+            includeSystem: false,
+            includeRemote: true,
+            importOther: false,
+          ));
+    }
     return r;
   }
 
@@ -396,26 +460,18 @@ class SyncController extends Notifier<SyncState> {
     if (accounts.isEmpty) {
       return const SystemAccountSyncResult(error: '尚未接入系统账号');
     }
-    final acc = accounts.first;
-    final id = acc['id'] as String;
     final settings = await db.allSettings();
-    final service = ref.read(systemAccountSyncProvider);
-    final r = await service.sync(
-      contacts: (settings['system_account_contacts_enabled'] ?? '1') != '0',
-      calendar: (settings['system_account_calendar_enabled'] ?? '1') != '0',
-      importOther: (settings['system_account_import_other'] ?? '1') != '0',
-    );
-    if (r.ok) {
-      await db.markSyncAccountSuccess(id, at: DateTime.now().millisecondsSinceEpoch);
-    } else {
-      await db.setSyncAccountError(id, r.error);
-    }
+    // v0.0.9：手动同步系统账号同时执行三方总线，保证远端与系统一致
+    final report = await ref.read(syncHubProvider).run(
+          includeSystem: true,
+          includeRemote: true,
+          importOther: (settings['system_account_import_other'] ?? '1') != '0',
+        );
     ref.invalidate(syncAccountsProvider);
     ref.invalidate(calendarsProvider);
     ref.read(syncRevisionProvider.notifier).state++;
     unawaited(NotificationService.instance.scheduleUpcomingAlarms());
-    if (r.ok) triggerRealtime();
-    return r;
+    return report.system ?? const SystemAccountSyncResult(error: '系统账号同步未执行');
   }
 
   /// 移除系统账号（Android）：系统账号及其下联系人/日历数据被移除，本地数据保留。
@@ -474,7 +530,8 @@ class ItemActions {
   Future<void> save(ScheduleItem item) async {
     await AppDatabase.instance.saveItem(item);
     ref.read(syncRevisionProvider.notifier).state++;
-    await NotificationService.instance.scheduleUpcomingAlarms();
+    // 通知重排在后台合并执行，不阻塞保存交互
+    unawaited(NotificationService.instance.scheduleUpcomingAlarms());
     // 本地修改立即生效；随后实时推送到 CalDAV / WebDAV 等远端，保证多端一致
     ref.read(syncControllerProvider.notifier).triggerRealtime();
   }
@@ -488,7 +545,7 @@ class ItemActions {
   Future<void> delete(String uid) async {
     await AppDatabase.instance.deleteItem(uid);
     ref.read(syncRevisionProvider.notifier).state++;
-    await NotificationService.instance.scheduleUpcomingAlarms();
+    unawaited(NotificationService.instance.scheduleUpcomingAlarms());
     ref.read(syncControllerProvider.notifier).triggerRealtime();
   }
 
@@ -500,6 +557,19 @@ class ItemActions {
     ref.invalidate(weekStartProvider);
     if (key == 'notifications_enabled' && value == '1') {
       await NotificationService.instance.scheduleUpcomingAlarms();
+    }
+    // v0.0.9：同步间隔 / 自动同步开关变化后，同步重排后台周期任务与系统账号周期
+    if (key == 'sync_interval_minutes' || key == 'auto_sync_enabled') {
+      try {
+        final settings = await AppDatabase.instance.allSettings();
+        final minutes = (int.tryParse(settings['sync_interval_minutes'] ?? '15') ?? 15).clamp(15, 1440);
+        final enabled = (settings['auto_sync_enabled'] ?? '1') != '0';
+        unawaited(NotificationService.instance
+            .updateBackgroundSync(minutes: minutes, enabled: enabled));
+        if (SystemAccountBridge.instance.isSupported) {
+          unawaited(SystemAccountBridge.instance.updatePeriodicSync(minutes));
+        }
+      } catch (_) {}
     }
   }
 }
@@ -703,7 +773,7 @@ class ContactActions {
     }
     await ContactScheduleSync.reconcile();
     _refresh();
-    await NotificationService.instance.scheduleUpcomingAlarms();
+    unawaited(NotificationService.instance.scheduleUpcomingAlarms());
     if (removedBooks.isNotEmpty) {
       unawaited(_removeFromRemoteBooks(uid, removedBooks));
     }
@@ -816,7 +886,7 @@ class ContactActions {
     await AppDatabase.instance.deleteContact(contact.uid);
     await ContactScheduleSync.reconcile();
     _refresh();
-    await NotificationService.instance.scheduleUpcomingAlarms();
+    unawaited(NotificationService.instance.scheduleUpcomingAlarms());
     ref.read(syncControllerProvider.notifier).triggerRealtime();
   }
 
@@ -833,7 +903,7 @@ class ContactActions {
     if (removed == 0) return 0;
     await ContactScheduleSync.reconcile();
     _refresh();
-    await NotificationService.instance.scheduleUpcomingAlarms();
+    unawaited(NotificationService.instance.scheduleUpcomingAlarms());
     ref.read(syncControllerProvider.notifier).triggerRealtime();
     return removed;
   }

@@ -164,6 +164,10 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
         final contacts = ref.watch(visibleContactsProvider);
         final q = _query.trim().toLowerCase();
         final validBookIds = books.map((b) => b['id'] as String).toSet();
+        // v0.0.9：预计算通讯录 id → 名称，避免搜索过滤时在联系人循环内重复线性查找
+        final bookNames = <String, String>{
+          for (final b in books) b['id'] as String: addressBookDisplayName(b).toLowerCase(),
+        };
         final effectiveFilter =
             _bookFilter != null && validBookIds.contains(_bookFilter) ? _bookFilter : null;
         // 清理已不存在的选中项
@@ -177,10 +181,7 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
               ct.title.toLowerCase().contains(q) ||
               ct.phones.any((p) => p.value.contains(q)) ||
               ct.emails.any((e) => e.value.toLowerCase().contains(q)) ||
-              ct.bookIds.any((id) {
-                final b = books.where((b) => b['id'] == id).firstOrNull;
-                return b != null && addressBookDisplayName(b).toLowerCase().contains(q);
-              });
+              ct.bookIds.any((id) => (bookNames[id] ?? '').contains(q));
         }).toList();
         final selected = filtered.where((ct) => ct.uid == _selectedUid).firstOrNull ??
             (filtered.isNotEmpty ? filtered.first : null);

@@ -23,6 +23,9 @@ class SystemAccountStatus {
   final String accountName;
   final String accountType;
   final int? calendarId;
+
+  /// v0.0.9：系统日历显示名（null/非「神奇日程」表示系统侧名称异常，需要修复）。
+  final String? calendarDisplayName;
   final int contactsCount;
   final int eventsCount;
   final bool contactsSyncable;
@@ -38,6 +41,7 @@ class SystemAccountStatus {
     this.accountName = kSystemAccountName,
     this.accountType = kSystemAccountType,
     this.calendarId,
+    this.calendarDisplayName,
     this.contactsCount = 0,
     this.eventsCount = 0,
     this.contactsSyncable = false,
@@ -54,6 +58,7 @@ class SystemAccountStatus {
         accountName: m['accountName']?.toString() ?? kSystemAccountName,
         accountType: m['accountType']?.toString() ?? kSystemAccountType,
         calendarId: (m['calendarId'] as num?)?.toInt(),
+        calendarDisplayName: m['calendarDisplayName']?.toString(),
         contactsCount: (m['contactsCount'] as num?)?.toInt() ?? 0,
         eventsCount: (m['eventsCount'] as num?)?.toInt() ?? 0,
         contactsSyncable: m['contactsSyncable'] == true,
@@ -183,8 +188,18 @@ abstract class SystemAccountBridge {
 
   Future<SystemAccountStatus> status();
 
-  /// 创建「神奇日程」系统账号与系统日历（幂等），返回最新状态。
-  Future<SystemAccountStatus> ensureAccount({String accountName = kSystemAccountName});
+  /// 创建/修复「神奇日程」系统账号与系统日历（幂等），返回最新状态。
+  /// [periodSeconds] > 0 时同时下发系统周期同步间隔（秒，系统下限 900）。
+  Future<SystemAccountStatus> ensureAccount({
+    String accountName = kSystemAccountName,
+    int periodSeconds = 0,
+  });
+
+  /// v0.0.9：按应用设置下发系统账号周期同步间隔（分钟，下限按系统约束取 15 分钟）。
+  Future<void> updatePeriodicSync(int minutes);
+
+  /// v0.0.9：注册/取消原生后台周期同步（WorkManager → 无界面引擎 → 三方同步总线）。
+  Future<void> scheduleBackgroundSync({required int minutes, required bool enabled});
 
   /// 移除系统账号及其下联系人/日历数据（幂等）。
   Future<void> removeAccount();
@@ -270,10 +285,26 @@ class MethodChannelSystemAccountBridge implements SystemAccountBridge {
   }
 
   @override
-  Future<SystemAccountStatus> ensureAccount({String accountName = kSystemAccountName}) async {
-    final raw = await _call<Map<Object?, Object?>>('ensureAccount', {'accountName': accountName});
+  Future<SystemAccountStatus> ensureAccount({
+    String accountName = kSystemAccountName,
+    int periodSeconds = 0,
+  }) async {
+    final raw = await _call<Map<Object?, Object?>>('ensureAccount', {
+      'accountName': accountName,
+      'periodSeconds': periodSeconds,
+    });
     if (raw == null) return const SystemAccountStatus(supported: false);
     return SystemAccountStatus.fromMap(raw);
+  }
+
+  @override
+  Future<void> updatePeriodicSync(int minutes) async {
+    await _call<Object>('updatePeriodicSync', {'minutes': minutes});
+  }
+
+  @override
+  Future<void> scheduleBackgroundSync({required int minutes, required bool enabled}) async {
+    await _call<Object>('scheduleBackgroundSync', {'minutes': minutes, 'enabled': enabled});
   }
 
   @override

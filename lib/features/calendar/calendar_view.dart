@@ -68,11 +68,15 @@ List<ScheduleItem> expandItems(List<ScheduleItem> items, DateTime from, DateTime
   return out;
 }
 
-List<ScheduleItem> itemsOnDay(List<ScheduleItem> items, DateTime day) {
+int _dayKey(DateTime d) => d.year * 10000 + d.month * 100 + d.day;
+
+/// 在**已经展开重复规则**的条目集合上筛选某一天的条目。
+/// v0.0.9：日历周/月/年视图先调用一次 [expandItems] 预展开，再按天调用本函数，
+/// 避免此前每天重复解析 RRULE（年视图原先每天解析一次，约 365 次）造成的卡顿。
+List<ScheduleItem> itemsOnDayFromExpanded(List<ScheduleItem> expanded, DateTime day) {
   final from = DateUtilsX.startOfDay(day);
   final to = DateUtilsX.endOfDay(day);
   final localDay = DateUtilsX.localDay(day);
-  final expanded = expandItems(items, from.subtract(const Duration(days: 1)), to);
   return expanded.where((i) {
     final rawStart = i.effectiveStart;
     if (rawStart == null) return false;
@@ -88,6 +92,21 @@ List<ScheduleItem> itemsOnDay(List<ScheduleItem> items, DateTime day) {
   }).toList()
     ..sort((a, b) => (a.effectiveStart?.millisecondsSinceEpoch ?? 0)
         .compareTo(b.effectiveStart?.millisecondsSinceEpoch ?? 0));
+}
+
+/// 单日条目（兼容外部调用：内部先展开当日窗口的重复规则再筛选）。
+List<ScheduleItem> itemsOnDay(List<ScheduleItem> items, DateTime day) {
+  final from = DateUtilsX.startOfDay(day);
+  final to = DateUtilsX.endOfDay(day);
+  final expanded = expandItems(items, from.subtract(const Duration(days: 1)), to);
+  return itemsOnDayFromExpanded(expanded, day);
+}
+
+/// 预展开 [first, last] 日期窗口内的全部条目（含重复规则实例），供视图按天复用。
+List<ScheduleItem> expandForDays(List<ScheduleItem> items, DateTime first, DateTime last) {
+  final from = DateUtilsX.startOfDay(first).subtract(const Duration(days: 1));
+  final to = DateUtilsX.endOfDay(last);
+  return expandItems(items, from, to);
 }
 
 class _WeekView extends StatelessWidget {
@@ -107,7 +126,8 @@ class _WeekView extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = colorsOf(context);
     final days = DateUtilsX.weekDays(anchor, weekStart: weekStart);
-    final dayItems = days.map((d) => itemsOnDay(items, d)).toList();
+    final expanded = expandForDays(items, days.first, days.last);
+    final dayItems = days.map((d) => itemsOnDayFromExpanded(expanded, d)).toList();
     final now = DateTime.now();
     final startHour = 8, endHour = 19;
     final hourHeight = compact ? 56.0 : 56.0;
@@ -281,7 +301,8 @@ class _DayView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = colorsOf(context);
-    final dayItems = itemsOnDay(items, anchor);
+    final expanded = expandForDays(items, anchor, anchor);
+    final dayItems = itemsOnDayFromExpanded(expanded, anchor);
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -340,6 +361,7 @@ class _MonthView extends StatelessWidget {
     final first = DateTime(anchor.year, anchor.month, 1);
     final gridStart = DateUtilsX.startOfWeek(first, weekStart: weekStart);
     final days = List.generate(42, (i) => DateUtilsX.addDays(gridStart, i));
+    final expanded = expandForDays(items, days.first, days.last);
     final now = DateTime.now();
     final cellHeight = compact ? 62.0 : 116.0;
     return Column(
@@ -364,7 +386,7 @@ class _MonthView extends StatelessWidget {
               final d = days[i];
               final inMonth = d.month == anchor.month;
               final isToday = DateUtilsX.isSameDay(d, now);
-              final dayItems = itemsOnDay(items, d);
+              final dayItems = itemsOnDayFromExpanded(expanded, d);
               return GestureDetector(
                 onTap: () => onDayTap(d),
                 child: Container(
@@ -427,6 +449,18 @@ class _YearView extends StatelessWidget {
         counts[d.month] = (counts[d.month] ?? 0) + 1;
       }
     }
+    // v0.0.9：全年重复规则只展开一次，逐日计数预计算（O(1) 查询），避免 12×31 次重复解析
+    final yearExpanded =
+        expandForDays(items, DateTime(anchor.year, 1, 1), DateTime(anchor.year, 12, 31));
+    final dayCounts = <int, int>{};
+    for (var m = 1; m <= 12; m++) {
+      final dim = DateTime(anchor.year, m + 1, 0).day;
+      for (var d = 1; d <= dim; d++) {
+        final day = DateTime(anchor.year, m, d);
+        final n = itemsOnDayFromExpanded(yearExpanded, day).length;
+        if (n > 0) dayCounts[_dayKey(day)] = n;
+      }
+    }
     return GridView.builder(
       padding: const EdgeInsets.all(16),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
@@ -460,7 +494,7 @@ class _YearView extends StatelessWidget {
                   itemCount: daysInMonth,
                   itemBuilder: (_, di) {
                     final day = DateTime(anchor.year, m, di + 1);
-                    final n = itemsOnDay(items, day).length;
+                    final n = dayCounts[_dayKey(day)] ?? 0;
                     return InkWell(
                       onTap: () => onDayTap(day),
                       child: Container(

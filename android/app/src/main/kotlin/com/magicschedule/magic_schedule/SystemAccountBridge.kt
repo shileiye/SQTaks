@@ -37,6 +37,8 @@ import java.util.TimeZone
 object SystemAccountBridge {
     const val ACCOUNT_TYPE = "com.magicschedule.magic_schedule.account"
     const val DEFAULT_ACCOUNT_NAME = "神奇日程"
+    const val CALENDAR_DISPLAY_NAME = "神奇日程"
+    private const val BACKGROUND_SYNC_WORK = "sqtaks_periodic_sync"
 
     private const val PREFS = "sqtaks_system_account"
     private const val KEY_CALENDAR_ID = "calendar_id"
@@ -109,6 +111,7 @@ object SystemAccountBridge {
     fun status(ctx: Context): Map<String, Any?> {
         val account = findAccount(ctx)
         val calId = if (account != null) findCalendarId(ctx, account) else null
+        val calDisplayName = if (calId != null) calendarDisplayName(ctx, calId) else null
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val contactsCount = if (account != null && hasContactsPermission(ctx)) countContacts(ctx, account) else 0
         val eventsCount = if (calId != null && hasCalendarPermission(ctx)) countEvents(ctx, calId) else 0
@@ -123,6 +126,7 @@ object SystemAccountBridge {
             "accountName" to (account?.name ?: DEFAULT_ACCOUNT_NAME),
             "accountType" to ACCOUNT_TYPE,
             "calendarId" to calId,
+            "calendarDisplayName" to calDisplayName,
             "contactsCount" to contactsCount,
             "eventsCount" to eventsCount,
             "contactsSyncable" to contactsSyncable,
@@ -133,7 +137,7 @@ object SystemAccountBridge {
         )
     }
 
-    fun ensureAccount(ctx: Context, accountName: String): Map<String, Any?> {
+    fun ensureAccount(ctx: Context, accountName: String, periodSeconds: Long = 0L): Map<String, Any?> {
         val am = AccountManager.get(ctx)
         var account = am.getAccountsByType(ACCOUNT_TYPE).firstOrNull()
         if (account == null) {
@@ -154,14 +158,90 @@ object SystemAccountBridge {
             ContentResolver.setIsSyncable(acc, CalendarContract.AUTHORITY, 1)
             ContentResolver.setSyncAutomatically(acc, ContactsContract.AUTHORITY, true)
             ContentResolver.setSyncAutomatically(acc, CalendarContract.AUTHORITY, true)
-            ContentResolver.addPeriodicSync(acc, ContactsContract.AUTHORITY, Bundle(), 3600L)
-            ContentResolver.addPeriodicSync(acc, CalendarContract.AUTHORITY, Bundle(), 3600L)
+            val interval = if (periodSeconds > 0L) periodSeconds.coerceAtLeast(900L) else 3600L
+            ContentResolver.addPeriodicSync(acc, ContactsContract.AUTHORITY, Bundle(), interval)
+            ContentResolver.addPeriodicSync(acc, CalendarContract.AUTHORITY, Bundle(), interval)
         } catch (_: Throwable) {
         }
         if (hasCalendarPermission(ctx)) {
-            ensureCalendar(ctx, acc)
+            ensureCalendar(ctx, acc)?.let { repairCalendar(ctx, acc, it) }
         }
         return status(ctx)
+    }
+
+    /** v0.0.9：按应用设置重新下发系统账号的周期同步间隔（秒，下限 900 秒由系统约束兜底）。 */
+    fun updatePeriodicSync(ctx: Context, minutes: Int) {
+        val account = findAccount(ctx) ?: return
+        val seconds = (minutes.coerceAtLeast(15) * 60L).coerceAtLeast(900L)
+        try {
+            ContentResolver.addPeriodicSync(account, ContactsContract.AUTHORITY, Bundle(), seconds)
+            ContentResolver.addPeriodicSync(account, CalendarContract.AUTHORITY, Bundle(), seconds)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** v0.0.9：读取系统日历显示名，用于界面对账与异常诊断（null 即系统侧显示异常）。 */
+    private fun calendarDisplayName(ctx: Context, calendarId: Long): String? {
+        return try {
+            ctx.contentResolver.query(
+                ContentUris.withAppendedId(CalendarContract.Calendars.CONTENT_URI, calendarId),
+                arrayOf(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME), null, null, null
+            )?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** v0.0.9：修复既有系统日历的名称/可见性/同步开关；旧版本（v0.0.8）安装升级后自愈。 */
+    private fun repairCalendar(ctx: Context, account: Account, calId: Long) {
+        if (!hasCalendarPermission(ctx)) return
+        try {
+            var displayName: String? = null
+            var name: String? = null
+            var owner: String? = null
+            var visible = 1
+            var syncEvents = 1
+            var color = 0
+            ctx.contentResolver.query(
+                ContentUris.withAppendedId(CalendarContract.Calendars.CONTENT_URI, calId),
+                arrayOf(
+                    CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+                    CalendarContract.Calendars.NAME,
+                    CalendarContract.Calendars.OWNER_ACCOUNT,
+                    CalendarContract.Calendars.VISIBLE,
+                    CalendarContract.Calendars.SYNC_EVENTS,
+                    CalendarContract.Calendars.CALENDAR_COLOR
+                ), null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    displayName = if (c.isNull(0)) null else c.getString(0)
+                    name = if (c.isNull(1)) null else c.getString(1)
+                    owner = if (c.isNull(2)) null else c.getString(2)
+                    visible = if (c.isNull(3)) 1 else c.getInt(3)
+                    syncEvents = if (c.isNull(4)) 1 else c.getInt(4)
+                    color = if (c.isNull(5)) 0 else c.getInt(5)
+                }
+            }
+            val cv = ContentValues()
+            val wantedName = CALENDAR_DISPLAY_NAME
+            val dn = displayName
+            if (dn == null || dn.isBlank() || dn.trim() != wantedName) {
+                cv.put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, wantedName)
+            }
+            if (name.isNullOrBlank()) cv.put(CalendarContract.Calendars.NAME, "SQTaks")
+            if (owner.isNullOrBlank()) cv.put(CalendarContract.Calendars.OWNER_ACCOUNT, account.name)
+            if (visible == 0) cv.put(CalendarContract.Calendars.VISIBLE, 1)
+            if (syncEvents == 0) cv.put(CalendarContract.Calendars.SYNC_EVENTS, 1)
+            if (color == 0) cv.put(CalendarContract.Calendars.CALENDAR_COLOR, 0xFF2563EB.toInt())
+            if (cv.size() > 0) {
+                ctx.contentResolver.update(
+                    ContentUris.withAppendedId(calendarsSyncUri(account), calId), cv, null, null
+                )
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     fun removeAccount(ctx: Context) {
@@ -209,6 +289,29 @@ object SystemAccountBridge {
             }
             ContentResolver.requestSync(account, ContactsContract.AUTHORITY, extras)
             ContentResolver.requestSync(account, CalendarContract.AUTHORITY, extras)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** v0.0.9：注册系统侧后台周期同步（WorkManager → 无界面引擎 → 三方同步总线）。 */
+    fun scheduleBackgroundSync(ctx: Context, minutes: Int, enabled: Boolean) {
+        try {
+            val wm = androidx.work.WorkManager.getInstance(ctx)
+            wm.cancelUniqueWork(BACKGROUND_SYNC_WORK)
+            if (!enabled) return
+            val interval = minutes.coerceIn(15, 1440).toLong()
+            val constraints = androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                .build()
+            @Suppress("DEPRECATION")
+            val request = androidx.work.PeriodicWorkRequest.Builder(
+                SyncPeriodicWorker::class.java, interval, java.util.concurrent.TimeUnit.MINUTES
+            ).setConstraints(constraints).build()
+            wm.enqueueUniquePeriodicWork(
+                BACKGROUND_SYNC_WORK,
+                androidx.work.ExistingPeriodicWorkPolicy.KEEP,
+                request
+            )
         } catch (_: Throwable) {
         }
     }
@@ -261,13 +364,16 @@ object SystemAccountBridge {
     }
 
     private fun ensureCalendar(ctx: Context, account: Account): Long? {
-        findCalendarId(ctx, account)?.let { return it }
+        findCalendarId(ctx, account)?.let { existing ->
+            repairCalendar(ctx, account, existing)
+            return existing
+        }
         if (!hasCalendarPermission(ctx)) return null
         val values = ContentValues().apply {
             put(CalendarContract.Calendars.ACCOUNT_NAME, account.name)
             put(CalendarContract.Calendars.ACCOUNT_TYPE, account.type)
             put(CalendarContract.Calendars.NAME, "SQTaks")
-            put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, "神奇日程")
+            put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, CALENDAR_DISPLAY_NAME)
             put(CalendarContract.Calendars.CALENDAR_COLOR, 0xFF2563EB.toInt())
             put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_OWNER)
             put(CalendarContract.Calendars.OWNER_ACCOUNT, account.name)
@@ -279,6 +385,7 @@ object SystemAccountBridge {
             val uri = ctx.contentResolver.insert(calendarsSyncUri(account), values) ?: return null
             val id = ContentUris.parseId(uri)
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_CALENDAR_ID, id).apply()
+            repairCalendar(ctx, account, id)
             id
         } catch (_: Throwable) {
             null
