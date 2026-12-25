@@ -33,7 +33,15 @@ jobs:
       - name: Static analysis
         run: flutter analyze
       - name: Unit & widget tests
-        run: flutter test
+        run: |
+          set -o pipefail
+          flutter test 2>&1 | tee /tmp/flutter_test.log
+      - name: Report test failures
+        if: failure()
+        run: |
+          grep -nE "\[E\]|TestFailure|Expected:|Actual:|Which:|Some tests failed|Failing tests|^  test/|EXCEPTION CAUGHT|timed out" /tmp/flutter_test.log | head -50 | cut -c1-240 | while IFS= read -r line; do
+            echo "::error title=TEST_FAIL::${line//$'\r'/}"
+          done
 
   build-windows:
     name: Build Windows Desktop

@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -28,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object HeadlessSyncRunner {
     private val running = AtomicBoolean(false)
     private const val CHANNEL = "com.magicschedule/background_sync"
+    private const val TAG = "SqtaksSync"
 
     /** 返回是否执行/已由前台引擎接管；超时或异常返回 false（调用方保留 pending 标记）。 */
     fun run(app: Context, timeoutMs: Long = 90_000L): Boolean {
@@ -36,6 +38,7 @@ object HeadlessSyncRunner {
         if (!running.compareAndSet(false, true)) return false
         val latch = CountDownLatch(1)
         var engine: FlutterEngine? = null
+        var headlessPlugin: SystemAccountPlugin? = null
         val main = Handler(Looper.getMainLooper())
         try {
             val loader = FlutterInjector.instance().flutterLoader()
@@ -50,7 +53,7 @@ object HeadlessSyncRunner {
                             engine = eng
                             // 为无界面引擎注册系统账号通道（不注册前台 ContentObserver，不覆盖 onChanged）
                             try {
-                                SystemAccountPlugin(app, eng.dartExecutor.binaryMessenger, false).configure()
+                                headlessPlugin = SystemAccountPlugin(app, eng.dartExecutor.binaryMessenger, false).also { it.configure() }
                             } catch (_: Throwable) {
                             }
                             MethodChannel(eng.dartExecutor.binaryMessenger, CHANNEL)
@@ -76,8 +79,14 @@ object HeadlessSyncRunner {
                     latch.countDown()
                 }
             }
+            Log.i(TAG, "headless sync engine starting")
             val finished = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            Log.i(TAG, "headless sync finished=$finished")
             main.post {
+                try {
+                    headlessPlugin?.dispose()
+                } catch (_: Throwable) {
+                }
                 try {
                     engine?.destroy()
                 } catch (_: Throwable) {
@@ -114,6 +123,7 @@ open class SystemAreaSyncAdapter(
         // 只处理本应用注册的账号；其它触发忽略
         if (account != null && account.type != SystemAccountBridge.ACCOUNT_TYPE) return
         try {
+            Log.i("SqtaksSync", "SyncAdapter onPerformSync area=$area authority=$authority")
             // 先记录待同步标记，任何后续失败都能在下一次前台启动补同步
             SystemAccountBridge.recordPending(area)
             SystemAccountBridge.notifyDart(area)

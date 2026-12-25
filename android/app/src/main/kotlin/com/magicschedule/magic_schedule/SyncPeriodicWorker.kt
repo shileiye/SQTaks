@@ -14,6 +14,7 @@ class SyncPeriodicWorker(appContext: Context, params: WorkerParameters) : Worker
         val app = applicationContext
         SystemAccountBridge.appContext = app
         return try {
+            android.util.Log.i("SqtaksSync", "SyncPeriodicWorker doWork")
             if (HeadlessSyncRunner.run(app)) Result.success() else Result.retry()
         } catch (_: Throwable) {
             Result.retry()

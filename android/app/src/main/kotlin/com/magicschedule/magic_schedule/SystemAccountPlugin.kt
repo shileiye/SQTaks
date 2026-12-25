@@ -68,6 +68,10 @@ class SystemAccountPlugin(
         pendingContactsNotify = null
         pendingCalendarNotify = null
         SystemAccountBridge.onChanged = null
+        try {
+            executor.shutdownNow()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun registerObservers() {
