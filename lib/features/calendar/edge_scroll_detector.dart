@@ -92,6 +92,14 @@ class _EdgeScrollDetectorState extends State<EdgeScrollDetector> {
     if (!pos.hasContentDimensions) return;
     final dy = event.scrollDelta.dy;
     if (dy == 0) return;
+    if (_locked) {
+      // 连续滚轮爆发期间延长冷却，避免一次长滚动跨过多个周期
+      _unlockTimer?.cancel();
+      _unlockTimer = Timer(widget.cooldown, () {
+        if (mounted) _locked = false;
+      });
+      return;
+    }
     if (dy > 0 && pos.pixels >= pos.maxScrollExtent - 0.5) {
       _add(dy);
     } else if (dy < 0 && pos.pixels <= pos.minScrollExtent + 0.5) {

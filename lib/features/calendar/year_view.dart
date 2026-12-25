@@ -141,7 +141,7 @@ class _YearViewState extends State<YearView> {
                     key: const Key('year-scroll'),
                     controller: _scroll,
                     physics: const AlwaysScrollableScrollPhysics(parent: ClampingScrollPhysics()),
-                    padding: EdgeInsets.all(horizontalPad),
+                    padding: EdgeInsets.fromLTRB(horizontalPad, 36, horizontalPad, 36),
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: cols,
                       mainAxisExtent: cardHeight,

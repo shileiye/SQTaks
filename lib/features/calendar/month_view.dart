@@ -217,6 +217,7 @@ class _MonthPage extends StatelessWidget {
               for (var r = 0; r < 6; r++)
                 Expanded(
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       for (var col = 0; col < 7; col++)
                         Expanded(

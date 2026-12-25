@@ -43,6 +43,7 @@ class WeekView extends StatefulWidget {
 
 class _WeekViewState extends State<WeekView> {
   static const double _hourHeight = 56;
+  static const double _vPad = 30;
   static const int _hours = 24;
 
   late DateTime _anchor;
@@ -86,7 +87,8 @@ class _WeekViewState extends State<WeekView> {
     final days = DateUtilsX.weekDays(_anchor, weekStart: widget.weekStart);
     double target;
     if (days.any((d) => DateUtilsX.isSameDay(d, now))) {
-      target = ((now.hour - 1).clamp(0, 23) + now.minute / 60) * _hourHeight;
+      final minutes = ((now.hour - 1) * 60 + now.minute).clamp(0, 23 * 60 + 59);
+      target = _vPad + minutes / 60 * _hourHeight;
     } else {
       target = 8 * _hourHeight;
     }
@@ -193,7 +195,9 @@ class _WeekViewState extends State<WeekView> {
                       key: const Key('week-scroll'),
                       controller: _scroll,
                       physics: const AlwaysScrollableScrollPhysics(parent: ClampingScrollPhysics()),
-                      child: SizedBox(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: _vPad),
+                        child: SizedBox(
                         height: _totalHeight,
                         child: Row(
                           children: [
@@ -271,13 +275,14 @@ class _WeekViewState extends State<WeekView> {
                           ],
                         ),
                       ),
+                      ),
                     ),
                   ),
                 ),
               ),
               // 顶部/底部越界提示：仅当滚动到对应边缘时出现
               Positioned(
-                top: 6,
+                top: 5,
                 left: 0,
                 right: 0,
                 child: IgnorePointer(
@@ -292,7 +297,7 @@ class _WeekViewState extends State<WeekView> {
                 ),
               ),
               Positioned(
-                bottom: 6,
+                bottom: 5,
                 left: 0,
                 right: 0,
                 child: IgnorePointer(
