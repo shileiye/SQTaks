@@ -9,6 +9,7 @@ import 'package:window_manager/window_manager.dart';
 import 'app.dart';
 import 'core/database/app_database.dart';
 import 'core/notifications/notification_service.dart';
+import 'core/sync/background_sync.dart';
 import 'core/platform/desktop_shell_service.dart';
 
 Future<bool> _detectStartHidden(List<String> args) async {
@@ -36,6 +37,13 @@ Future<void> main(List<String> args) async {
     debugPrint('[MagicSchedule] Platform error: $error\n$stack');
     return true;
   };
+
+  // v0.0.9：引用无界面同步入口，确保该库与 @pragma('vm:entry-point') 函数被包含进 AOT 快照，
+  // 供 Android SyncAdapter / 原生 WorkManager Worker 启动无界面 FlutterEngine 调用。
+  // 正常启动不会执行（仅自检环境变量开启时执行）。
+  if (Platform.environment['SQT_BACKGROUND_SYNC_SELFTEST'] == '1') {
+    await backgroundSyncMain();
+  }
 
   final startHidden = await _detectStartHidden(args);
   DesktopShellService.instance.startHiddenRequested = startHidden;
