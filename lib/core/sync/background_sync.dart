@@ -18,14 +18,17 @@ Future<void> backgroundSyncMain() async {
   try {
     await AppDatabase.instance.database;
     final autoEnabled = await AppDatabase.instance.getSetting('auto_sync_enabled', '1');
+    debugPrint('backgroundSyncMain start autoEnabled=$autoEnabled');
     if (autoEnabled == '1') {
       try {
         await SystemAccountBridge.instance.consumePending();
       } catch (_) {}
-      await SyncHub().run(includeSystem: true, includeRemote: true, importOther: true);
+      final report = await SyncHub().run(includeSystem: true, includeRemote: true, importOther: true);
+      debugPrint('backgroundSyncMain sync done: ${report.messages.join(' | ')}');
     }
     await NotificationService.instance.scheduleUpcomingAlarms();
     await channel.invokeMethod('done');
+    debugPrint('backgroundSyncMain done');
   } catch (e) {
     debugPrint('backgroundSyncMain failed: $e');
     try {

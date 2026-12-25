@@ -33,9 +33,16 @@ object HeadlessSyncRunner {
 
     /** 返回是否执行/已由前台引擎接管；超时或异常返回 false（调用方保留 pending 标记）。 */
     fun run(app: Context, timeoutMs: Long = 90_000L): Boolean {
+        Log.i(TAG, "run: onChanged=${SystemAccountBridge.onChanged != null} running=${running.get()}")
         // 前台 Flutter 引擎存活：notifyDart 已回调 Dart 侧同步，无需再起无界面引擎
-        if (SystemAccountBridge.onChanged != null) return true
-        if (!running.compareAndSet(false, true)) return false
+        if (SystemAccountBridge.onChanged != null) {
+            Log.i(TAG, "run: handled by foreground engine")
+            return true
+        }
+        if (!running.compareAndSet(false, true)) {
+            Log.i(TAG, "run: already running")
+            return false
+        }
         val latch = CountDownLatch(1)
         var engine: FlutterEngine? = null
         var headlessPlugin: SystemAccountPlugin? = null
@@ -71,11 +78,13 @@ object HeadlessSyncRunner {
                                     "backgroundSyncMain"
                                 )
                             )
-                        } catch (_: Throwable) {
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "engine/dart entrypoint failed", t)
                             latch.countDown()
                         }
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    Log.e(TAG, "ensureInitializationCompleteAsync failed", t)
                     latch.countDown()
                 }
             }
@@ -93,7 +102,8 @@ object HeadlessSyncRunner {
                 }
             }
             return finished
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.e(TAG, "headless run failed", t)
             return false
         } finally {
             running.set(false)
@@ -132,7 +142,8 @@ open class SystemAreaSyncAdapter(
                 SystemAccountBridge.consumePending(app)
             }
             syncResult?.stats?.let { it.numUpdates = it.numUpdates + 1 }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.e("SqtaksSync", "onPerformSync failed", t)
         }
     }
 }
