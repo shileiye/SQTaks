@@ -86,7 +86,19 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
       - name: Build Android release APK
-        run: flutter build apk --release --build-name=${{ env.APP_VERSION }} --build-number=${{ env.APP_BUILD }}
+        id: build_apk
+        run: |
+          set -o pipefail
+          flutter build apk --release --build-name=${{ env.APP_VERSION }} --build-number=${{ env.APP_BUILD }} 2>&1 | tee /tmp/flutter_build_apk.log
+      - name: Report Android build errors
+        if: failure() && steps.build_apk.outcome == 'failure'
+        run: |
+          grep -nE "^e: |error:|Execution failed|What went wrong|Unresolved|Caused by|FAILURE:|> Task .* FAILED|Manifest merger|AAPT" /tmp/flutter_build_apk.log | head -30 | cut -c1-250 | while IFS= read -r line; do
+            echo "::error title=APK_BUILD::${line//$'\r'/}"
+          done
+          tail -40 /tmp/flutter_build_apk.log | cut -c1-250 | while IFS= read -r line; do
+            echo "::error title=APK_TAIL::${line//$'\r'/}"
+          done
       - name: Collect APK
         run: |
           mkdir -p dist
