@@ -27,6 +27,12 @@ Future<bool> _detectStartHidden(List<String> args) async {
   return false;
 }
 
+/// v0.0.9：Android 无界面同步入口（供 SyncAdapter / 原生 WorkManager Worker 启动的
+/// FlutterEngine 按名称解析）。AOT 引擎按名称从根库（main.dart）解析入口函数，
+/// 因此入口必须定义在根库并标注 vm:entry-point；具体同步逻辑在 background_sync.dart。
+@pragma('vm:entry-point')
+Future<void> backgroundSyncMain() => runBackgroundSyncMain();
+
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   FlutterError.onError = (details) {
@@ -37,13 +43,6 @@ Future<void> main(List<String> args) async {
     debugPrint('[MagicSchedule] Platform error: $error\n$stack');
     return true;
   };
-
-  // v0.0.9：引用无界面同步入口，确保该库与 @pragma('vm:entry-point') 函数被包含进 AOT 快照，
-  // 供 Android SyncAdapter / 原生 WorkManager Worker 启动无界面 FlutterEngine 调用。
-  // 正常启动不会执行（仅自检环境变量开启时执行）。
-  if (Platform.environment['SQT_BACKGROUND_SYNC_SELFTEST'] == '1') {
-    await backgroundSyncMain();
-  }
 
   final startHidden = await _detectStartHidden(args);
   DesktopShellService.instance.startHiddenRequested = startHidden;

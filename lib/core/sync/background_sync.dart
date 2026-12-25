@@ -11,8 +11,7 @@ import 'sync_hub.dart';
 /// 系统侧（通讯录 / 日历）发生变更或到达系统周期时，`SystemSyncServices.onPerformSync`
 /// 启动无界面 FlutterEngine 执行本入口，完成「系统 ↔ 本地 ↔ 远端」三方同步后通过
 /// MethodChannel `com.magicschedule/background_sync` 通知原生销毁引擎。
-@pragma('vm:entry-point')
-Future<void> backgroundSyncMain() async {
+Future<void> runBackgroundSyncMain() async {
   WidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('com.magicschedule/background_sync');
   try {
