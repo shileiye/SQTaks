@@ -788,19 +788,42 @@ class UpdateService {
     );
   }
 
+  Future<void> _appendLaunchLog(String logPath, String message) async {
+    try {
+      final f = File('$logPath.launch.log');
+      await f.parent.create(recursive: true);
+      await f.writeAsString(
+        '[${DateTime.now().toIso8601String()}] $message\n',
+        mode: FileMode.append,
+        flush: true,
+      );
+    } catch (_) {}
+  }
+
   /// 启动 Windows 替换更新：
-  /// 1. 优先使用随包分发的原生更新器 `sqtaks_updater.exe`（独立进程，不依赖 PowerShell/执行策略）；
-  /// 2. 找不到原生更新器时回退到 `apply_update.ps1` 脚本（兼容旧包结构）。
+  /// 1. 优先使用随包分发的原生更新器 `sqtaks_updater.exe`（独立进程，不依赖旧脚本/执行策略）；
+  /// 2. 等待更新器写出启动日志（握手），确认进程真正启动后才返回，避免应用先退出导致更新丢失；
+  /// 3. 仅当分发包中不存在原生更新器（旧包结构）时回退到 `apply_update.ps1` 脚本。
   Future<void> launchWindowsUpdate(WindowsApplyPlan plan) async {
     final parentPid = plan.parentPid ?? pid;
     final candidates = <String>[
       p.join(plan.stagingDir, 'sqtaks_updater.exe'),
       p.join(plan.installDir, 'sqtaks_updater.exe'),
     ];
+    final errors = <String>[];
+    var foundNative = false;
     for (final updater in candidates) {
+      var beforeSize = 0;
       try {
-        if (!await File(updater).exists()) continue;
-        await Process.start(
+        final probe = File(plan.logPath);
+        if (await probe.exists()) beforeSize = await probe.length();
+      } catch (_) {}
+      try {
+        final exists = await File(updater).exists();
+        await _appendLaunchLog(plan.logPath, 'native candidate=$updater exists=$exists');
+        if (!exists) continue;
+        foundNative = true;
+        final proc = await Process.start(
           updater,
           [
             '--pid=$parentPid',
@@ -812,21 +835,65 @@ class UpdateService {
           ],
           mode: ProcessStartMode.detached,
         );
-        // 给子进程留出初始化时间，避免父进程立即销毁窗口时子进程尚未完成创建
-        await Future<void>.delayed(const Duration(milliseconds: 180));
-        return;
-      } catch (_) {
-        // 尝试下一个候选更新器；全部失败后回退 PowerShell 脚本
+        await _appendLaunchLog(plan.logPath, 'Process.start ok pid=${proc.pid}');
+        // 握手：等待更新器写入启动日志（或日志增长），确保子进程已真正执行
+        for (var i = 0; i < 30; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          try {
+            final f = File(plan.logPath);
+            if (await f.exists() && await f.length() > beforeSize) {
+              await _appendLaunchLog(plan.logPath, 'updater ready (handshake ok)');
+              return;
+            }
+            if (i > 3 && await _processGone(proc.pid)) {
+              errors.add('$updater: 更新器进程已退出但未写入日志');
+              await _appendLaunchLog(plan.logPath, 'updater exited early');
+              break;
+            }
+          } catch (_) {}
+        }
+        if (errors.isNotEmpty) continue;
+        errors.add('$updater: 更新器启动超时（未写入启动日志）');
+        await _appendLaunchLog(plan.logPath, 'updater handshake timeout');
+      } catch (e) {
+        errors.add('$updater: $e');
+        await _appendLaunchLog(plan.logPath, 'launch exception: $e');
       }
     }
+    if (foundNative) {
+      // 原生更新器存在但无法启动：中止并保留应用运行，避免「退出后什么都没发生」
+      throw UpdateException('无法启动更新程序：${errors.join('；')}');
+    }
+    await _appendLaunchLog(plan.logPath, 'no native updater, fallback to script');
     final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
-    final powershell = p.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    await Process.start(
-      powershell,
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', plan.scriptPath],
-      mode: ProcessStartMode.detached,
-    );
+    final shellExe = p.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    try {
+      await Process.start(
+        shellExe,
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', plan.scriptPath],
+        mode: ProcessStartMode.detached,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    } catch (e) {
+      throw UpdateException('无法启动更新脚本：$e');
+    }
   }
+
+  Future<bool> _processGone(int targetPid) async {
+    if (!Platform.isWindows) return true;
+    try {
+      final r = await Process.run(
+        'tasklist',
+        ['/FI', 'PID eq $targetPid', '/FO', 'CSV', '/NH'],
+        runInShell: false,
+      );
+      final out = (r.stdout ?? '').toString();
+      return !out.contains('"$targetPid"');
+    } catch (_) {
+      return false;
+    }
+  }
+
 }
 
 String _escapePsLiteral(String value) => value.replaceAll("'", "''");

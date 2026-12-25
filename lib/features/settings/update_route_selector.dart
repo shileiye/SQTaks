@@ -26,10 +26,10 @@ class UpdateRouteSummaryRow extends ConsumerWidget {
     final c = colorOverride ?? colorsOf(context);
     final settings = ref.watch(settingsProvider).value ?? const <String, String>{};
     final selection = UpdateRouteSelection.fromSettings(settings);
-    final sub = settings['update_route_mode'] == 'custom' || selection.isAuto
-        ? (selection.isAuto
+    final sub = selection.isAuto
+        ? (selection.customPrefix == null
             ? '下载前并发测速全部加速线路与直连，使用最快线路'
-            : '下载前并发测速全部加速线路（含自定义线路），使用最快线路')
+            : '下载前并发测速全部线路（含自定义线路），使用最快线路')
         : '按指定线路下载，失败时不会静默切换其他线路';
     return Container(
       key: Key('$keyPrefix-summary'),
