@@ -12,12 +12,14 @@ import 'app_version.dart';
 import 'github_update_service.dart';
 import 'update_mirrors.dart';
 import 'update_models.dart';
+import 'update_routes.dart';
 
 enum UpdatePhase {
   idle,
   checking,
   upToDate,
   available,
+  speedTesting,
   downloading,
   verifying,
   readyToInstall,
@@ -45,6 +47,12 @@ class UpdateState {
   /// 各检测线路的失败原因（形如 `host: 原因`），用于失败时的诊断提示。
   final List<String> attempts;
 
+  /// v0.1.1：自动测速过程与结果（逐线路状态、速率、延迟）。
+  final List<RouteSpeedResult> routeResults;
+
+  /// v0.1.1：本轮测速选中的最快线路 key（或指定线路）。
+  final String? selectedRouteKey;
+
   const UpdateState({
     this.phase = UpdatePhase.idle,
     this.release,
@@ -59,6 +67,8 @@ class UpdateState {
     this.failedStage,
     this.attemptsCount = 0,
     this.attempts = const [],
+    this.routeResults = const [],
+    this.selectedRouteKey,
   });
 
   /// 首个失败线路的简短原因（≤120 字符），供失败状态面板展示。
@@ -70,6 +80,7 @@ class UpdateState {
 
   bool get busy =>
       phase == UpdatePhase.checking ||
+      phase == UpdatePhase.speedTesting ||
       phase == UpdatePhase.downloading ||
       phase == UpdatePhase.verifying ||
       phase == UpdatePhase.installing;
@@ -95,6 +106,10 @@ class UpdateState {
     bool clearFailedStage = false,
     int? attemptsCount,
     List<String>? attempts,
+    List<RouteSpeedResult>? routeResults,
+    bool clearRouteResults = false,
+    String? selectedRouteKey,
+    bool clearSelectedRouteKey = false,
   }) {
     return UpdateState(
       phase: phase ?? this.phase,
@@ -110,6 +125,9 @@ class UpdateState {
       failedStage: clearFailedStage ? null : (failedStage ?? this.failedStage),
       attemptsCount: attemptsCount ?? this.attemptsCount,
       attempts: attempts ?? this.attempts,
+      routeResults: clearRouteResults ? const [] : (routeResults ?? this.routeResults),
+      selectedRouteKey:
+          clearSelectedRouteKey ? null : (selectedRouteKey ?? this.selectedRouteKey),
     );
   }
 }
@@ -168,6 +186,53 @@ class UpdateController extends Notifier<UpdateState> {
     } catch (_) {}
   }
 
+  /// 将设置中的线路策略下发给服务（版本检查不测速，下载时由服务并发测速）。
+  void _configureRoutes(UpdateService service, Map<String, String> settings,
+      {required bool enableSpeedTest}) {
+    final mode = settings['update_route_mode'] ?? 'auto';
+    final custom = settings['update_custom_route'];
+    final prefer = (settings['update_prefer_mirrors'] ?? '1') != '0';
+    service.configureRoutes(
+      mode: mode,
+      customPrefix: custom,
+      preferMirrors: prefer,
+      enableSpeedTest: enableSpeedTest,
+    );
+  }
+
+  static String _routeLabel(String? key, {String? customPrefix}) =>
+      routeLabelForKey(key, customPrefix: customPrefix);
+
+  String? _activeCustomPrefix;
+
+  void _onRouteTest(RouteSpeedResult result) {
+    if (_cancelled) return;
+    final list = List<RouteSpeedResult>.of(state.routeResults);
+    final idx = list.indexWhere((e) => e.route.key == result.route.key);
+    if (idx >= 0) {
+      list[idx] = result;
+    } else {
+      list.add(result);
+    }
+    final testingNow = list.any((e) => e.status == RouteProbeStatus.testing);
+    final doneCount = list.where((e) => e.status != RouteProbeStatus.testing).length;
+    final selectedKey = result.selected ? result.route.key : state.selectedRouteKey;
+    String? msg;
+    if (testingNow) {
+      msg = '正在测速线路 $doneCount/${list.length}…';
+    } else if (selectedKey != null) {
+      msg = '已选择线路：${_routeLabel(selectedKey, customPrefix: _activeCustomPrefix)}';
+    }
+    state = state.copyWith(
+      phase: testingNow
+          ? UpdatePhase.speedTesting
+          : (state.phase == UpdatePhase.speedTesting ? UpdatePhase.downloading : state.phase),
+      routeResults: list,
+      selectedRouteKey: selectedKey,
+      message: msg,
+    );
+  }
+
   /// 打开设置页后延迟自动检查（仅在 idle 状态触发一次）。
   void scheduleAutoCheck({Duration delay = const Duration(milliseconds: 1500)}) {
     if (_autoScheduled) return;
@@ -196,7 +261,9 @@ class UpdateController extends Notifier<UpdateState> {
       final info = await _loadAppInfo();
       final settings = await _settings();
       final prefer = (settings['update_prefer_mirrors'] ?? '1') != '0';
+      _activeCustomPrefix = normalizeCustomRoutePrefix(settings['update_custom_route'] ?? '');
       final service = ref.read(updateServiceProvider);
+      _configureRoutes(service, settings, enableSpeedTest: false);
       final result = await service.checkForUpdate(
         appInfo: info,
         preferMirrors: prefer,
@@ -253,6 +320,7 @@ class UpdateController extends Notifier<UpdateState> {
     final info = await _loadAppInfo();
     final settings = await _settings();
     final prefer = (settings['update_prefer_mirrors'] ?? '1') != '0';
+    _activeCustomPrefix = normalizeCustomRoutePrefix(settings['update_custom_route'] ?? '');
     state = state.copyWith(
       phase: UpdatePhase.downloading,
       clearError: true,
@@ -260,10 +328,14 @@ class UpdateController extends Notifier<UpdateState> {
       clearMessage: true,
       clearDownloadedPath: true,
       clearProgress: true,
+      clearRouteResults: true,
+      clearSelectedRouteKey: true,
       verified: false,
     );
     try {
       final service = ref.read(updateServiceProvider);
+      _configureRoutes(service, settings, enableSpeedTest: true);
+      service.onRouteTest = _onRouteTest;
       String tempRoot;
       try {
         tempRoot = (await getTemporaryDirectory()).path;
@@ -275,23 +347,28 @@ class UpdateController extends Notifier<UpdateState> {
         'sqtaks_downloads',
         '${release.tagName}_${info.platform.key}',
       );
-      final outcome = await service.downloadAsset(
-        release: release,
-        asset: asset,
-        destinationDir: destDir,
-        isCancelled: () => _cancelled,
-        onProgress: (progress) {
-          if (_cancelled) return;
-          state = state.copyWith(phase: UpdatePhase.downloading, progress: progress);
-        },
-        onVerifying: () {
-          if (_cancelled) return;
-          state = state.copyWith(phase: UpdatePhase.verifying, message: '正在校验安装包 SHA-256…');
-        },
-        preferMirrors: prefer,
-        lastGoodMirrorKey: _lastGoodMirrorKey ?? settings['update_last_good_mirror'],
-        onGoodMirror: (key) => unawaited(_saveGoodMirror(key)),
-      );
+      DownloadOutcome outcome;
+      try {
+        outcome = await service.downloadAsset(
+          release: release,
+          asset: asset,
+          destinationDir: destDir,
+          isCancelled: () => _cancelled,
+          onProgress: (progress) {
+            if (_cancelled) return;
+            state = state.copyWith(phase: UpdatePhase.downloading, progress: progress);
+          },
+          onVerifying: () {
+            if (_cancelled) return;
+            state = state.copyWith(phase: UpdatePhase.verifying, message: '正在校验安装包 SHA-256…');
+          },
+          preferMirrors: prefer,
+          lastGoodMirrorKey: _lastGoodMirrorKey ?? settings['update_last_good_mirror'],
+          onGoodMirror: (key) => unawaited(_saveGoodMirror(key)),
+        );
+      } finally {
+        service.onRouteTest = null;
+      }
       if (_cancelled) {
         state = state.copyWith(
           phase: UpdatePhase.available,
@@ -437,7 +514,9 @@ class UpdateController extends Notifier<UpdateState> {
   }
 
   void cancelDownload() {
-    if (state.phase == UpdatePhase.downloading || state.phase == UpdatePhase.verifying) {
+    if (state.phase == UpdatePhase.speedTesting ||
+        state.phase == UpdatePhase.downloading ||
+        state.phase == UpdatePhase.verifying) {
       _cancelled = true;
       state = state.copyWith(message: '正在取消下载…');
     }

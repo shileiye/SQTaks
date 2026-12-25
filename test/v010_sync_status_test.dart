@@ -24,7 +24,11 @@ void main() {
   });
 
   tearDownAll(() {
-    if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    try {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    } catch (_) {
+      // Windows 下 SQLite 文件可能仍被测试进程占用，忽略临时目录清理失败
+    }
   });
 
   group('统一同步状态模型与文案', () {

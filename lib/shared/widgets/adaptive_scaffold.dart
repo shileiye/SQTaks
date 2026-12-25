@@ -659,6 +659,7 @@ class _SidebarUpgrade extends ConsumerWidget {
     final state = ref.watch(updateControllerProvider);
     final version = info?.version ?? kAppFallbackVersion;
     final showIcon = state.phase == UpdatePhase.available ||
+        state.phase == UpdatePhase.speedTesting ||
         state.phase == UpdatePhase.downloading ||
         state.phase == UpdatePhase.verifying ||
         state.phase == UpdatePhase.readyToInstall ||

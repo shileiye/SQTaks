@@ -13,6 +13,7 @@ import 'package:xml/xml.dart';
 import 'app_version.dart';
 import 'update_models.dart';
 import 'update_mirrors.dart';
+import 'update_routes.dart';
 
 enum AndroidInstallResult { started, permissionRequired, failed }
 
@@ -32,6 +33,8 @@ class UpdateService {
     this.apiTimeout = const Duration(seconds: 10),
     this.connectTimeout = const Duration(seconds: 12),
     this.stallTimeout = const Duration(seconds: 30),
+    this.speedTestBytes = 512 * 1024,
+    this.speedTestTimeout = const Duration(seconds: 5),
     Future<bool> Function(Uri uri)? openUrlImpl,
     MethodChannel? updaterChannel,
   })  : _client = client ?? http.Client(),
@@ -44,8 +47,40 @@ class UpdateService {
   final Duration apiTimeout;
   final Duration connectTimeout;
   final Duration stallTimeout;
+  final int speedTestBytes;
+  final Duration speedTestTimeout;
   final Future<bool> Function(Uri uri) _openUrlImpl;
   final MethodChannel _updaterChannel;
+
+  UpdateRouteSelection _routeSelection = const UpdateRouteSelection();
+  bool _routeConfigured = false;
+  bool _speedTestEnabled = false;
+
+  /// 测速过程回调：被测线路状态变化、最快线路选中时触发，供 UI 实时展示。
+  void Function(RouteSpeedResult result)? onRouteTest;
+
+  /// v0.1.1：配置本次更新使用的线路策略。
+  ///
+  /// - [mode]：`auto`（自动测速选最快）/ `direct` / 内置镜像前缀 / `custom`；
+  /// - [customPrefix]：自定义线路前缀（仅在 `mode=custom` 或自动模式下加入测速集合）；
+  /// - [enableSpeedTest]：是否在下载前对所有候选线路并发测速；
+  /// - 未调用本方法时保持旧版顺序尝试逻辑（兼容既有调用与单元测试）。
+  void configureRoutes({
+    String mode = 'auto',
+    String? customPrefix,
+    bool preferMirrors = true,
+    bool enableSpeedTest = true,
+  }) {
+    _routeSelection = UpdateRouteSelection.fromSettings({
+      'update_route_mode': mode,
+      if (customPrefix != null) 'update_custom_route': customPrefix,
+      'update_prefer_mirrors': preferMirrors ? '1' : '0',
+    });
+    _routeConfigured = true;
+    _speedTestEnabled = enableSpeedTest;
+  }
+
+  UpdateRouteSelection get routeSelection => _routeSelection;
 
   static const _apiHeaders = {
     'Accept': 'application/vnd.github+json',
@@ -72,7 +107,7 @@ class UpdateService {
     final attempts = <String>[];
     UpdateRelease? release;
 
-    for (final endpoint in apiEndpointCandidates(preferMirrors: preferMirrors)) {
+    for (final endpoint in _apiEndpoints(preferMirrors)) {
       final uri = Uri.tryParse(endpoint);
       if (uri == null) continue;
       try {
@@ -90,7 +125,9 @@ class UpdateService {
         // 仅当该镜像同时支持资产下载时记为可用线路，避免把仅 API 可用的线路用于下载
         if (endpoint != kGithubApiLatest) {
           final prefix = endpoint.substring(0, endpoint.length - kGithubApiLatest.length);
-          if (kAssetMirrorPrefixes.contains(prefix)) onGoodMirror?.call(mirrorKeyOf(prefix));
+          if (kAssetMirrorPrefixes.contains(prefix) || prefix == _routeSelection.customPrefix) {
+            onGoodMirror?.call(mirrorKeyOf(prefix));
+          }
         }
         break;
       } catch (e) {
@@ -118,15 +155,53 @@ class UpdateService {
     );
   }
 
+  List<String> _apiEndpoints(bool preferMirrors) {
+    if (!_routeConfigured) return apiEndpointCandidates(preferMirrors: preferMirrors);
+    final sel = _routeSelection;
+    if (!sel.isAuto) {
+      final route = sel.explicitRoute;
+      if (route == null) return [kGithubApiLatest];
+      return [applyMirrorPrefix(route.prefix, kGithubApiLatest)];
+    }
+    final mirrorPrefixes = <String>[
+      ...kApiMirrorPrefixes,
+      if (sel.customPrefix != null) sel.customPrefix!,
+    ];
+    final mirrors = mirrorPrefixes.map((p0) => '$p0$kGithubApiLatest').toList();
+    return preferMirrors ? [...mirrors, kGithubApiLatest] : [kGithubApiLatest, ...mirrors];
+  }
+
+  /// 非自动模式（用户指定线路）下，兜底/校验请求只走指定线路，不做静默切换。
+  List<String> _scopedUrls(String originalUrl) {
+    if (!_routeConfigured) return [originalUrl];
+    final sel = _routeSelection;
+    if (!sel.isAuto) {
+      final route = sel.explicitRoute;
+      return [applyMirrorPrefix(route?.prefix ?? '', originalUrl)];
+    }
+    final out = <String>[];
+    if (sel.preferMirrors) {
+      for (final p0 in kApiMirrorPrefixes) {
+        out.add(applyMirrorPrefix(p0, originalUrl));
+      }
+      if (sel.customPrefix != null) out.add(applyMirrorPrefix(sel.customPrefix!, originalUrl));
+      out.add(originalUrl);
+    } else {
+      out.add(originalUrl);
+      if (sel.customPrefix != null) out.add(applyMirrorPrefix(sel.customPrefix!, originalUrl));
+      for (final p0 in kApiMirrorPrefixes) {
+        out.add(applyMirrorPrefix(p0, originalUrl));
+      }
+    }
+    return out;
+  }
+
   Future<UpdateRelease?> _fallbackRelease(
     UpdatePlatform platform, {
     required List<String> attempts,
   }) async {
     // 1) 直连/镜像 releases/latest 的重定向 Location 解析 tag
-    final pageUrls = <String>[
-      kGithubReleasesLatest,
-      ...kApiMirrorPrefixes.map((p0) => '$p0$kGithubReleasesLatest'),
-    ];
+    final pageUrls = _scopedUrls(kGithubReleasesLatest);
     for (final url in pageUrls) {
       try {
         final req = http.Request('GET', Uri.parse(url))
@@ -150,10 +225,7 @@ class UpdateService {
     }
 
     // 2) Atom feed 解析最新 release 条目
-    final atomUrls = <String>[
-      kGithubReleasesAtom,
-      ...kApiMirrorPrefixes.map((p0) => '$p0$kGithubReleasesAtom'),
-    ];
+    final atomUrls = _scopedUrls(kGithubReleasesAtom);
     for (final url in atomUrls) {
       try {
         final resp = await _client.get(Uri.parse(url), headers: _apiHeaders).timeout(apiTimeout);
@@ -216,20 +288,17 @@ class UpdateService {
     void Function(String mirrorKey)? onGoodMirror,
   }) async {
     if (isCancelled()) throw const DownloadCancelledException();
-    final checksum = await _resolveChecksum(
-      asset,
-      release,
+    final prefixes = await _downloadPrefixes(
+      asset: asset,
+      isCancelled: isCancelled,
       preferMirrors: preferMirrors,
       lastGoodMirrorKey: lastGoodMirrorKey,
     );
+    final checksum = await _resolveChecksum(asset, release, prefixes: prefixes);
     final effectiveAsset = checksum != null ? asset.copyWith(sha256Hex: checksum) : asset;
     await Directory(destinationDir).create(recursive: true);
     final safeName = p.basename(effectiveAsset.name);
     final destPath = p.join(destinationDir, safeName);
-    final prefixes = assetPrefixOrder(
-      preferMirrors: preferMirrors,
-      lastGoodMirrorKey: lastGoodMirrorKey,
-    );
     final failures = <String>[];
 
     for (var i = 0; i < prefixes.length; i++) {
@@ -380,18 +449,178 @@ class UpdateService {
     } catch (_) {}
   }
 
-  Future<String?> _resolveChecksum(
-    UpdateAsset asset,
-    UpdateRelease release, {
+  /// 解析本次下载的线路顺序：
+  /// - 未配置路由（兼容旧调用/既有测试）：沿用旧版 lastGood → 镜像 → 直连顺序；
+  /// - 指定线路：只使用该线路（失败不静默切换）；
+  /// - 自动 + 测速：并发测速全部线路，按速度降序 → 延迟升序返回（含自定义线路）；
+  /// - 自动 + 关闭测速：沿用镜像/直连顺序并插入自定义线路。
+  Future<List<String>> _downloadPrefixes({
+    required UpdateAsset asset,
+    required bool Function() isCancelled,
     required bool preferMirrors,
     String? lastGoodMirrorKey,
   }) async {
+    if (!_routeConfigured) {
+      return assetPrefixOrder(preferMirrors: preferMirrors, lastGoodMirrorKey: lastGoodMirrorKey);
+    }
+    final sel = _routeSelection;
+    if (!sel.isAuto) {
+      final route = sel.explicitRoute;
+      return [route?.prefix ?? ''];
+    }
+    if (!_speedTestEnabled) {
+      final order = assetPrefixOrder(preferMirrors: preferMirrors, lastGoodMirrorKey: lastGoodMirrorKey);
+      final custom = sel.customPrefix;
+      if (custom != null && !order.contains(custom)) {
+        final idx = order.indexOf('');
+        if (idx >= 0) {
+          order.insert(idx, custom);
+        } else {
+          order.add(custom);
+        }
+      }
+      return order;
+    }
+    return _speedTestAndOrder(asset.url, isCancelled);
+  }
+
+  /// 并发测速全部候选线路，返回按「速率降序、延迟升序」排列的前缀列表。
+  Future<List<String>> _speedTestAndOrder(String originalUrl, bool Function() isCancelled) async {
+    final routes = _routeSelection.autoRoutes;
+    for (final r in routes) {
+      onRouteTest?.call(RouteSpeedResult(route: r, status: RouteProbeStatus.testing));
+    }
+    final results = List<RouteSpeedResult?>.filled(routes.length, null);
+    final futures = <Future<void>>[];
+    for (var i = 0; i < routes.length; i++) {
+      final idx = i;
+      final route = routes[idx];
+      futures.add(() async {
+        final res = await _probeRoute(route, originalUrl);
+        results[idx] = res;
+        if (!isCancelled()) onRouteTest?.call(res);
+      }());
+    }
+    await Future.wait(futures);
+    if (isCancelled()) throw const DownloadCancelledException();
+    final ok = results
+        .whereType<RouteSpeedResult>()
+        .where((r) => r.status == RouteProbeStatus.success)
+        .toList()
+      ..sort((a, b) {
+        final bySpeed = (b.speedBytesPerSecond ?? 0).compareTo(a.speedBytesPerSecond ?? 0);
+        if (bySpeed != 0) return bySpeed;
+        return (a.latencyMs ?? 1 << 30).compareTo(b.latencyMs ?? 1 << 30);
+      });
+    if (ok.isEmpty) {
+      final failures = results
+          .whereType<RouteSpeedResult>()
+          .map((r) => '${r.route.label}: ${r.error ?? '失败'}')
+          .take(4)
+          .join('；');
+      throw UpdateException('所有线路测速失败：$failures');
+    }
+    onRouteTest?.call(ok.first.copyWith(selected: true));
+    return ok.map((r) => r.route.prefix).toList();
+  }
+
+  /// 单线路测速：Range 请求读取最多 [speedTestBytes] 字节，按总耗时计算综合速率。
+  Future<RouteSpeedResult> _probeRoute(UpdateRoute route, String originalUrl) async {
+    final url = applyMirrorPrefix(route.prefix, originalUrl);
+    final sw = Stopwatch()..start();
+    StreamSubscription<List<int>>? sub;
+    try {
+      final req = http.Request('GET', Uri.parse(url))
+        ..headers.addAll({
+          ..._downloadHeaders,
+          'Range': 'bytes=0-${speedTestBytes - 1}',
+          'Accept-Encoding': 'identity',
+        })
+        ..followRedirects = true;
+      final resp = await _client.send(req).timeout(speedTestTimeout);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        await resp.stream.drain<void>().catchError((_) {});
+        return RouteSpeedResult(
+          route: route,
+          status: RouteProbeStatus.failed,
+          error: 'HTTP ${resp.statusCode}',
+        );
+      }
+      final latency = sw.elapsedMilliseconds;
+      final completer = Completer<void>();
+      var received = 0;
+      var completed = false;
+      void finish() {
+        if (completed) return;
+        completed = true;
+        if (!completer.isCompleted) completer.complete();
+      }
+
+      sub = resp.stream.listen(
+        (chunk) {
+          received += chunk.length;
+          if (received >= speedTestBytes) {
+            finish();
+            sub?.cancel();
+          }
+        },
+        onError: (Object e) {
+          if (completed) return;
+          completed = true;
+          if (!completer.isCompleted) completer.completeError(e);
+        },
+        onDone: finish,
+        cancelOnError: true,
+      );
+      try {
+        await completer.future.timeout(speedTestTimeout);
+      } on TimeoutException {
+        await sub.cancel();
+        if (received <= 0) {
+          return RouteSpeedResult(
+            route: route,
+            status: RouteProbeStatus.failed,
+            error: '测速超时',
+          );
+        }
+      }
+      sw.stop();
+      if (received <= 0) {
+        return RouteSpeedResult(
+          route: route,
+          status: RouteProbeStatus.failed,
+          error: '空响应',
+        );
+      }
+      final seconds = sw.elapsedMicroseconds / 1000000.0;
+      final speed = seconds > 0 ? received / seconds : 0.0;
+      return RouteSpeedResult(
+        route: route,
+        status: RouteProbeStatus.success,
+        speedBytesPerSecond: speed,
+        latencyMs: latency,
+      );
+    } catch (e) {
+      sw.stop();
+      return RouteSpeedResult(
+        route: route,
+        status: RouteProbeStatus.failed,
+        error: e is TimeoutException ? '测速超时' : _shortError(e),
+      );
+    } finally {
+      try {
+        await sub?.cancel();
+      } catch (_) {}
+    }
+  }
+
+  Future<String?> _resolveChecksum(
+    UpdateAsset asset,
+    UpdateRelease release, {
+    required List<String> prefixes,
+  }) async {
     if (asset.sha256Hex != null && asset.sha256Hex!.isNotEmpty) return asset.sha256Hex;
     final sumsUrl = '$kReleaseDownloadBase/${release.tagName}/SHA256SUMS.txt';
-    final prefixes = assetPrefixOrder(
-      preferMirrors: preferMirrors,
-      lastGoodMirrorKey: lastGoodMirrorKey,
-    );
     for (final prefix in prefixes) {
       try {
         final url = applyMirrorPrefix(prefix, sumsUrl);
@@ -536,11 +765,12 @@ class UpdateService {
     }
     final scriptPath = p.join(workDir.path, 'apply_update.ps1');
     final logPath = p.join(workDir.path, 'apply_update.log');
+    final parentPid = currentPid ?? pid;
     final script = buildWindowsUpdateScript(
       stagingDir: stagingDir,
       installDir: installDir,
       exePath: exePath,
-      currentPid: currentPid ?? pid,
+      currentPid: parentPid,
       logPath: logPath,
       version: release.version.toString(),
     );
@@ -554,10 +784,41 @@ class UpdateService {
       logPath: logPath,
       exePath: exePath,
       version: release.version.toString(),
+      parentPid: parentPid,
     );
   }
 
+  /// 启动 Windows 替换更新：
+  /// 1. 优先使用随包分发的原生更新器 `sqtaks_updater.exe`（独立进程，不依赖 PowerShell/执行策略）；
+  /// 2. 找不到原生更新器时回退到 `apply_update.ps1` 脚本（兼容旧包结构）。
   Future<void> launchWindowsUpdate(WindowsApplyPlan plan) async {
+    final parentPid = plan.parentPid ?? pid;
+    final candidates = <String>[
+      p.join(plan.stagingDir, 'sqtaks_updater.exe'),
+      p.join(plan.installDir, 'sqtaks_updater.exe'),
+    ];
+    for (final updater in candidates) {
+      try {
+        if (!await File(updater).exists()) continue;
+        await Process.start(
+          updater,
+          [
+            '--pid=$parentPid',
+            '--src=${plan.stagingDir}',
+            '--dst=${plan.installDir}',
+            '--exe=${plan.exePath}',
+            '--log=${plan.logPath}',
+            '--version=${plan.version}',
+          ],
+          mode: ProcessStartMode.detached,
+        );
+        // 给子进程留出初始化时间，避免父进程立即销毁窗口时子进程尚未完成创建
+        await Future<void>.delayed(const Duration(milliseconds: 180));
+        return;
+      } catch (_) {
+        // 尝试下一个候选更新器；全部失败后回退 PowerShell 脚本
+      }
+    }
     final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
     final powershell = p.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     await Process.start(

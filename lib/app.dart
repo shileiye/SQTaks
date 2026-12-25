@@ -218,7 +218,12 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
         AppView.calendar => CalendarView(
             anchor: _anchor, mode: _calendarMode, items: filtered, weekStart: weekStart,
             compact: compact, onDayTap: _handleDayTap,
-            onItemTap: _handleItemTap, onToggleDone: actions.toggleDone, colorOf: colorOf),
+            onItemTap: _handleItemTap, onToggleDone: actions.toggleDone, colorOf: colorOf,
+            onAnchorChanged: (d) => setState(() => _anchor = d),
+            onOpenMonth: (d) => setState(() {
+              _anchor = d;
+              _calendarMode = 2;
+            })),
         AppView.contacts => const ContactsView(),
         AppView.agenda => AgendaView(
             anchor: _anchor, items: filtered, query: _query,
@@ -290,9 +295,9 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
           )
         : null;
 
-    // 移动端日历支持左右滑动切换上一周期 / 下一周期（横向位移主导时才触发，避免影响纵向滚动）
+    // 日视图保留横向滑动切换上一天/下一天；周/月/年视图由内部纵向无缝滚动接管手势
     Widget content = body;
-    if (view == AppView.calendar && compact) {
+    if (view == AppView.calendar && compact && _calendarMode == 0) {
       content = GestureDetector(
         behavior: HitTestBehavior.translucent,
         onHorizontalDragEnd: (details) {

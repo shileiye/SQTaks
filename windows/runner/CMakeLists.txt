@@ -39,3 +39,11 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# v0.1.1 原生更新器：独立 WIN32 进程，负责等待旧进程退出、覆盖安装目录并重启新版本。
+add_executable(sqtaks_updater WIN32
+  "sqtaks_updater.cpp"
+)
+apply_standard_settings(sqtaks_updater)
+target_compile_definitions(sqtaks_updater PRIVATE "NOMINMAX")
+target_link_libraries(sqtaks_updater PRIVATE shell32.lib)

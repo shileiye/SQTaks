@@ -6,6 +6,8 @@ import '../../core/theme/app_theme.dart';
 import '../../core/update/app_version.dart';
 import '../../core/update/update_controller.dart';
 import '../../core/update/update_models.dart';
+import '../../core/update/update_routes.dart';
+import 'update_route_selector.dart';
 
 /// 设置页「关于与更新」：版本信息、按平台检测 GitHub 最新发行版、多线路自动下载与安装。
 class UpdateSection extends ConsumerStatefulWidget {
@@ -114,6 +116,8 @@ class _UpdateSectionState extends ConsumerState<UpdateSection> {
             onOpenLocation: controller.openDownloadLocation,
             onOpenPermission: controller.openInstallPermissionSettings,
           ),
+          const SizedBox(height: 10),
+          const UpdateRouteSummaryRow(),
           if (state.phase == UpdatePhase.available &&
               state.release != null &&
               state.release!.notes.trim().isNotEmpty) ...[
@@ -268,6 +272,11 @@ class UpdateStatusPanel extends StatelessWidget {
         if (state.asset == null) {
           subtitle = '$subtitle\n当前平台暂无匹配安装包，请前往发行页手动下载';
         }
+      case UpdatePhase.speedTesting:
+        icon = Icons.hourglass_top;
+        iconColor = c.primary;
+        title = '正在测试下载线路…';
+        subtitle = state.message ?? '并发测速全部加速线路与直连，选择最快线路下载';
       case UpdatePhase.downloading:
         icon = Icons.downloading;
         title = '正在下载 $versionText…';
@@ -302,7 +311,9 @@ class UpdateStatusPanel extends StatelessWidget {
     }
 
     final progress = state.progress;
-    final isProgressPhase = phase == UpdatePhase.downloading || phase == UpdatePhase.verifying;
+    final isProgressPhase = phase == UpdatePhase.speedTesting ||
+        phase == UpdatePhase.downloading ||
+        phase == UpdatePhase.verifying;
 
     return Container(
       width: double.infinity,
@@ -377,9 +388,13 @@ class UpdateStatusPanel extends StatelessWidget {
               ),
             ],
           ),
+          if (state.routeResults.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _RouteSpeedList(c: c, results: state.routeResults),
+          ],
           if (isProgressPhase) ...[
             const SizedBox(height: 10),
-            if (phase == UpdatePhase.verifying)
+            if (phase == UpdatePhase.verifying || phase == UpdatePhase.speedTesting)
               ClipRRect(
                 borderRadius: BorderRadius.circular(4),
                 child: const LinearProgressIndicator(minHeight: 6),
@@ -468,6 +483,15 @@ class UpdateStatusPanel extends StatelessWidget {
             onPressed: onReleasePage,
             icon: const Icon(Icons.open_in_new, size: 15),
             label: const Text('查看发行页'),
+          ),
+        ];
+      case UpdatePhase.speedTesting:
+        return [
+          OutlinedButton.icon(
+            key: Key('$keyPrefix-cancel-button'),
+            onPressed: onCancel,
+            icon: const Icon(Icons.close, size: 16),
+            label: const Text('取消测速'),
           ),
         ];
       case UpdatePhase.downloading:
@@ -577,4 +601,100 @@ class _OptionSwitch extends StatelessWidget {
           ],
         ),
       );
+}
+
+/// v0.1.1 测速结果列表：逐线路展示测速中/速率与延迟/失败原因，并标记最快线路。
+class _RouteSpeedList extends StatelessWidget {
+  final ScheduleColors c;
+  final List<RouteSpeedResult> results;
+
+  const _RouteSpeedList({required this.c, required this.results});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('update-route-results'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: c.divider.withValues(alpha: 0.7)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final r in results)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                children: [
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: r.status == RouteProbeStatus.success
+                          ? (r.selected ? c.primary : c.success)
+                          : r.status == RouteProbeStatus.failed
+                              ? c.danger
+                              : c.textSub,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      r.route.isDirect
+                          ? 'GitHub 直连 · github.com'
+                          : r.route.isCustom
+                              ? '自定义线路 · ${r.route.host}'
+                              : '${r.route.label} · ${r.route.host}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: r.selected ? FontWeight.w700 : FontWeight.w500,
+                        color: r.selected ? c.primary : c.text,
+                      ),
+                    ),
+                  ),
+                  if (r.selected)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: c.primary.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(100),
+                        ),
+                        child: Text('最快',
+                            style: TextStyle(
+                                fontSize: 8.5, fontWeight: FontWeight.w700, color: c.primary)),
+                      ),
+                    ),
+                  Text(
+                    switch (r.status) {
+                      RouteProbeStatus.testing => '测速中…',
+                      RouteProbeStatus.success =>
+                        '${formatSpeed(r.speedBytesPerSecond ?? 0)}'
+                            '${r.latencyMs != null ? ' · ${r.latencyMs}ms' : ''}',
+                      RouteProbeStatus.failed => r.error ?? '失败',
+                    },
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
+                      color: r.status == RouteProbeStatus.failed
+                          ? c.danger
+                          : r.status == RouteProbeStatus.success
+                              ? (r.selected ? c.primary : c.primary)
+                              : c.textSub,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }

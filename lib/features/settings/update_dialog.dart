@@ -5,6 +5,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/update/app_version.dart';
 import '../../core/update/update_controller.dart';
 import '../../core/update/update_models.dart';
+import 'update_route_selector.dart';
 import 'update_section.dart';
 
 /// 打开「软件更新」弹窗：主界面左上角升级图标与升级提示共用。
@@ -47,6 +48,8 @@ class UpdateDialog extends ConsumerWidget {
         title = '已是最新版本';
       case UpdatePhase.available:
         title = '发现新版本 v${release?.version ?? ''}';
+      case UpdatePhase.speedTesting:
+        title = '正在测速下载线路…';
       case UpdatePhase.downloading:
       case UpdatePhase.verifying:
         title = '正在下载 v${release?.version ?? ''}…';
@@ -134,6 +137,8 @@ class UpdateDialog extends ConsumerWidget {
                       ),
                       const SizedBox(height: 12),
                     ],
+                    const UpdateRouteSummaryRow(keyPrefix: 'update-dialog-route'),
+                    const SizedBox(height: 10),
                     UpdateStatusPanel(
                       keyPrefix: 'update-dialog',
                       c: c,

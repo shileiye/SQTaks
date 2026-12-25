@@ -147,6 +147,9 @@ class WindowsApplyPlan {
   final String exePath;
   final String version;
 
+  /// 旧进程 PID：原生更新器等待其退出后替换文件（为空时使用当前进程 PID）。
+  final int? parentPid;
+
   const WindowsApplyPlan({
     required this.stagingDir,
     required this.installDir,
@@ -154,6 +157,7 @@ class WindowsApplyPlan {
     required this.logPath,
     required this.exePath,
     required this.version,
+    this.parentPid,
   });
 }
 
