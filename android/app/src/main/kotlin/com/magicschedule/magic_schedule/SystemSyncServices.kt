@@ -48,12 +48,13 @@ object HeadlessSyncRunner {
         var headlessPlugin: SystemAccountPlugin? = null
         val main = Handler(Looper.getMainLooper())
         try {
-            val loader = FlutterInjector.instance().flutterLoader()
-            if (!loader.initialized()) {
-                loader.startInitialization(app)
-            }
+            // FlutterLoader.startInitialization 必须在主线程调用（SyncAdapter 回调在线程池线程）
             main.post {
                 try {
+                    val loader = FlutterInjector.instance().flutterLoader()
+                    if (!loader.initialized()) {
+                        loader.startInitialization(app)
+                    }
                     loader.ensureInitializationCompleteAsync(app, null, main) {
                         try {
                             val eng = FlutterEngine(app)
