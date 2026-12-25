@@ -5,6 +5,8 @@ import '../database/app_database.dart';
 import '../notifications/notification_service.dart';
 import '../platform/system_account.dart';
 import 'sync_hub.dart';
+import 'sync_status.dart';
+import 'sync_status_store.dart';
 
 /// v0.0.9：Android 系统 SyncAdapter 唤醒的无界面引擎入口。
 ///
@@ -22,7 +24,25 @@ Future<void> runBackgroundSyncMain() async {
       try {
         await SystemAccountBridge.instance.consumePending();
       } catch (_) {}
-      final report = await SyncHub().run(includeSystem: true, includeRemote: true, importOther: true);
+      // v0.1.0：后台同步实时写入统一状态表，前台 1 秒内即可看到阶段与结果
+      final store = SyncStatusStore();
+      await store.load();
+      store.begin(phase: SyncPhase.system, message: '后台同步中…');
+      final report = await SyncHub().run(
+        includeSystem: true,
+        includeRemote: true,
+        importOther: true,
+        onPhase: (phase, message) => store.setPhase(phase, message: message),
+        onSourceStart: (id, name) => store.sourceRunning(id, name: name),
+        onSourceDone: (id, name, error, pulled, pushed) =>
+            store.sourceDone(id, name: name, error: error, pulled: pulled, pushed: pushed),
+      );
+      store.finish(
+        message: report.messages.isEmpty ? null : report.messages.join('\n'),
+        error: report.errors.isEmpty ? null : report.errors.join('；'),
+        errorIsPartial: report.results.isNotEmpty,
+      );
+      store.dispose();
       debugPrint('backgroundSyncMain sync done: ${report.messages.join(' | ')}');
     }
     await NotificationService.instance.scheduleUpcomingAlarms();

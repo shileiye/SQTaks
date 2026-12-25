@@ -1,9 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/schedule_item.dart';
+import '../../core/sync/recurrence_expander.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/date_utils.dart';
-import '../../core/utils/rrule.dart';
 import '../../shared/widgets/common.dart';
 
 class CalendarView extends StatelessWidget {
@@ -44,29 +44,9 @@ class CalendarView extends StatelessWidget {
   }
 }
 
-/// 展开重复规则，取可见窗口内的所有实例。
-List<ScheduleItem> expandItems(List<ScheduleItem> items, DateTime from, DateTime to) {
-  final out = <ScheduleItem>[];
-  for (final i in items) {
-    final start = i.effectiveStart;
-    if (i.rrule == null || i.rrule!.isEmpty || start == null) {
-      out.add(i);
-      continue;
-    }
-    final baseDate = i.allDay
-        ? DateUtilsX.allDayDate(start)
-        : DateUtilsX.localDay(start);
-    for (final occ in RRule.parse(i.rrule!).occurrences(baseDate, from, to, max: 40)) {
-      final delta = occ.difference(baseDate);
-      out.add(i.copyWith(
-        startAt: i.startAt?.add(delta),
-        endAt: i.endAt?.add(delta),
-        dueAt: i.dueAt?.add(delta),
-      ));
-    }
-  }
-  return out;
-}
+/// 展开重复规则，取可见窗口内的所有实例（v0.1.0 统一走 RecurrenceExpander）。
+List<ScheduleItem> expandItems(List<ScheduleItem> items, DateTime from, DateTime to) =>
+    RecurrenceExpander.expand(items, from, to, maxPerItem: 40);
 
 int _dayKey(DateTime d) => d.year * 10000 + d.month * 100 + d.day;
 

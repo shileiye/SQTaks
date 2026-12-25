@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models/contact.dart';
 import '../../core/platform/native_contacts.dart';
 import '../../core/providers/app_providers.dart';
+import '../../core/sync/sync_status.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/common.dart';
 import 'address_books_dialog.dart';
@@ -151,11 +152,9 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
     // 已禁用（不显示）的远程通讯录不在联系人页出现；仅属于禁用通讯录的联系人同样不显示
     final books = ref.watch(visibleAddressBooksProvider);
     final cardAccounts = accounts.where((a) => a['protocol'] == 'carddav').toList();
-    int? lastSync;
-    for (final a in cardAccounts) {
-      final t = a['last_sync_at'] as int?;
-      if (t != null && (lastSync == null || t > lastSync)) lastSync = t;
-    }
+    // v0.1.0：统一消费同步状态，避免各页面各自拼装最近同步时间
+    final syncStatus = ref.watch(syncStatusProvider);
+    final lastSync = syncStatus.latestSuccessAt;
 
     return async.when(
       loading: () => const LoadingSkeleton(),
@@ -506,7 +505,7 @@ class _ContactListPanel extends StatelessWidget {
                     Expanded(
                       child: Text(
                         hasCardDav
-                            ? 'CardDAV 上次成功同步：${formatLastSyncTime(lastSync)}'
+                            ? 'CardDAV · ${formatSyncStatus(syncStatus)}'
                             : '未配置 CardDAV · 本地 SQLite 存储',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,

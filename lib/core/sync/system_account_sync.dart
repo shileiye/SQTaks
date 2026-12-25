@@ -22,6 +22,7 @@ class SystemAccountSyncResult {
   final int eventsDeleted;
   final int imported;
   final int skipped;
+  final int derivedChanged;
   final String? error;
 
   const SystemAccountSyncResult({
@@ -35,12 +36,13 @@ class SystemAccountSyncResult {
     this.eventsDeleted = 0,
     this.imported = 0,
     this.skipped = 0,
+    this.derivedChanged = 0,
     this.error,
   });
 
   bool get ok => error == null;
 
-  /// v0.0.9：本次系统账号同步是否让本地数据发生变化（拉取/更新/删除/导入）。
+  /// v0.1.0：本次系统账号同步是否让本地数据发生变化（拉取/更新/删除/导入/派生生日）。
   bool get localChanged =>
       contactsPulled > 0 ||
       contactsUpdated > 0 ||
@@ -48,7 +50,8 @@ class SystemAccountSyncResult {
       eventsPulled > 0 ||
       eventsUpdated > 0 ||
       eventsDeleted > 0 ||
-      imported > 0;
+      imported > 0 ||
+      derivedChanged > 0;
 
   @override
   String toString() {
@@ -147,7 +150,7 @@ class SystemAccountSyncService {
         error: '$err',
       );
     }
-    await ContactScheduleSync.reconcile();
+    final derivedChanged = await ContactScheduleSync.reconcile();
     return SystemAccountSyncResult(
       contactsPulled: c.pulled,
       contactsUpdated: c.updated,
@@ -158,6 +161,7 @@ class SystemAccountSyncService {
       eventsPushed: e.pushed,
       eventsDeleted: e.deleted,
       imported: imported,
+      derivedChanged: derivedChanged,
     );
   }
 
@@ -452,6 +456,7 @@ class SystemAccountSyncService {
 
   Map<String, Object?> _eventPayload(ScheduleItem i) {
     final allDay = i.allDay;
+    final derived = ContactScheduleSync.isGeneratedUid(i.uid);
     int? s;
     int? e;
     if (allDay) {
@@ -465,6 +470,11 @@ class SystemAccountSyncService {
       final rawEnd = i.endAt?.toUtc().millisecondsSinceEpoch;
       e = (rawEnd == null || rawEnd <= s) ? s + 3600000 : rawEnd;
     }
+    // 派生生日/纪念日：显式月日锚定，避免 ROM 对 2/29、31 号的 RRULE 漂移
+    final rrule = derived && allDay && (i.rrule ?? '').toUpperCase().contains('YEARLY')
+        ? ContactScheduleSync.systemCalendarRRule(
+            DateTime.fromMillisecondsSinceEpoch(s!, isUtc: true))
+        : (i.rrule ?? '');
     return {
       'uid': i.uid,
       'title': i.title,
@@ -473,15 +483,16 @@ class SystemAccountSyncService {
       'startMs': s,
       'endMs': e,
       'allDay': allDay,
-      'rrule': i.rrule ?? '',
+      'rrule': rrule,
       'hash': _eventHash(
+        uid: i.uid,
         title: i.title,
         description: i.description,
         location: i.location,
         startMs: s,
         endMs: e,
         allDay: allDay,
-        rrule: i.rrule ?? '',
+        rrule: rrule,
       ),
     };
   }
@@ -491,7 +502,8 @@ class SystemAccountSyncService {
     return p['hash'] as String;
   }
 
-  String _eventRowHash(SystemEventRow r) => _eventHash(
+  String _eventRowHash(SystemEventRow r, String uid) => _eventHash(
+        uid: uid,
         title: r.title,
         description: r.description,
         location: r.location,
@@ -501,7 +513,26 @@ class SystemAccountSyncService {
         rrule: r.rrule,
       );
 
+  /// 规范化 RRULE：顺序无关；派生生日事件按起始日期重建月日锚点，
+  /// 避免 Android/ROM 改写 RRULE 或 all-day 时间戳导致的哈希抖动。
+  String _canonicalRRule(String uid, String rrule, int startMs) {
+    final normalized = rrule
+        .trim()
+        .toUpperCase()
+        .split(';')
+        .where((s) => s.isNotEmpty)
+        .toList()
+      ..sort();
+    if (ContactScheduleSync.isGeneratedUid(uid) &&
+        normalized.contains('FREQ=YEARLY')) {
+      final d = DateTime.fromMillisecondsSinceEpoch(startMs, isUtc: true);
+      return ContactScheduleSync.systemCalendarRRule(d);
+    }
+    return normalized.join(';');
+  }
+
   String _eventHash({
+    required String uid,
     required String title,
     required String description,
     required String location,
@@ -517,7 +548,7 @@ class SystemAccountSyncService {
       startMs.toString(),
       endMs.toString(),
       allDay ? '1' : '0',
-      rrule.trim().toUpperCase(),
+      _canonicalRRule(uid, rrule, startMs),
     ].join('|');
     return sha256.convert(utf8.encode(raw)).toString();
   }
@@ -560,7 +591,12 @@ class SystemAccountSyncService {
       if (r.startMs == null) continue;
       final uid = r.uid.trim().isNotEmpty ? r.uid.trim() : 'sysacc_event_${r.providerId}';
       seen.add(uid);
-      final nativeHash = _eventRowHash(r);
+      // 派生生日/纪念日由 ContactScheduleSync 单向管理，系统侧不可反向改写
+      if (ContactScheduleSync.isGeneratedUid(uid)) {
+        skipped++;
+        continue;
+      }
+      final nativeHash = _eventRowHash(r, uid);
       final local = await db.getItemByUid(uid);
       final state = stateMap[uid];
       final lastHash = state?['local_hash'] as String?;
@@ -647,6 +683,7 @@ class SystemAccountSyncService {
         }
         if (local.deleted) continue;
         if (!_isLocalEventToMirror(local)) continue;
+        if (ContactScheduleSync.isGeneratedUid(uid)) continue;
         await db.deleteItem(uid);
         await db.deleteSyncState(accountId, uid);
         deleted++;
@@ -714,6 +751,19 @@ class SystemAccountSyncService {
         if (i.calendarId != kNativeImportCalendarId && !i.uid.startsWith(kNativeImportUidPrefix))
           itemFingerprint(i),
     };
+    // v0.1.0：按「标题 + 月日 + YEARLY」识别与本地派生生日/纪念日重复的系统事件，
+    // 不比较 DTSTART 年份，避免联系人生日从系统日历/通讯录同步后重复导入、逐年堆叠。
+    final derivedFingerprints = <String>{
+      for (final i in all)
+        if (ContactScheduleSync.isGeneratedUid(i.uid) && i.startAt != null)
+          ContactScheduleSync.derivedFingerprint(
+                i.title,
+                DateUtilsX.allDayDate(i.startAt!),
+                allDay: i.allDay,
+                rrule: i.rrule,
+              ) ??
+              '',
+    }..remove('');
     final seen = <String>{};
     var changed = 0;
     for (final r in rows) {
@@ -721,6 +771,13 @@ class SystemAccountSyncService {
       final uid = '$kNativeImportUidPrefix${r.providerId}';
       seen.add(uid);
       final item = _itemFromRow(r, uid: uid, calendarId: kNativeImportCalendarId);
+      final derivedKey = ContactScheduleSync.derivedFingerprint(
+        item.title,
+        DateUtilsX.allDayDate(item.startAt!),
+        allDay: item.allDay,
+        rrule: item.rrule,
+      );
+      if (derivedKey != null && derivedFingerprints.contains(derivedKey)) continue;
       if (otherFingerprints.contains(itemFingerprint(item))) continue;
       final existing = byUid[uid];
       if (existing == null) {

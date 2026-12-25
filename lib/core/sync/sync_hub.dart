@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import '../database/app_database.dart';
 import '../platform/system_account.dart';
 import 'sync_engine.dart';
+import 'sync_status.dart';
 import 'system_account_sync.dart';
 
 /// v0.0.9：一次「三方同步总线」运行的结果汇总。
@@ -77,12 +78,19 @@ class SyncHub {
     bool importOther = true,
     bool lock = true,
     void Function(String message)? onProgress,
+    void Function(SyncPhase phase, String message)? onPhase,
+    void Function(String sourceId, String name)? onSourceStart,
+    void Function(String sourceId, String name, String? error, int pulled, int pushed)?
+        onSourceDone,
   }) {
     Future<SyncHubReport> body() => _run(
           includeSystem: includeSystem,
           includeRemote: includeRemote,
           importOther: importOther,
           onProgress: onProgress,
+          onPhase: onPhase,
+          onSourceStart: onSourceStart,
+          onSourceDone: onSourceDone,
         );
     if (!lock || kIsWeb) return body();
     return _withLock(body);
@@ -142,6 +150,10 @@ class SyncHub {
     required bool includeRemote,
     required bool importOther,
     void Function(String message)? onProgress,
+    void Function(SyncPhase phase, String message)? onPhase,
+    void Function(String sourceId, String name)? onSourceStart,
+    void Function(String sourceId, String name, String? error, int pulled, int pushed)?
+        onSourceDone,
   }) async {
     final settings = await db.allSettings();
     final accounts = await db.getSyncAccounts();
@@ -166,8 +178,14 @@ class SyncHub {
     var remoteLocalChanged = false;
 
     Future<SystemAccountSyncResult> runSystem({required bool imp}) async {
-      onProgress?.call(systemRuns == 0 ? '正在同步系统联系人与日历…' : '正在把远端变更写回系统账号…');
+      final msg = systemRuns == 0 ? '正在同步系统联系人与日历…' : '正在把远端变更写回系统账号…';
+      final phase = systemRuns == 0 ? SyncPhase.system : SyncPhase.reconcile;
+      onPhase?.call(phase, msg);
+      onProgress?.call(msg);
       systemRuns++;
+      final id = nativeAcc!['id'] as String;
+      const sourceName = '系统账号 · 神奇日程';
+      onSourceStart?.call('system', sourceName);
       SystemAccountSyncResult r;
       try {
         r = await systemService.sync(
@@ -178,7 +196,6 @@ class SyncHub {
       } catch (e) {
         r = SystemAccountSyncResult(error: '$e');
       }
-      final id = nativeAcc!['id'] as String;
       try {
         if (r.ok) {
           await db.markSyncAccountSuccess(id, at: DateTime.now().millisecondsSinceEpoch);
@@ -188,6 +205,9 @@ class SyncHub {
       } catch (e) {
         debugPrint('SyncHub mark native account failed: $e');
       }
+      onSourceDone?.call('system', sourceName, r.error,
+          r.contactsPulled + r.eventsPulled + r.imported,
+          r.contactsPushed + r.eventsPushed);
       systemResult = r;
       if (r.localChanged) localChanged = true;
       messages.add(r.toString());
@@ -197,13 +217,17 @@ class SyncHub {
 
     Future<SyncResult> runRemote(Map<String, Object?> acc) async {
       final name = acc['display_name']?.toString() ?? '远程同步源';
+      final sourceId = acc['id']?.toString() ?? name;
+      onPhase?.call(SyncPhase.remote, '正在同步 $name…');
       onProgress?.call('正在同步 $name…');
+      onSourceStart?.call(sourceId, name);
       SyncResult r;
       try {
         r = await engine.syncAccount(acc);
       } catch (e) {
         r = SyncResult(name, error: '$e');
       }
+      onSourceDone?.call(sourceId, name, r.error, r.pulled, r.pushed);
       results.add(r);
       pulled += r.pulled;
       pushed += r.pushed;

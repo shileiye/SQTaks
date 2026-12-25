@@ -12,6 +12,7 @@ import '../../core/providers/app_providers.dart';
 import '../../core/sync/sync_engine.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/common.dart';
+import '../../shared/widgets/sync_status.dart';
 import '../calendars/calendar_lists_dialog.dart';
 import '../contacts/address_books_dialog.dart';
 import 'account_repair_dialog.dart';
@@ -38,14 +39,9 @@ class SyncCenterView extends ConsumerWidget {
       padding: EdgeInsets.all(mobile ? 12 : 20),
       children: [
         _SyncHeader(c: c, mobile: mobile, sync: sync),
-        if (sync.message != null) ...[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: c.surfaceAlt, borderRadius: BorderRadius.circular(8)),
-            child: Text(sync.message!, style: TextStyle(fontSize: 12, color: c.text)),
-          ),
-        ],
+        const SizedBox(height: 12),
+        // v0.1.0：统一实时状态横幅（阶段、进度、逐源状态、最近成功时间）
+        const SyncStatusBanner(),
         const SizedBox(height: 16),
         _SyncBusCard(
           c: c,

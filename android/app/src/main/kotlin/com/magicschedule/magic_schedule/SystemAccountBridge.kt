@@ -59,7 +59,7 @@ object SystemAccountBridge {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     fun markSelfWrite() {
-        suppressUntil = System.currentTimeMillis() + 1500L
+        suppressUntil = System.currentTimeMillis() + 3000L
     }
 
     fun isSuppressed(): Boolean = System.currentTimeMillis() < suppressUntil

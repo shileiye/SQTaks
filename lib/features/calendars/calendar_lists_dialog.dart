@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers/app_providers.dart';
 import '../../core/sync/contact_schedule_sync.dart';
+import '../../core/sync/sync_status.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/common.dart';
 
@@ -259,7 +260,7 @@ class _CalendarListsDialogState extends ConsumerState<_CalendarListsDialog> {
   }
 }
 
-class _CalendarRow extends StatelessWidget {
+class _CalendarRow extends ConsumerWidget {
   final Map<String, Object?> cal;
   final List<Map<String, Object?>> accounts;
   final ScheduleColors c;
@@ -281,7 +282,7 @@ class _CalendarRow extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final id = cal['id'] as String? ?? '';
     final isRemote = cal['source_type'] == 'caldav';
     final accountId = cal['source_account'] as String?;
@@ -294,9 +295,12 @@ class _CalendarRow extends StatelessWidget {
     }
     final visible = (cal['visible'] as int? ?? 1) == 1;
     final healthy = cal['color_hex'] as String? ?? '#2563EB';
-    final lastSync = formatLastSyncTime(
-      cal['last_synced_at'] ?? account?['last_sync_at'],
-    );
+    final syncStatus = ref.watch(syncStatusProvider);
+    final lastSync = syncStatus.running
+        ? formatSyncStatus(syncStatus)
+        : formatLastSyncTime(
+            cal['last_synced_at'] ?? account?['last_sync_at'] ?? syncStatus.latestSuccessAt,
+          );
     final isBirthday = id == ContactScheduleSync.birthdayCalendarId;
     final alias = (cal['alias'] as String?)?.trim() ?? '';
     final displayName = calendarDisplayName(cal);

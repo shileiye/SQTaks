@@ -15,7 +15,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
 
-  static const int schemaVersion = 7;
+  static const int schemaVersion = 8;
 
   /// 内置日历清单（首装仅保留必要结构；ID 被代码兜底引用，不可更改）。
   static const List<Map<String, Object?>> builtinCalendars = [
@@ -156,6 +156,8 @@ class AppDatabase {
           )
         ''');
         await db.execute('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+        // v0.1.0：同步状态单一真相源（前台、后台 isolate、SyncAdapter 共享）
+        await _createSyncStatusTable(db);
         await _createContactTables(db);
         await _seedDefaults(db);
       },
@@ -206,6 +208,10 @@ class AppDatabase {
         if (oldV < 7) {
           // v0.0.8：发布前清理测试/演示数据，只保留必要数据结构（仅删可确认的演示记录）
           await migrateV7CleanDemoData(db);
+        }
+        if (oldV < 8) {
+          // v0.1.0：统一同步状态表（跨进程共享最近阶段、进度与逐源结果）
+          await _createSyncStatusTable(db);
         }
       },
     );
@@ -758,6 +764,34 @@ class AppDatabase {
   Future<void> deleteSyncState(String accountId, String itemUid) async {
     final db = await database;
     await db.delete('sync_state', where: 'account_id = ? AND item_uid = ?', whereArgs: [accountId, itemUid]);
+  }
+
+  // ---------- 统一同步状态（v0.1.0） ----------
+  static Future<void> _createSyncStatusTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_status (
+        key TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL DEFAULT 0,
+        payload TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    ''');
+  }
+
+  Future<Map<String, Object?>?> getSyncStatusRow() async {
+    final db = await database;
+    final rows = await db.query('sync_status', where: 'key = ?', whereArgs: ['global'], limit: 1);
+    return rows.isEmpty ? null : rows.first;
+  }
+
+  Future<void> saveSyncStatusRow(int revision, String payload) async {
+    final db = await database;
+    await db.insert('sync_status', {
+      'key': 'global',
+      'revision': revision,
+      'payload': payload,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   /// 记录最近一次成功同步时间（失败时保留原成功时间，仅更新错误信息）。

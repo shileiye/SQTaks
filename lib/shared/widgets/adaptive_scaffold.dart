@@ -9,6 +9,7 @@ import '../../core/utils/date_utils.dart';
 import '../../features/calendars/calendar_lists_dialog.dart';
 import '../../features/settings/update_dialog.dart';
 import 'common.dart';
+import 'sync_status.dart';
 
 enum AppView { calendar, contacts, agenda, tasks, timeline, sync, settings }
 
@@ -77,18 +78,6 @@ class AdaptiveScaffold extends ConsumerWidget {
     final isMobile = width < 600;
     final isPad = width >= 600 && width < 1100;
     final c = colorsOf(context);
-    final syncState = ref.watch(syncControllerProvider);
-    final accounts = ref.watch(syncAccountsProvider).value ?? const <Map<String, Object?>>[];
-    int? latestSync;
-    for (final a in accounts) {
-      final t = a['last_sync_at'] as int?;
-      if (t != null && (latestSync == null || t > latestSync)) latestSync = t;
-    }
-    final syncLabel = syncState.running
-        ? '同步中…'
-        : latestSync == null
-            ? '本地模式'
-            : '已同步 ${formatLastSyncTime(latestSync)}';
     final mobileNav = <AppView>[
       AppView.calendar, AppView.contacts, AppView.tasks, AppView.timeline, AppView.agenda
     ];
@@ -269,9 +258,9 @@ class AdaptiveScaffold extends ConsumerWidget {
                           onChanged: onSearchChanged,
                         ),
                       const SizedBox(width: 10),
-                      StatusChip(
-                        label: syncLabel,
-                        color: syncState.running ? c.warning : (latestSync != null ? c.success : c.textSub),
+                      SyncStatusPill(
+                        compact: true,
+                        onTap: () => ref.read(syncControllerProvider.notifier).syncAll(),
                       ),
                       const SizedBox(width: 8),
                       IconButton(

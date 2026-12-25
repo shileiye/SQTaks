@@ -135,10 +135,18 @@ open class SystemAreaSyncAdapter(
         if (account != null && account.type != SystemAccountBridge.ACCOUNT_TYPE) return
         try {
             Log.i("SqtaksSync", "SyncAdapter onPerformSync area=$area authority=$authority")
+            // 本应用自身写入触发的 SyncAdapter 回调不再通知 Dart / 重复拉起无界面引擎，
+            // 避免「推送 → 系统通知 → 同步 → 再推送」自激循环
+            if (SystemAccountBridge.isSuppressed()) {
+                SystemAccountBridge.recordPending(area)
+                return
+            }
+            SystemAccountBridge.markSelfWrite()
             // 先记录待同步标记，任何后续失败都能在下一次前台启动补同步
             SystemAccountBridge.recordPending(area)
             SystemAccountBridge.notifyDart(area)
             val handled = HeadlessSyncRunner.run(app)
+            SystemAccountBridge.markSelfWrite()
             if (handled) {
                 SystemAccountBridge.consumePending(app)
             }

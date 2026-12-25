@@ -98,7 +98,8 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      // 从托盘/后台恢复：刷新配置；后台 isolate 可能已更新数据库，先刷新界面数据
+      // 从托盘/后台恢复：立即读取后台 isolate / SyncAdapter 写入的统一同步状态
+      unawaited(ref.read(syncStatusStoreProvider).refreshFromDb());
       final scheduler = ref.read(autoSyncSchedulerProvider);
       unawaited(scheduler.refresh());
       ref.read(syncRevisionProvider.notifier).state++;
@@ -187,6 +188,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
     final c = colorsOf(context);
     // 数据 Provider 通过 invalidate（保留旧值）静默刷新，避免整页回退骨架屏打断操作
     ref.watch(dataRefreshBridgeProvider);
+    ref.watch(syncStatusMonitorProvider);
     final view = ref.watch(appViewProvider);
     ref.listen<AsyncValue<Map<String, String>>>(settingsProvider, (prev, next) {
       final v = next.value;

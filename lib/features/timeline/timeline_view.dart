@@ -1,9 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/schedule_item.dart';
+import '../../core/sync/recurrence_expander.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/date_utils.dart';
-import '../../core/utils/rrule.dart';
 
 /// 时间线中的一天：仅包含有日程/任务的日期（今天恒显示），并记录与上一个展示日期间隔的天数。
 class TimelineDay {
@@ -27,27 +27,37 @@ class TimelineData {
   bool get hasOtherContent => past.isNotEmpty || future.isNotEmpty;
 }
 
-/// 以本地时区日期为键归并条目；重复规则最多展开 [_maxRecurrence] 次，避免每日重复拖慢界面。
-const int _maxRecurrence = 4000;
-const int _horizonDays = 36600; // ±100 年
+/// v0.1.0：时间线采用有限窗口 + 统一展开器，避免系统联系人/日历同步后
+/// 大量生日规则在 ±100 年范围内堆叠出成千上万个「内容日」。
+const int _pastDays = 365;
+const int _futureDays = 730;
+const int _maxPerItem = 1200;
 
 /// 构建「仅内容日」时间线数据：
 /// - 今天恒显示（承载当前时间标记与未排期任务）；其余日期仅在有日程或任务时出现；
 /// - 非连续日期之间记录间隔天数，用于渲染「间隔 N 天」提示；
-/// - 重复日程按本地墙上日期展开，单个规则最多 4000 次。
-TimelineData buildTimelineData(List<ScheduleItem> items, DateTime anchor) {
+/// - 重复日程统一经 [RecurrenceExpander] 按纯日历日展开，并按 (uid, 日期) 去重。
+TimelineData buildTimelineData(
+  List<ScheduleItem> items,
+  DateTime anchor, {
+  int pastDays = _pastDays,
+  int futureDays = _futureDays,
+}) {
   final today = DateTime(anchor.year, anchor.month, anchor.day);
-  final minDay = DateTime(today.year, today.month, today.day - _horizonDays);
-  final maxDay = DateTime(today.year, today.month, today.day + _horizonDays);
+  final minDay = DateTime(today.year, today.month, today.day - pastDays);
+  final maxDay = DateTime(today.year, today.month, today.day + futureDays);
   final byDay = <int, List<ScheduleItem>>{};
   final undatedTasks = <ScheduleItem>[];
+  final seen = <String>{};
 
   void addToDay(DateTime day, ScheduleItem item) {
     final d = DateTime(day.year, day.month, day.day);
     if (d.isBefore(minDay) || d.isAfter(maxDay)) return;
     final key = d.millisecondsSinceEpoch;
+    final dedupeKey = '${item.uid}@$key';
+    if (!seen.add(dedupeKey)) return;
     final list = byDay.putIfAbsent(key, () => <ScheduleItem>[]);
-    if (!list.contains(item)) list.add(item);
+    list.add(item);
   }
 
   void placeOccurrence(ScheduleItem item, DateTime start) {
@@ -82,33 +92,15 @@ TimelineData buildTimelineData(List<ScheduleItem> items, DateTime anchor) {
     }
   }
 
-  for (final item in items) {
-    if (item.deleted) continue;
+  final active = items.where((i) => !i.deleted).toList();
+  final expanded = RecurrenceExpander.expand(active, minDay, maxDay, maxPerItem: _maxPerItem);
+  for (final item in expanded) {
     final base = item.effectiveStart;
     if (base == null) {
       if (item.kind == ItemKind.task) undatedTasks.add(item);
       continue;
     }
-    if (item.rrule == null || item.rrule!.isEmpty) {
-      placeOccurrence(item, base);
-      continue;
-    }
-    final baseDate = item.allDay ? DateUtilsX.allDayDate(base) : DateUtilsX.localDay(base);
-    final occurrences = RRule.parse(item.rrule!).occurrences(
-      baseDate,
-      baseDate,
-      maxDay,
-      max: _maxRecurrence,
-    );
-    for (final occ in occurrences) {
-      final delta = occ.difference(baseDate);
-      final copy = item.copyWith(
-        startAt: item.startAt?.add(delta),
-        endAt: item.endAt?.add(delta),
-        dueAt: item.dueAt?.add(delta),
-      );
-      placeOccurrence(copy, copy.effectiveStart!);
-    }
+    placeOccurrence(item, base);
   }
 
   int compareItems(ScheduleItem a, ScheduleItem b) {
@@ -161,7 +153,7 @@ int _daysBetween(DateTime a, DateTime b) => DateTime.utc(b.year, b.month, b.day)
     .inDays;
 
 /// 统一时间线：一条可无限上下拖动的垂直时间轴，**仅显示有日程或任务的日期**（今天恒显示）。
-/// - 以今天为原点居中，向上为过去、向下为将来（前后各约 100 年范围）；
+/// - 以今天为原点居中，向上为过去 1 年、向下为将来 2 年（有限窗口，避免生日规则无限堆叠）；
 /// - 非连续日期之间显示「间隔 N 天」提示，不再渲染空白日期；
 /// - 今天节点显示当前时间与「今天」标记，未排期任务归入今天节点，可一键排入当天 09:00；
 /// - 任意日程/任务可点击打开编辑，任务可直接勾选完成。
