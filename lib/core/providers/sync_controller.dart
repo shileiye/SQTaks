@@ -7,7 +7,6 @@ import '../database/app_database.dart';
 import '../notifications/notification_service.dart';
 import '../platform/system_account.dart';
 import '../sync/auto_sync_scheduler.dart';
-import '../sync/contact_schedule_sync.dart';
 import '../sync/sync_engine.dart';
 import '../sync/sync_hub.dart';
 import '../sync/sync_status.dart';

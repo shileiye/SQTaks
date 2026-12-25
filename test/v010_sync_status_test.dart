@@ -142,7 +142,7 @@ void main() {
   });
 
   group('统一状态 UI 组件', () {
-    test('SyncStatusPill 与 SyncStatusBanner 消费同一状态源', () async {
+    testWidgets('SyncStatusPill 与 SyncStatusBanner 消费同一状态源', (tester) async {
       final store = SyncStatusStore(db: AppDatabase.instance);
       addTearDown(store.dispose);
       store.begin(phase: SyncPhase.reconcile, message: '正在收敛校验', totalSources: 1);
