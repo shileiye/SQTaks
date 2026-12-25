@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/database/app_database.dart';
 import '../../core/platform/native_calendar.dart';
 import '../../core/platform/native_contacts.dart';
+import '../../core/platform/system_account.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/sync/sync_engine.dart';
 import '../../core/theme/app_theme.dart';
@@ -20,46 +21,22 @@ class SyncCenterView extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = colorsOf(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final mobile = width < 600;
     final accounts = ref.watch(syncAccountsProvider).value ?? [];
     final allBooks = ref.watch(addressBooksProvider).value ?? const <Map<String, Object?>>[];
     final sync = ref.watch(syncControllerProvider);
     final settings = ref.watch(settingsProvider).value ?? const <String, String>{};
+    final androidAccount = SystemAccountBridge.instance.isSupported;
+    final nativeAccounts = accounts.where((a) => a['protocol'] == 'native').toList();
+    final visibleAccounts = androidAccount
+        ? accounts.where((a) => a['protocol'] != 'native').toList()
+        : accounts;
 
     return ListView(
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.all(mobile ? 12 : 20),
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('同步中心', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: c.text)),
-                const SizedBox(height: 4),
-                Text('本地 SQLite 为唯一事实源；本地修改立即生效并实时推送到 CalDAV / CardDAV / WebDAV，冲突时保留本地与远端副本。',
-                    style: TextStyle(fontSize: 12, color: c.textSub)),
-              ]),
-            ),
-            Wrap(
-              spacing: 8,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: () => showCalendarListsDialog(context, ref),
-                  icon: const Icon(Icons.tune, size: 18),
-                  label: const Text('管理日历清单'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () => showAddressBooksDialog(context, ref),
-                  icon: const Icon(Icons.library_books_outlined, size: 18),
-                  label: const Text('通讯录与别名'),
-                ),
-                FilledButton.icon(
-                  onPressed: sync.running ? null : () => ref.read(syncControllerProvider.notifier).syncAll(),
-                  icon: Icon(sync.running ? Icons.hourglass_top : Icons.sync, size: 18),
-                  label: Text(sync.running ? '同步中…' : '立即全部同步'),
-                ),
-              ],
-            ),
-          ],
-        ),
+        _SyncHeader(c: c, mobile: mobile, sync: sync),
         if (sync.message != null) ...[
           const SizedBox(height: 12),
           Container(
@@ -69,28 +46,44 @@ class SyncCenterView extends ConsumerWidget {
           ),
         ],
         const SizedBox(height: 16),
-        _SyncPolicyCard(c: c, settings: settings),
-        const SizedBox(height: 20),
-        Text('已配置同步源 (${accounts.length})', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
+        if (androidAccount) ...[
+          _SystemAccountCard(
+            c: c,
+            mobile: mobile,
+            account: nativeAccounts.isNotEmpty ? nativeAccounts.first : null,
+            settings: settings,
+          ),
+          const SizedBox(height: 16),
+        ],
+        _SyncPolicyCard(c: c, settings: settings, mobile: mobile),
+        const SizedBox(height: 16),
+        Text('已配置同步源 (${visibleAccounts.length})',
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
         const SizedBox(height: 4),
         Text('每个同步源显示最近一次成功同步时间；失败时保留上一次成功时间并在卡片上提示错误。',
             style: TextStyle(fontSize: 11, color: c.textSub)),
         const SizedBox(height: 10),
-        if (accounts.isEmpty)
+        if (visibleAccounts.isEmpty)
           Container(
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
-                color: c.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.divider)),
+                color: c.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: c.divider)),
             child: Column(children: [
               Icon(Icons.cloud_off_outlined, size: 40, color: c.divider),
               const SizedBox(height: 10),
               Text('尚未配置同步源', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.text)),
               const SizedBox(height: 6),
-              Text('可添加群晖 Calendar（日程/任务）、群晖 Contacts（联系人 CardDAV）、WebDAV 或系统原生日历',
-                  textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: c.textSub)),
+              Text(
+                  androidAccount
+                      ? '可添加群晖 Calendar（日程/任务）、群晖 Contacts（联系人 CardDAV）、WebDAV，或在上方接入系统账号'
+                      : '可添加群晖 Calendar（日程/任务）、群晖 Contacts（联系人 CardDAV）、WebDAV 或系统原生日历',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: c.textSub)),
             ]),
           ),
-        for (final acc in accounts)
+        for (final acc in visibleAccounts)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: _AccountCard(
@@ -101,6 +94,7 @@ class SyncCenterView extends ConsumerWidget {
                   if (b['account_id'] == acc['id']) b,
               ],
               c: c,
+              mobile: mobile,
               syncing: sync.running,
               onSync: () => ref.read(syncControllerProvider.notifier).syncOne(acc),
               onRename: () => _renameAccount(context, ref, acc),
@@ -113,58 +107,566 @@ class SyncCenterView extends ConsumerWidget {
               },
             ),
           ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 16),
         Wrap(
           spacing: 10,
           runSpacing: 8,
           children: [
-            FilledButton.tonalIcon(
-                onPressed: () => _showAddDialog(context, ref, 'synology'),
-                icon: const Icon(Icons.dns_outlined, size: 18),
-                label: const Text('添加群晖 Calendar')),
-            FilledButton.tonalIcon(
-                onPressed: () => _showAddDialog(context, ref, 'carddav'),
-                icon: const Icon(Icons.contacts_outlined, size: 18),
-                label: const Text('添加群晖 CardDAV（通讯录）')),
-            FilledButton.tonalIcon(
-                onPressed: () => _showAddDialog(context, ref, 'caldav'),
-                icon: const Icon(Icons.event_repeat, size: 18),
-                label: const Text('添加通用 CalDAV')),
-            FilledButton.tonalIcon(
-                onPressed: () => _showAddDialog(context, ref, 'webdav'),
-                icon: const Icon(Icons.folder_shared_outlined, size: 18),
-                label: const Text('添加 WebDAV 目录')),
-            FilledButton.tonalIcon(
-                onPressed: () => _showAddDialog(context, ref, 'native'),
-                icon: const Icon(Icons.phone_android_outlined, size: 18),
-                label: const Text('启用系统日历双向同步')),
+            _TonalAction(
+                c: c,
+                icon: Icons.dns_outlined,
+                label: '添加群晖 Calendar',
+                onTap: () => _showAddDialog(context, ref, 'synology')),
+            _TonalAction(
+                c: c,
+                icon: Icons.contacts_outlined,
+                label: '添加群晖 CardDAV（通讯录）',
+                onTap: () => _showAddDialog(context, ref, 'carddav')),
+            _TonalAction(
+                c: c,
+                icon: Icons.event_repeat,
+                label: '添加通用 CalDAV',
+                onTap: () => _showAddDialog(context, ref, 'caldav')),
+            _TonalAction(
+                c: c,
+                icon: Icons.folder_shared_outlined,
+                label: '添加 WebDAV 目录',
+                onTap: () => _showAddDialog(context, ref, 'webdav')),
+            if (!androidAccount)
+              _TonalAction(
+                  c: c,
+                  icon: Icons.phone_android_outlined,
+                  label: '启用系统日历双向同步',
+                  onTap: () => _showAddDialog(context, ref, 'native')),
           ],
         ),
-        const SizedBox(height: 20),
-        _SystemContactsCard(c: c),
-        const SizedBox(height: 20),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-              color: c.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.divider)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Synology Calendar / Contacts 适配要点',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
-            const SizedBox(height: 8),
-            for (final tip in [...SyncEngine.synologyHelp, ...SyncEngine.synologyCardDavHelp])
-              Padding(
-                padding: const EdgeInsets.only(bottom: 5),
-                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Icon(Icons.check_circle_outline, size: 14, color: c.success),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text(tip, style: TextStyle(fontSize: 11, color: c.textSub))),
-                ]),
-              ),
-          ]),
-        ),
+        if (!androidAccount) ...[
+          const SizedBox(height: 16),
+          _SystemContactsCard(c: c, mobile: mobile),
+        ],
+        const SizedBox(height: 16),
+        _SyncTipsCard(c: c, androidAccount: androidAccount),
       ],
     );
   }
+}
+
+/// 页头：桌面保留「标题 + 说明 + 按钮同行」，移动端纵向堆叠、按钮换行不溢出。
+class _SyncHeader extends ConsumerWidget {
+  final ScheduleColors c;
+  final bool mobile;
+  final SyncState sync;
+  const _SyncHeader({required this.c, required this.mobile, required this.sync});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final buttons = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        _OutlinedAction(
+          c: c,
+          icon: Icons.tune,
+          label: '管理日历清单',
+          onTap: () => showCalendarListsDialog(context, ref),
+        ),
+        _OutlinedAction(
+          c: c,
+          icon: Icons.library_books_outlined,
+          label: '通讯录与别名',
+          onTap: () => showAddressBooksDialog(context, ref),
+        ),
+        _PrimaryAction(
+          c: c,
+          icon: sync.running ? Icons.hourglass_top : Icons.sync,
+          label: sync.running ? '同步中…' : '立即全部同步',
+          onTap: sync.running ? null : () => ref.read(syncControllerProvider.notifier).syncAll(),
+        ),
+      ],
+    );
+    final desc = Text(
+      '本地 SQLite 为唯一事实源；本地修改立即生效并实时推送到 CalDAV / CardDAV / WebDAV，冲突时保留本地与远端副本。',
+      style: TextStyle(fontSize: 12, color: c.textSub, height: 1.4),
+    );
+    if (mobile) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [desc, const SizedBox(height: 10), buttons],
+      );
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('同步中心', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: c.text)),
+            const SizedBox(height: 4),
+            desc,
+          ]),
+        ),
+        const SizedBox(width: 12),
+        buttons,
+      ],
+    );
+  }
+}
+
+/// v0.0.8：Android 系统账号同步卡片（账号「神奇日程」+ 联系人/日历双向 + 只读导入其他日历）。
+class _SystemAccountCard extends ConsumerStatefulWidget {
+  final ScheduleColors c;
+  final bool mobile;
+  final Map<String, Object?>? account;
+  final Map<String, String> settings;
+  const _SystemAccountCard({
+    required this.c,
+    required this.mobile,
+    required this.account,
+    required this.settings,
+  });
+
+  @override
+  ConsumerState<_SystemAccountCard> createState() => _SystemAccountCardState();
+}
+
+class _SystemAccountCardState extends ConsumerState<_SystemAccountCard> {
+  SystemAccountStatus? _status;
+  bool _busy = false;
+
+  bool get _enabled => widget.account != null;
+  bool _on(String key) => (widget.settings[key] ?? '1') != '0';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadStatus();
+  }
+
+  Future<void> _loadStatus() async {
+    try {
+      final st = await ref.read(systemAccountSyncProvider).status();
+      if (mounted) setState(() => _status = st);
+    } catch (_) {}
+  }
+
+  Future<void> _run(Future<String> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    String msg;
+    try {
+      msg = await action();
+    } catch (e) {
+      msg = '操作失败：$e';
+    }
+    if (!mounted) return;
+    await _loadStatus();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (msg.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
+  Future<void> _enable() async {
+    final contactsOk = await NativeContactsBridge.instance.requestPermission();
+    final calOk = await NativeCalendarBridge.instance.requestPermission();
+    if (!mounted) return;
+    if (!contactsOk || !calOk) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('需要授予系统通讯录与系统日历读写权限，才能接入「神奇日程」系统账号')));
+      return;
+    }
+    await _run(() async {
+      final r = await ref.read(syncControllerProvider.notifier).enableSystemAccount(
+            contacts: _on('system_account_contacts_enabled'),
+            calendar: _on('system_account_calendar_enabled'),
+            importOther: _on('system_account_import_other'),
+          );
+      return r.toString();
+    });
+  }
+
+  Future<void> _syncNow() async {
+    await _run(() async {
+      final r = await ref.read(syncControllerProvider.notifier).syncSystemAccount();
+      return r.toString();
+    });
+  }
+
+  Future<void> _remove() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final dc = colorsOf(ctx);
+        return AlertDialog(
+          title: const Text('移除系统账号「神奇日程」？'),
+          content: SizedBox(
+            width: 400,
+            child: Text(
+              '将从系统设置中移除「神奇日程」账号及其在系统通讯录/系统日历中的数据；本应用内的联系人与日程数据保留，不影响已有同步源。',
+              style: TextStyle(fontSize: 12, color: dc.text, height: 1.5),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+            FilledButton(
+              key: const Key('system-account-remove-confirm'),
+              style: FilledButton.styleFrom(backgroundColor: dc.danger),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('移除账号'),
+            ),
+          ],
+        );
+      },
+    );
+    if (ok != true) return;
+    await _run(() async {
+      await ref.read(syncControllerProvider.notifier).removeSystemAccount();
+      return '已移除系统账号「神奇日程」';
+    });
+  }
+
+  Future<void> _importOther() async {
+    await _run(() async {
+      final n = await ref.read(syncControllerProvider.notifier).importOtherAccountContacts();
+      return n == 0 ? '没有发现其他账号的新联系人' : '已从系统其他账号导入 $n 位联系人';
+    });
+  }
+
+  Future<void> _toggleSetting(String key, bool value, String? accountName) async {
+    await ref.read(itemActionsProvider).updateSetting(key, value ? '1' : '0');
+    if (!mounted) return;
+    setState(() {});
+    if (value && _enabled) {
+      unawaited(_syncNow());
+    } else if (value && accountName != null) {
+      await _loadStatus();
+      if (mounted) setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.c;
+    final mobile = widget.mobile;
+    final st = _status;
+    final exists = st?.accountExists ?? _enabled;
+    final cs = exists;
+    final container = Container(
+      key: const Key('system-account-card'),
+      padding: EdgeInsets.all(mobile ? 14 : 16),
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.divider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: mobile ? 34 : 40,
+                height: mobile ? 34 : 40,
+                decoration: BoxDecoration(color: c.surfaceAlt, borderRadius: BorderRadius.circular(9)),
+                child: Icon(Icons.account_circle_outlined, size: 20, color: c.primary),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('系统账号同步',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
+                  const SizedBox(height: 2),
+                  Text(
+                    exists
+                        ? '账号「${st?.accountName ?? kSystemAccountName}」· 已加入系统通讯录与日历'
+                        : '未接入系统账号：联系人/日程仅保存在本应用，系统通讯录与日历不会自动同步',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                        color: exists ? c.success : c.textSub),
+                  ),
+                ]),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: exists ? c.success.withValues(alpha: 0.12) : c.surfaceAlt,
+                  borderRadius: BorderRadius.circular(100),
+                ),
+                child: Text(exists ? '已接入' : '未接入',
+                    style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: exists ? c.success : c.textSub)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '在系统通讯录/日历中直接编辑「神奇日程」账号下的内容，会实时回写本应用；在本应用修改联系人或日程，会实时写入系统账号，不再需要手动同步。系统其他账号的日历会只读导入到「系统日历（仅导入）」。',
+            style: TextStyle(fontSize: 11, color: c.textSub, height: 1.5),
+          ),
+          if (exists && st != null) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                _MetricTile(c: c, value: '${st.contactsCount} 位', label: '联系人'),
+                const SizedBox(width: 6),
+                _MetricTile(c: c, value: '${st.eventsCount} 个', label: '系统日历事件'),
+                const SizedBox(width: 6),
+                _MetricTile(
+                  c: c,
+                  value: formatLastSyncTime(widget.account?['last_sync_at'] as int?),
+                  label: '上次成功同步',
+                  valueColor: c.success,
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 10),
+          _SwitchRow(
+            c: c,
+            title: '联系人同步（双向）',
+            subtitle: '系统通讯录里「神奇日程」账号下的联系人实时互通',
+            value: _on('system_account_contacts_enabled'),
+            onChanged: (v) => _toggleSetting('system_account_contacts_enabled', v, st?.accountName),
+            switchKey: const Key('system-account-contacts-switch'),
+          ),
+          _SwitchRow(
+            c: c,
+            title: '日历同步（双向）',
+            subtitle: '「神奇日程」系统日历中的事件与本地日程实时互通',
+            value: _on('system_account_calendar_enabled'),
+            onChanged: (v) => _toggleSetting('system_account_calendar_enabled', v, st?.accountName),
+            switchKey: const Key('system-account-calendar-switch'),
+          ),
+          _SwitchRow(
+            c: c,
+            title: '导入系统其他日历（只读）',
+            subtitle: '小米账号等其他日历中的事件只读导入，不参与回写',
+            value: _on('system_account_import_other'),
+            onChanged: (v) => _toggleSetting('system_account_import_other', v, st?.accountName),
+            switchKey: const Key('system-account-import-switch'),
+          ),
+          if ((widget.account?['last_error'] as String?)?.isNotEmpty == true) ...[
+            const SizedBox(height: 4),
+            Text('上次失败：${widget.account!['last_error']}',
+                style: TextStyle(fontSize: 10, color: c.danger)),
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (!exists)
+                _PrimaryAction(
+                  c: c,
+                  key: const Key('system-account-enable'),
+                  icon: Icons.link,
+                  label: _busy ? '正在接入…' : '接入系统账号并同步',
+                  onTap: _busy ? null : _enable,
+                )
+              else ...[
+                _PrimaryAction(
+                  c: c,
+                  key: const Key('system-account-sync'),
+                  icon: _busy ? Icons.hourglass_top : Icons.sync,
+                  label: _busy ? '同步中…' : '立即同步',
+                  onTap: _busy ? null : _syncNow,
+                ),
+                _OutlinedAction(
+                  c: c,
+                  key: const Key('system-account-remove'),
+                  icon: Icons.link_off,
+                  label: '移除账号',
+                  color: c.danger,
+                  onTap: _busy ? null : _remove,
+                ),
+                _OutlinedAction(
+                  c: c,
+                  icon: Icons.settings_outlined,
+                  label: '打开系统设置',
+                  onTap: () => ref.read(syncControllerProvider.notifier).openSystemAccountSettings(),
+                ),
+                _OutlinedAction(
+                  c: c,
+                  key: const Key('system-account-import-others'),
+                  icon: Icons.person_search_outlined,
+                  label: '导入其他账号联系人',
+                  onTap: _busy ? null : _importOther,
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+    return cs ? container : container;
+  }
+}
+
+class _MetricTile extends StatelessWidget {
+  final ScheduleColors c;
+  final String value;
+  final String label;
+  final Color? valueColor;
+  const _MetricTile({required this.c, required this.value, required this.label, this.valueColor});
+
+  @override
+  Widget build(BuildContext context) => Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(color: c.surfaceAlt, borderRadius: BorderRadius.circular(8)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.w700, color: valueColor ?? c.text)),
+              const SizedBox(height: 2),
+              Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10, color: c.textSub)),
+            ],
+          ),
+        ),
+      );
+}
+
+class _SwitchRow extends StatelessWidget {
+  final ScheduleColors c;
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+  final Key? switchKey;
+  const _SwitchRow({
+    required this.c,
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+    this.switchKey,
+  });
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title,
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text)),
+                const SizedBox(height: 1),
+                Text(subtitle, style: TextStyle(fontSize: 10, color: c.textSub, height: 1.35)),
+              ]),
+            ),
+            const SizedBox(width: 8),
+            Switch(key: switchKey, value: value, onChanged: onChanged),
+          ],
+        ),
+      );
+}
+
+class _PrimaryAction extends StatelessWidget {
+  final ScheduleColors c;
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+  const _PrimaryAction({super.key, required this.c, required this.icon, required this.label, this.onTap});
+
+  @override
+  Widget build(BuildContext context) => FilledButton.icon(
+        onPressed: onTap,
+        icon: Icon(icon, size: 16),
+        label: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 34),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+      );
+}
+
+class _OutlinedAction extends StatelessWidget {
+  final ScheduleColors c;
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+  final Color? color;
+  const _OutlinedAction({
+    super.key,
+    required this.c,
+    required this.icon,
+    required this.label,
+    this.onTap,
+    this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) => OutlinedButton.icon(
+        onPressed: onTap,
+        icon: Icon(icon, size: 16, color: color),
+        label: Text(label,
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color ?? c.text)),
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(0, 34),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          foregroundColor: color ?? c.text,
+          side: BorderSide(color: c.divider),
+        ),
+      );
+}
+
+class _TonalAction extends StatelessWidget {
+  final ScheduleColors c;
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  const _TonalAction({required this.c, required this.icon, required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => FilledButton.tonalIcon(
+        onPressed: onTap,
+        icon: Icon(icon, size: 18),
+        label: Text(label),
+      );
+}
+
+class _SyncTipsCard extends StatelessWidget {
+  final ScheduleColors c;
+  final bool androidAccount;
+  const _SyncTipsCard({required this.c, required this.androidAccount});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+            color: c.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.divider)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Synology Calendar / Contacts 适配要点',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
+          const SizedBox(height: 8),
+          for (final tip in [
+            ...SyncEngine.synologyHelp,
+            ...SyncEngine.synologyCardDavHelp,
+            if (androidAccount) '系统账号同步：在系统设置中允许「自启动 / 后台运行 / 无限制省电」，后台实时同步更稳定',
+          ])
+            Padding(
+              padding: const EdgeInsets.only(bottom: 5),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Icon(Icons.check_circle_outline, size: 14, color: c.success),
+                const SizedBox(width: 8),
+                Expanded(child: Text(tip, style: TextStyle(fontSize: 11, color: c.textSub))),
+              ]),
+            ),
+        ]),
+      );
 }
 
 Future<void> _renameAccount(
@@ -197,11 +699,11 @@ Future<void> _toggleBook(BuildContext context, WidgetRef ref, Map<String, Object
   if (!context.mounted) return;
   if (enabled && (account['enabled'] as int? ?? 1) == 1) {
     unawaited(ref.read(syncControllerProvider.notifier).syncOne(account));
-    ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已启用「$name」，正在同步该通讯录')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('已启用「$name」，正在同步该通讯录')));
   } else if (!enabled) {
-    ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已停用「$name」：不再同步，也不会显示在联系人中')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('已停用「$name」：不再同步，也不会显示在联系人中')));
   }
 }
 
@@ -209,6 +711,7 @@ class _AccountCard extends StatelessWidget {
   final Map<String, Object?> account;
   final List<Map<String, Object?>> books;
   final ScheduleColors c;
+  final bool mobile;
   final bool syncing;
   final VoidCallback onSync;
   final VoidCallback onRename;
@@ -219,6 +722,7 @@ class _AccountCard extends StatelessWidget {
     required this.account,
     required this.books,
     required this.c,
+    required this.mobile,
     required this.syncing,
     required this.onSync,
     required this.onRename,
@@ -256,95 +760,150 @@ class _AccountCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
-        children: [
-          Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(color: c.surfaceAlt, borderRadius: BorderRadius.circular(10)),
-              child: Icon(icon, size: 20, color: c.primary)),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(
-                children: [
-                  Flexible(
-                    child: Text(account['display_name'] as String? ?? '',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.text)),
+            children: [
+              Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(color: c.surfaceAlt, borderRadius: BorderRadius.circular(10)),
+                  child: Icon(icon, size: 20, color: c.primary)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 3,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(account['display_name'] as String? ?? '',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.text)),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration:
+                            BoxDecoration(color: c.surfaceAlt, borderRadius: BorderRadius.circular(4)),
+                        child: Text(protoLabel, style: TextStyle(fontSize: 9, color: c.textSub)),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(color: c.surfaceAlt, borderRadius: BorderRadius.circular(4)),
-                    child: Text(protoLabel, style: TextStyle(fontSize: 9, color: c.textSub)),
+                  const SizedBox(height: 3),
+                  Text('${account['provider'] == 'synology' ? '群晖 · ' : ''}$location',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11, color: c.textSub)),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Icon(last == null ? Icons.schedule : Icons.check_circle_outline,
+                          size: 13, color: last == null ? c.textSub : c.success),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text('上次成功同步：${formatLastSyncTime(last)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                                color: last == null ? c.textSub : c.success)),
+                      ),
+                    ],
                   ),
-                ],
+                  if (error != null && error.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text('上次失败：$error',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 10, color: c.danger)),
+                    ),
+                ]),
               ),
-              const SizedBox(height: 3),
-              Text('${account['provider'] == 'synology' ? '群晖 · ' : ''}$location',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, color: c.textSub)),
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  Icon(last == null ? Icons.schedule : Icons.check_circle_outline,
-                      size: 13, color: last == null ? c.textSub : c.success),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text('上次成功同步：${formatLastSyncTime(last)}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            color: last == null ? c.textSub : c.success)),
-                  ),
-                ],
-              ),
-              if (error != null && error.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text('上次失败：$error',
-                      maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: c.danger)),
+              if (mobile) ...[
+                IconButton(
+                  onPressed: syncing ? null : onSync,
+                  tooltip: '立即同步',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(Icons.sync, color: syncing ? c.textSub : c.primary),
                 ),
-            ]),
-          ),
-          IconButton(
-            key: Key('rename-account-${account['id']}'),
-            onPressed: onRename,
-            tooltip: '编辑名称',
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.edit_outlined, size: 18, color: c.textSub),
-          ),
-          IconButton(
-            onPressed: syncing ? null : onSync,
-            tooltip: '立即同步',
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.sync, color: syncing ? c.textSub : c.primary),
-          ),
-          IconButton(
-            onPressed: onDelete,
-            tooltip: '移除同步源',
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.delete_outline, color: c.textSub),
-          ),
-        ],
+                PopupMenuButton<String>(
+                  key: Key('account-more-${account['id']}'),
+                  tooltip: '更多操作',
+                  icon: Icon(Icons.more_vert, color: c.textSub),
+                  onSelected: (v) {
+                    switch (v) {
+                      case 'rename':
+                        onRename();
+                      case 'sync':
+                        if (!syncing) onSync();
+                      case 'delete':
+                        onDelete();
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(
+                        value: 'rename', child: Text('编辑名称', style: TextStyle(fontSize: 13))),
+                    const PopupMenuItem(
+                        value: 'sync', child: Text('立即同步', style: TextStyle(fontSize: 13))),
+                    PopupMenuItem(
+                        value: 'delete',
+                        child: Text('移除同步源', style: TextStyle(fontSize: 13, color: c.danger))),
+                  ],
+                ),
+              ] else ...[
+                IconButton(
+                  key: Key('rename-account-${account['id']}'),
+                  onPressed: onRename,
+                  tooltip: '编辑名称',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(Icons.edit_outlined, size: 18, color: c.textSub),
+                ),
+                IconButton(
+                  onPressed: syncing ? null : onSync,
+                  tooltip: '立即同步',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(Icons.sync, color: syncing ? c.textSub : c.primary),
+                ),
+                IconButton(
+                  onPressed: onDelete,
+                  tooltip: '移除同步源',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(Icons.delete_outline, color: c.textSub),
+                ),
+              ],
+            ],
           ),
           if (protocol == 'carddav') ...[
             Divider(height: 22, color: c.divider),
-            Row(
-              children: [
-                Icon(Icons.library_books_outlined, size: 15, color: c.primary),
-                const SizedBox(width: 6),
-                Text('同步的通讯录 ($enabledBooks/${books.length})',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c.text)),
-                const Spacer(),
-                Text('关闭后不同步、不显示',
-                    style: TextStyle(fontSize: 10, color: c.textSub)),
-              ],
-            ),
+            if (mobile)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    Icon(Icons.library_books_outlined, size: 15, color: c.primary),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text('同步的通讯录 ($enabledBooks/${books.length})',
+                          style: TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.w700, color: c.text)),
+                    ),
+                  ]),
+                  const SizedBox(height: 2),
+                  Text('关闭后不同步、不显示',
+                      style: TextStyle(fontSize: 10, color: c.textSub)),
+                ],
+              )
+            else
+              Row(
+                children: [
+                  Icon(Icons.library_books_outlined, size: 15, color: c.primary),
+                  const SizedBox(width: 6),
+                  Text('同步的通讯录 ($enabledBooks/${books.length})',
+                      style:
+                          TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c.text)),
+                  const Spacer(),
+                  Text('关闭后不同步、不显示', style: TextStyle(fontSize: 10, color: c.textSub)),
+                ],
+              ),
             const SizedBox(height: 3),
             Text('可按通讯录单独启用或停用；停用后不再拉取与推送，也不会显示在联系人中，本地已有数据保留，可随时重新启用。',
                 style: TextStyle(fontSize: 10, color: c.textSub, height: 1.4)),
@@ -407,8 +966,7 @@ class _AccountCard extends StatelessWidget {
                                     child: Text(
                                       readOnly ? 'CardDAV · 只读' : 'CardDAV',
                                       style: TextStyle(
-                                          fontSize: 9,
-                                          color: readOnly ? c.warning : c.textSub),
+                                          fontSize: 9, color: readOnly ? c.warning : c.textSub),
                                     ),
                                   ),
                                 ],
@@ -419,8 +977,7 @@ class _AccountCard extends StatelessWidget {
                                     ? '上次同步：${formatLastSyncTime(b['last_synced_at'])}'
                                     : '已停用 · 不同步、不显示',
                                 style: TextStyle(
-                                    fontSize: 10,
-                                    color: enabled ? c.success : c.textSub),
+                                    fontSize: 10, color: enabled ? c.success : c.textSub),
                               ),
                             ],
                           ),
@@ -585,11 +1142,11 @@ void _showAddDialog(BuildContext context, WidgetRef ref, String preset) async {
   unawaited(ref.read(syncControllerProvider.notifier).syncOne(account));
 }
 
-
 class _SyncPolicyCard extends ConsumerWidget {
   final ScheduleColors c;
   final Map<String, String> settings;
-  const _SyncPolicyCard({required this.c, required this.settings});
+  final bool mobile;
+  const _SyncPolicyCard({required this.c, required this.settings, required this.mobile});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -602,8 +1159,34 @@ class _SyncPolicyCard extends ConsumerWidget {
       options.sort();
     }
     final actions = ref.read(itemActionsProvider);
+    final intervalTitle = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('自动同步间隔（定时 / 轮询）',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text)),
+        Text('应用隐藏到托盘或后台服务运行时同样生效',
+            style: TextStyle(fontSize: 10, color: c.textSub)),
+      ],
+    );
+    final intervalDropdown = DropdownButton<int>(
+      key: const Key('auto-sync-interval'),
+      value: interval,
+      underline: const SizedBox.shrink(),
+      style: TextStyle(fontSize: 12, color: c.text),
+      items: [
+        for (final m in options)
+          DropdownMenuItem(
+            value: m,
+            child: Text(m >= 60 && m % 60 == 0 ? '每 ${m ~/ 60} 小时' : '每 $m 分钟'),
+          ),
+      ],
+      onChanged: (v) async {
+        if (v == null) return;
+        await actions.updateSetting('sync_interval_minutes', '$v');
+      },
+    );
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(mobile ? 14 : 16),
       decoration: BoxDecoration(
           color: c.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.divider)),
       child: Column(
@@ -620,25 +1203,30 @@ class _SyncPolicyCard extends ConsumerWidget {
             ],
           ),
           const SizedBox(height: 12),
-          SegmentedButton<String>(
-            segments: const [
-              ButtonSegment(
-                  value: 'realtime',
-                  label: Text('实时同步'),
-                  icon: Icon(Icons.bolt, size: 16)),
-              ButtonSegment(
-                  value: 'scheduled',
-                  label: Text('定时同步'),
-                  icon: Icon(Icons.schedule, size: 16)),
-            ],
-            selected: {mode},
-            onSelectionChanged: (selection) async {
-              final next = selection.first;
-              await actions.updateSetting('sync_mode', next);
-              if (next == 'realtime') {
-                ref.read(syncControllerProvider.notifier).triggerRealtime();
-              }
-            },
+          SizedBox(
+            width: mobile ? double.infinity : null,
+            child: SegmentedButton<String>(
+              showSelectedIcon: false,
+              expandedInsets: mobile ? EdgeInsets.zero : null,
+              segments: const [
+                ButtonSegment(
+                    value: 'realtime',
+                    label: Text('实时同步'),
+                    icon: Icon(Icons.bolt, size: 16)),
+                ButtonSegment(
+                    value: 'scheduled',
+                    label: Text('定时同步'),
+                    icon: Icon(Icons.schedule, size: 16)),
+              ],
+              selected: {mode},
+              onSelectionChanged: (selection) async {
+                final next = selection.first;
+                await actions.updateSetting('sync_mode', next);
+                if (next == 'realtime') {
+                  ref.read(syncControllerProvider.notifier).triggerRealtime();
+                }
+              },
+            ),
           ),
           const SizedBox(height: 10),
           Text(
@@ -682,38 +1270,17 @@ class _SyncPolicyCard extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('自动同步间隔（定时 / 轮询）',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text)),
-                    Text('应用隐藏到托盘或后台服务运行时同样生效',
-                        style: TextStyle(fontSize: 10, color: c.textSub)),
-                  ],
-                ),
-              ),
-              DropdownButton<int>(
-                key: const Key('auto-sync-interval'),
-                value: interval,
-                underline: const SizedBox.shrink(),
-                style: TextStyle(fontSize: 12, color: c.text),
-                items: [
-                  for (final m in options)
-                    DropdownMenuItem(
-                      value: m,
-                      child: Text(m >= 60 && m % 60 == 0 ? '每 ${m ~/ 60} 小时' : '每 $m 分钟'),
-                    ),
-                ],
-                onChanged: (v) async {
-                  if (v == null) return;
-                  await actions.updateSetting('sync_interval_minutes', '$v');
-                },
-              ),
-            ],
-          ),
+          if (mobile) ...[
+            intervalTitle,
+            const SizedBox(height: 6),
+            Align(alignment: Alignment.centerLeft, child: intervalDropdown),
+          ] else
+            Row(
+              children: [
+                Expanded(child: intervalTitle),
+                intervalDropdown,
+              ],
+            ),
         ],
       ),
     );
@@ -722,7 +1289,8 @@ class _SyncPolicyCard extends ConsumerWidget {
 
 class _SystemContactsCard extends ConsumerStatefulWidget {
   final ScheduleColors c;
-  const _SystemContactsCard({required this.c});
+  final bool mobile;
+  const _SystemContactsCard({required this.c, required this.mobile});
 
   @override
   ConsumerState<_SystemContactsCard> createState() => _SystemContactsCardState();
@@ -743,41 +1311,53 @@ class _SystemContactsCardState extends ConsumerState<_SystemContactsCard> {
   Widget build(BuildContext context) {
     final c = widget.c;
     final supported = NativeContactsBridge.instance.isSupported;
+    final info = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('系统通讯录（本机）',
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
+        const SizedBox(height: 3),
+        Text(
+          supported
+              ? '双向同步本机通讯录：系统联系人导入软件并经 CardDAV 同步到云端；软件联系人写回系统通讯录并自动去重。'
+              : '仅 Android / iOS 支持同步本机通讯录；桌面端请使用 CardDAV 同步。',
+          style: TextStyle(fontSize: 11, color: c.textSub, height: 1.4),
+        ),
+      ],
+    );
+    final button = FilledButton.tonalIcon(
+      onPressed: supported && !_busy ? _sync : null,
+      icon: _busy
+          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+          : const Icon(Icons.sync_alt, size: 18),
+      label: Text(_busy ? '同步中…' : '同步系统通讯录'),
+    );
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
           color: c.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: c.divider)),
-      child: Row(
-        children: [
-          Icon(Icons.contacts_outlined, size: 20, color: c.primary),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      child: widget.mobile
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('系统通讯录（本机）',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
-                const SizedBox(height: 3),
-                Text(
-                  supported
-                      ? '双向同步本机通讯录：系统联系人导入软件并经 CardDAV 同步到云端；软件联系人写回系统通讯录并自动去重。'
-                      : '仅 Android / iOS 支持同步本机通讯录；桌面端请使用 CardDAV 同步。',
-                  style: TextStyle(fontSize: 11, color: c.textSub, height: 1.4),
-                ),
+                Row(children: [
+                  Icon(Icons.contacts_outlined, size: 20, color: c.primary),
+                  const SizedBox(width: 10),
+                  Expanded(child: info),
+                ]),
+                const SizedBox(height: 10),
+                Align(alignment: Alignment.centerLeft, child: button),
+              ],
+            )
+          : Row(
+              children: [
+                Icon(Icons.contacts_outlined, size: 20, color: c.primary),
+                const SizedBox(width: 10),
+                Expanded(child: info),
+                const SizedBox(width: 10),
+                button,
               ],
             ),
-          ),
-          const SizedBox(width: 10),
-          FilledButton.tonalIcon(
-            onPressed: supported && !_busy ? _sync : null,
-            icon: _busy
-                ? const SizedBox(
-                    width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.sync_alt, size: 18),
-            label: Text(_busy ? '同步中…' : '同步系统通讯录'),
-          ),
-        ],
-      ),
     );
   }
 }

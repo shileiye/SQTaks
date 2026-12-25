@@ -15,7 +15,39 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
 
-  static const int schemaVersion = 6;
+  static const int schemaVersion = 7;
+
+  /// 内置日历清单（首装仅保留必要结构；ID 被代码兜底引用，不可更改）。
+  static const List<Map<String, Object?>> builtinCalendars = [
+    {'id': 'local_work', 'name': '我的日程', 'color_hex': '#2563EB', 'kind': 'event'},
+    {'id': 'tasks_work', 'name': '我的任务', 'color_hex': '#16806A', 'kind': 'task'},
+    {'id': 'local_birthday', 'name': '生日与纪念日', 'color_hex': '#B45373', 'kind': 'event'},
+  ];
+
+  /// v0.0.8：旧版本首次启动写入过的演示数据识别清单（v7 迁移仅清理可确认的演示记录）。
+  static const List<(String calendarId, String title)> demoItemSignatures = [
+    ('local_work', '周会 · 产品迭代'),
+    ('local_work', 'Synology 同步方案评审'),
+    ('local_work', '晨间需求梳理'),
+    ('local_personal', '牙科复查'),
+    ('local_personal', '晚餐 · 与林蔚'),
+    ('local_personal', '健身 · 力量训练'),
+    ('local_family', '家庭采购'),
+    ('local_reading', '神奇日程 UI 走查'),
+    ('local_reading', '阅读日'),
+    ('tasks_work', '完成 Synology Calendar 同步向导'),
+    ('tasks_work', '整理同步冲突日志'),
+    ('tasks_work', '补充 PAD 布局断点测试'),
+    ('tasks_personal', '家庭采购清单核对'),
+    ('tasks_personal', '整理年度账单'),
+  ];
+
+  static const List<String> demoCalendarIds = [
+    'local_personal',
+    'local_family',
+    'local_reading',
+    'tasks_personal',
+  ];
 
   Future<Database> get database async {
     final existing = _db;
@@ -170,6 +202,10 @@ class AppDatabase {
             await db.execute('ALTER TABLE address_books ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0');
           }
           await _migrateV6Order(db);
+        }
+        if (oldV < 7) {
+          // v0.0.8：发布前清理测试/演示数据，只保留必要数据结构（仅删可确认的演示记录）
+          await migrateV7CleanDemoData(db);
         }
       },
     );
@@ -370,19 +406,17 @@ class AppDatabase {
 
   static Future<void> _seedDefaults(Database db) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final calendars = <List<Object?>>[
-      ['local_work', '工作日程', '#2563EB', 'event', 'local', null, null, 1, 1, null, null],
-      ['local_personal', '个人生活', '#16806A', 'event', 'local', null, null, 1, 1, null, null],
-      ['local_family', '家庭提醒', '#C2790A', 'event', 'local', null, null, 1, 1, null, null],
-      ['local_reading', '阅读清单', '#B45373', 'event', 'local', null, null, 1, 1, null, null],
-      ['tasks_work', '工作任务', '#2563EB', 'task', 'local', null, null, 1, 1, null, null],
-      ['tasks_personal', '个人任务', '#16806A', 'task', 'local', null, null, 1, 1, null, null],
-      ['local_birthday', '生日与纪念日', '#B45373', 'event', 'local', null, null, 1, 1, null, null],
-    ];
-    for (final c in calendars) {
+    // v0.0.8：发布前清空测试数据，首装仅保留必要数据结构（内置日历 / 默认通讯录 / 默认设置），
+    // 不写入任何示例日程、任务、提醒或联系人。
+    for (final c in builtinCalendars) {
       await db.insert('calendars', {
-        'id': c[0], 'name': c[1], 'color_hex': c[2], 'kind': c[3],
-        'source_type': c[4], 'visible': c[7], 'sync_enabled': c[8],
+        'id': c['id'],
+        'name': c['name'],
+        'color_hex': c['color_hex'],
+        'kind': c['kind'],
+        'source_type': 'local',
+        'visible': 1,
+        'sync_enabled': 1,
       });
     }
     final settings = <String, String>{
@@ -403,7 +437,6 @@ class AppDatabase {
       'background_service': '0',
       'work_start_hour': '8',
       'work_end_hour': '18',
-      'seeded_demo': '1',
       'last_open_at': '$now',
     };
     for (final e in settings.entries) {
@@ -428,77 +461,44 @@ class AppDatabase {
       'enabled': 1,
       'created_at': now,
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    // 首启动示例数据，便于人工测试与体验（可在设置中一键清空）
-    await _seedDemoItems(db);
-    await _seedDemoContacts(db);
   }
 
-  static Future<void> _seedDemoItems(Database db) async {
-    final d = DateTime.now();
-    DateTime at(int dayOffset, int hour, int minute) =>
-        DateTime(d.year, d.month, d.day + dayOffset, hour, minute).toUtc();
-    final rows = <ScheduleItem>[
-      ScheduleItem.create(kind: ItemKind.event, title: '周会 · 产品迭代', calendarId: 'local_work', startAt: at(-3, 9, 0), endAt: at(-3, 10, 0), alarmMinutes: const [15]),
-      ScheduleItem.create(kind: ItemKind.event, title: 'Synology 同步方案评审', calendarId: 'local_work', startAt: at(-2, 10, 0), endAt: at(-2, 11, 30), location: '会议室 B', alarmMinutes: const [15]),
-      ScheduleItem.create(kind: ItemKind.event, title: '牙科复查', calendarId: 'local_personal', startAt: at(-1, 14, 0), endAt: at(-1, 15, 0), alarmMinutes: const [30]),
-      ScheduleItem.create(kind: ItemKind.event, title: '晨间需求梳理', calendarId: 'local_work', startAt: at(0, 9, 30), endAt: at(0, 10, 30), alarmMinutes: const [15]),
-      ScheduleItem.create(kind: ItemKind.event, title: '神奇日程 UI 走查', calendarId: 'local_reading', startAt: at(0, 15, 0), endAt: at(0, 16, 30), location: '会议室 B', alarmMinutes: const [15]),
-      ScheduleItem.create(kind: ItemKind.event, title: '晚餐 · 与林蔚', calendarId: 'local_personal', startAt: at(0, 18, 30), endAt: at(0, 19, 30), alarmMinutes: const [30]),
-      ScheduleItem.create(kind: ItemKind.event, title: '健身 · 力量训练', calendarId: 'local_personal', startAt: at(1, 11, 0), endAt: at(1, 12, 0), alarmMinutes: const [15]),
-      ScheduleItem.create(kind: ItemKind.event, title: '家庭采购', calendarId: 'local_family', startAt: at(2, 10, 0), endAt: at(2, 11, 0), alarmMinutes: const [60]),
-      ScheduleItem.create(kind: ItemKind.event, title: '阅读日', calendarId: 'local_reading', startAt: at(3, 0, 0), endAt: at(3, 23, 59), allDay: true, alarmMinutes: const []),
-      ScheduleItem.create(kind: ItemKind.task, title: '完成 Synology Calendar 同步向导', calendarId: 'tasks_work', startAt: at(0, 14, 0), dueAt: at(0, 18, 0), priority: 3, alarmMinutes: const [30]),
-      ScheduleItem.create(kind: ItemKind.task, title: '整理同步冲突日志', calendarId: 'tasks_work', startAt: at(0, 16, 0), dueAt: at(0, 17, 0), priority: 1, alarmMinutes: const [15]),
-      ScheduleItem.create(kind: ItemKind.task, title: '补充 PAD 布局断点测试', calendarId: 'tasks_work', dueAt: at(1, 18, 0), priority: 2, alarmMinutes: const [60]),
-      ScheduleItem.create(kind: ItemKind.task, title: '家庭采购清单核对', calendarId: 'tasks_personal', dueAt: at(2, 20, 0), priority: 2, alarmMinutes: const []),
-      ScheduleItem.create(kind: ItemKind.task, title: '整理年度账单', calendarId: 'tasks_personal', priority: 0, alarmMinutes: const []),
-    ];
-    for (final item in rows) {
-      await db.insert('items', item.toMap(), conflictAlgorithm: ConflictAlgorithm.ignore);
-      for (final m in item.alarmMinutes) {
-        await db.insert('alarms', {'item_uid': item.uid, 'trigger_minutes': m});
+  /// v6 → v7：清理旧版本默认写入的演示数据（仅删可确认属于演示的记录，绝不动用户数据）。
+  /// - 演示联系人：uid 前缀 demo_contact_；
+  /// - 演示日程/任务：标题 + 所属演示清单同时命中识别清单；
+  /// - 演示日历：清理后为空才删除，仍被用户使用则保留；
+  /// - 演示标记：settings.seeded_demo。
+  static Future<void> migrateV7CleanDemoData(Database db) async {
+    await db.transaction((txn) async {
+      final demoContacts = await txn.query('contacts',
+          columns: ['uid'], where: "uid LIKE 'demo_contact_%'");
+      for (final row in demoContacts) {
+        final uid = row['uid'] as String;
+        await txn.delete('contact_books', where: 'contact_uid = ?', whereArgs: [uid]);
+        await txn.delete('contact_sync_state', where: 'contact_uid = ?', whereArgs: [uid]);
+        await txn.delete('contacts', where: 'uid = ?', whereArgs: [uid]);
       }
-    }
+      for (final sig in demoItemSignatures) {
+        final rows = await txn.query('items',
+            columns: ['uid'], where: 'title = ? AND calendar_id = ?', whereArgs: [sig.$2, sig.$1]);
+        for (final r in rows) {
+          final uid = r['uid'] as String;
+          await txn.delete('alarms', where: 'item_uid = ?', whereArgs: [uid]);
+          await txn.delete('sync_state', where: 'item_uid = ?', whereArgs: [uid]);
+          await txn.delete('items', where: 'uid = ?', whereArgs: [uid]);
+        }
+      }
+      for (final id in demoCalendarIds) {
+        final leftRows = await txn.rawQuery(
+            'SELECT COUNT(*) AS n FROM items WHERE calendar_id = ?', [id]);
+        final left = (leftRows.isEmpty ? 0 : (leftRows.first['n'] as num? ?? 0)).toInt();
+        if (left == 0) {
+          await txn.delete('calendars', where: 'id = ?', whereArgs: [id]);
+        }
+      }
+      await txn.delete('settings', where: 'key = ?', whereArgs: ['seeded_demo']);
+    });
   }
-
-  static Future<void> _seedDemoContacts(Database db) async {
-    final now = DateTime.now().toUtc();
-    final demo = <Contact>[
-      Contact(
-        uid: 'demo_contact_linwei',
-        displayName: '林蔚',
-        nickname: '蔚蔚',
-        phones: const [ContactValue('13800138000', type: 'cell')],
-        emails: const [ContactValue('linwei@example.com', type: 'home')],
-        company: '神奇工作室',
-        title: '产品经理',
-        note: '喜欢徒步与手冲咖啡',
-        birthday: const ContactDate(year: 1992, month: 3, day: 18),
-        events: const [ContactEvent(label: '相识纪念日', date: ContactDate(year: 2018, month: 9, day: 1))],
-        createdAt: now,
-        updatedAt: now,
-      ),
-      Contact(
-        uid: 'demo_contact_zhangwei',
-        displayName: '张伟',
-        phones: const [ContactValue('13900139000', type: 'cell')],
-        emails: const [ContactValue('zhangwei@example.com', type: 'work')],
-        company: '星河科技',
-        title: '研发负责人',
-        birthday: const ContactDate(month: 12, day: 26),
-        createdAt: now,
-        updatedAt: now,
-      ),
-    ];
-    for (final c in demo) {
-      await db.insert('contacts', c.toMap(), conflictAlgorithm: ConflictAlgorithm.ignore);
-      await db.insert('contact_books', {
-        'contact_uid': c.uid,
-        'book_id': AddressBook.localDefaultId,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    }
-  }
-
   // ---------- 配置 ----------
   Future<String> getSetting(String key, String fallback) async {
     final db = await database;

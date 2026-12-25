@@ -5,6 +5,7 @@ import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/update/app_version.dart';
 import '../../core/update/update_controller.dart';
+import '../../core/utils/date_utils.dart';
 import '../../features/calendars/calendar_lists_dialog.dart';
 import '../../features/settings/update_dialog.dart';
 import 'common.dart';
@@ -46,6 +47,7 @@ class AdaptiveScaffold extends ConsumerWidget {
   final VoidCallback? onToday;
   final VoidCallback? onPrev;
   final VoidCallback? onNext;
+  final ValueChanged<DateTime>? onDatePicked;
   final String? searchQuery;
   final ValueChanged<String>? onSearchChanged;
 
@@ -64,6 +66,7 @@ class AdaptiveScaffold extends ConsumerWidget {
     this.onToday,
     this.onPrev,
     this.onNext,
+    this.onDatePicked,
     this.searchQuery,
     this.onSearchChanged,
   });
@@ -96,7 +99,9 @@ class AdaptiveScaffold extends ConsumerWidget {
         appBar: AppBar(
           backgroundColor: c.surface,
           surfaceTintColor: Colors.transparent,
-          title: Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: c.text)),
+          // 日历视图的周期标题由下方 MobileDateNavBar 展示，顶栏保持页面名避免重复
+          title: Text(view == AppView.calendar ? '日历' : title,
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: c.text)),
           actions: [
             if (view == AppView.calendar && calendarMode != null)
               Padding(
@@ -144,7 +149,33 @@ class AdaptiveScaffold extends ConsumerWidget {
           destinations: mobileNav.map((v) =>
               NavigationDestination(icon: Icon(v.icon), label: v.label)).toList(),
         ),
-        body: SafeArea(child: child),
+        body: SafeArea(
+          child: view == AppView.calendar
+              ? Column(
+                  children: [
+                    MobileDateNavBar(
+                      title: title,
+                      isToday: DateUtilsX.isSameDay(anchor, DateTime.now()),
+                      onPrev: onPrev,
+                      onNext: onNext,
+                      onToday: onToday,
+                      onPickDate: onDatePicked == null
+                          ? null
+                          : () async {
+                              final picked = await showDatePicker(
+                                context: context,
+                                initialDate: anchor,
+                                firstDate: DateTime(1970, 1, 1),
+                                lastDate: DateTime(2100, 12, 31),
+                              );
+                              if (picked != null) onDatePicked!(picked);
+                            },
+                    ),
+                    Expanded(child: child),
+                  ],
+                )
+              : child,
+        ),
       );
     }
 
@@ -210,7 +241,7 @@ class AdaptiveScaffold extends ConsumerWidget {
                     children: [
                       Text(title, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: c.text)),
                       const SizedBox(width: 12),
-                      if (view != AppView.timeline && view != AppView.sync && view != AppView.settings) ...[
+                      if (view == AppView.calendar) ...[
                         _ArrowButton(icon: Icons.chevron_left, color: c.textSub, onTap: onPrev),
                         if (onToday != null)
                           TextButton(onPressed: onToday, child: Text('今天', style: TextStyle(color: c.primary))),
@@ -529,6 +560,102 @@ class _CalendarLegend extends ConsumerWidget {
   }
 }
 
+
+/// 移动端日期导航条（v0.0.8）：仅日历视图使用，位于顶栏正下方。
+/// `‹ 上一周期` · 周期标题（点击弹出日期选择） · `› 下一周期` · `今天` 胶囊（锚点非今天时高亮）。
+class MobileDateNavBar extends StatelessWidget {
+  final String title;
+  final bool isToday;
+  final VoidCallback? onPrev;
+  final VoidCallback? onNext;
+  final VoidCallback? onToday;
+  final VoidCallback? onPickDate;
+
+  const MobileDateNavBar({
+    super.key,
+    required this.title,
+    required this.isToday,
+    this.onPrev,
+    this.onNext,
+    this.onToday,
+    this.onPickDate,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colorsOf(context);
+    return Container(
+      height: 44,
+      decoration: BoxDecoration(
+        color: c.surface,
+        border: Border(bottom: BorderSide(color: c.divider)),
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            key: const Key('mobile-date-prev'),
+            tooltip: '上一页',
+            visualDensity: VisualDensity.compact,
+            onPressed: onPrev,
+            icon: Icon(Icons.chevron_left, color: c.text),
+          ),
+          Expanded(
+            child: InkWell(
+              key: const Key('mobile-date-title'),
+              borderRadius: BorderRadius.circular(8),
+              onTap: onPickDate,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: Text(title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: c.text)),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(Icons.arrow_drop_down, size: 18, color: c.textSub),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            key: const Key('mobile-date-next'),
+            tooltip: '下一页',
+            visualDensity: VisualDensity.compact,
+            onPressed: onNext,
+            icon: Icon(Icons.chevron_right, color: c.text),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 8, left: 2),
+            child: InkWell(
+              key: const Key('mobile-date-today'),
+              borderRadius: BorderRadius.circular(100),
+              onTap: isToday ? null : onToday,
+              child: Container(
+                height: 28,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: isToday ? c.surfaceAlt : c.primary,
+                  borderRadius: BorderRadius.circular(100),
+                ),
+                child: Text('今天',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: isToday ? c.textSub : c.onPrimary)),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 /// 侧栏版本号与升级图标：检测到可用新版本（或正在下载/待安装）时在版本号后显示升级图标，
 /// 点击弹出「软件更新」弹窗查看更新内容并下载安装。

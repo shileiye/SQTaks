@@ -42,6 +42,9 @@ class UpdateState {
   final UpdateFailureStage? failedStage;
   final int attemptsCount;
 
+  /// 各检测线路的失败原因（形如 `host: 原因`），用于失败时的诊断提示。
+  final List<String> attempts;
+
   const UpdateState({
     this.phase = UpdatePhase.idle,
     this.release,
@@ -55,7 +58,15 @@ class UpdateState {
     this.lastCheckedAt,
     this.failedStage,
     this.attemptsCount = 0,
+    this.attempts = const [],
   });
+
+  /// 首个失败线路的简短原因（≤120 字符），供失败状态面板展示。
+  String get diagnosticText {
+    if (attempts.isEmpty) return '';
+    final first = attempts.first;
+    return first.length > 120 ? '${first.substring(0, 120)}…' : first;
+  }
 
   bool get busy =>
       phase == UpdatePhase.checking ||
@@ -83,6 +94,7 @@ class UpdateState {
     UpdateFailureStage? failedStage,
     bool clearFailedStage = false,
     int? attemptsCount,
+    List<String>? attempts,
   }) {
     return UpdateState(
       phase: phase ?? this.phase,
@@ -97,6 +109,7 @@ class UpdateState {
       lastCheckedAt: lastCheckedAt ?? this.lastCheckedAt,
       failedStage: clearFailedStage ? null : (failedStage ?? this.failedStage),
       attemptsCount: attemptsCount ?? this.attemptsCount,
+      attempts: attempts ?? this.attempts,
     );
   }
 }
@@ -198,6 +211,7 @@ class UpdateController extends Notifier<UpdateState> {
           lastCheckedAt: now,
           failedStage: UpdateFailureStage.check,
           attemptsCount: result.attempts.length,
+          attempts: result.attempts,
         );
         return;
       }

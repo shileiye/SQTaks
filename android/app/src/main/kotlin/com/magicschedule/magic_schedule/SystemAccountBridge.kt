@@ -1,0 +1,1067 @@
+package com.magicschedule.magic_schedule
+
+import android.Manifest
+import android.accounts.Account
+import android.accounts.AccountManager
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.CalendarContract
+import android.provider.ContactsContract
+import android.provider.ContactsContract.CommonDataKinds.Email
+import android.provider.ContactsContract.CommonDataKinds.Event
+import android.provider.ContactsContract.CommonDataKinds.Note
+import android.provider.ContactsContract.CommonDataKinds.Organization
+import android.provider.ContactsContract.CommonDataKinds.Phone
+import android.provider.ContactsContract.CommonDataKinds.StructuredName
+import android.provider.ContactsContract.RawContacts
+import androidx.core.content.ContextCompat
+import java.security.MessageDigest
+import java.util.Calendar
+import java.util.TimeZone
+
+/**
+ * v0.0.8 系统账号桥接（参照 DAVx⁵ 的账号 + SyncAdapter 模式）：
+ * - 账号：ACCOUNT_TYPE = com.magicschedule.magic_schedule.account，显示名「神奇日程」；
+ * - 联系人：本应用联系人在系统通讯录中归属「神奇日程」账号的 RawContacts（SOURCE_ID=uid）；
+ * - 日历：系统 CalendarProvider 中归属「神奇日程」账号的日历「神奇日程」（Events.SYNC_DATA1=uid）；
+ * - 变更通知：ContentObserver / SyncAdapter 变化回调 Dart（Flutter 不在时写入待同步标记，下次启动补同步）。
+ */
+object SystemAccountBridge {
+    const val ACCOUNT_TYPE = "com.magicschedule.magic_schedule.account"
+    const val DEFAULT_ACCOUNT_NAME = "神奇日程"
+
+    private const val PREFS = "sqtaks_system_account"
+    private const val KEY_CALENDAR_ID = "calendar_id"
+    private const val KEY_PENDING_CONTACTS = "pending_contacts"
+    private const val KEY_PENDING_CALENDAR = "pending_calendar"
+
+    @Volatile
+    var appContext: Context? = null
+
+    /** 由 Flutter 插件设置：收到系统侧变化时回调 Dart；为空表示 Flutter 引擎未运行。 */
+    @Volatile
+    var onChanged: ((String) -> Unit)? = null
+
+    @Volatile
+    private var suppressUntil: Long = 0L
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    fun markSelfWrite() {
+        suppressUntil = System.currentTimeMillis() + 1500L
+    }
+
+    fun isSuppressed(): Boolean = System.currentTimeMillis() < suppressUntil
+
+    /** 通知 Dart 有系统侧变更；引擎不可用时写入待同步标记。 */
+    fun notifyDart(area: String) {
+        val cb = onChanged
+        if (cb != null) {
+            mainHandler.post {
+                try {
+                    cb(area)
+                    return@post
+                } catch (_: Throwable) {
+                }
+                recordPending(area)
+            }
+        } else {
+            recordPending(area)
+        }
+    }
+
+    fun recordPending(area: String) {
+        val ctx = appContext ?: return
+        val edit = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (area == "contacts" || area == "all") edit.putBoolean(KEY_PENDING_CONTACTS, true)
+        if (area == "calendar" || area == "all") edit.putBoolean(KEY_PENDING_CALENDAR, true)
+        edit.apply()
+    }
+
+    fun consumePending(ctx: Context): Boolean {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val any = prefs.getBoolean(KEY_PENDING_CONTACTS, false) || prefs.getBoolean(KEY_PENDING_CALENDAR, false)
+        prefs.edit().putBoolean(KEY_PENDING_CONTACTS, false).putBoolean(KEY_PENDING_CALENDAR, false).apply()
+        return any
+    }
+
+    fun findAccount(ctx: Context): Account? =
+        AccountManager.get(ctx).getAccountsByType(ACCOUNT_TYPE).firstOrNull()
+
+    private fun hasContactsPermission(ctx: Context): Boolean =
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_CONTACTS) == PackageManager.PERMISSION_GRANTED
+
+    private fun hasCalendarPermission(ctx: Context): Boolean =
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+    // ---------------- 状态与账号 ----------------
+
+    fun status(ctx: Context): Map<String, Any?> {
+        val account = findAccount(ctx)
+        val calId = if (account != null) findCalendarId(ctx, account) else null
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val contactsCount = if (account != null && hasContactsPermission(ctx)) countContacts(ctx, account) else 0
+        val eventsCount = if (calId != null && hasCalendarPermission(ctx)) countEvents(ctx, calId) else 0
+        val contactsSyncable = account != null && ContentResolver.getIsSyncable(account, ContactsContract.AUTHORITY) > 0
+        val calendarSyncable = account != null && ContentResolver.getIsSyncable(account, CalendarContract.AUTHORITY) > 0
+        val autoSync = account != null &&
+            (ContentResolver.getSyncAutomatically(account, ContactsContract.AUTHORITY) ||
+                ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
+        return mapOf<String, Any?>(
+            "supported" to true,
+            "accountExists" to (account != null),
+            "accountName" to (account?.name ?: DEFAULT_ACCOUNT_NAME),
+            "accountType" to ACCOUNT_TYPE,
+            "calendarId" to calId,
+            "contactsCount" to contactsCount,
+            "eventsCount" to eventsCount,
+            "contactsSyncable" to contactsSyncable,
+            "calendarSyncable" to calendarSyncable,
+            "autoSync" to autoSync,
+            "pendingContacts" to prefs.getBoolean(KEY_PENDING_CONTACTS, false),
+            "pendingCalendar" to prefs.getBoolean(KEY_PENDING_CALENDAR, false),
+        )
+    }
+
+    fun ensureAccount(ctx: Context, accountName: String): Map<String, Any?> {
+        val am = AccountManager.get(ctx)
+        var account = am.getAccountsByType(ACCOUNT_TYPE).firstOrNull()
+        if (account == null) {
+            val created = Account(accountName.ifBlank { DEFAULT_ACCOUNT_NAME }, ACCOUNT_TYPE)
+            try {
+                if (am.addAccountExplicitly(created, null, null)) {
+                    account = created
+                } else {
+                    account = am.getAccountsByType(ACCOUNT_TYPE).firstOrNull()
+                }
+            } catch (_: Throwable) {
+                account = am.getAccountsByType(ACCOUNT_TYPE).firstOrNull()
+            }
+        }
+        val acc = account ?: return status(ctx)
+        try {
+            ContentResolver.setIsSyncable(acc, ContactsContract.AUTHORITY, 1)
+            ContentResolver.setIsSyncable(acc, CalendarContract.AUTHORITY, 1)
+            ContentResolver.setSyncAutomatically(acc, ContactsContract.AUTHORITY, true)
+            ContentResolver.setSyncAutomatically(acc, CalendarContract.AUTHORITY, true)
+            ContentResolver.addPeriodicSync(acc, ContactsContract.AUTHORITY, Bundle(), 3600L)
+            ContentResolver.addPeriodicSync(acc, CalendarContract.AUTHORITY, Bundle(), 3600L)
+        } catch (_: Throwable) {
+        }
+        if (hasCalendarPermission(ctx)) {
+            ensureCalendar(ctx, acc)
+        }
+        return status(ctx)
+    }
+
+    fun removeAccount(ctx: Context) {
+        val account = findAccount(ctx) ?: return
+        markSelfWrite()
+        try {
+            if (hasContactsPermission(ctx)) {
+                val resolver = ctx.contentResolver
+                resolver.delete(rawContactsSyncUri(account), null, null)
+                // 兜底：逐条删除账号下的 raw contact
+                val ids = ArrayList<Long>()
+                resolver.query(rawContactsSyncUri(account), arrayOf(RawContacts._ID), null, null, null)?.use { c ->
+                    while (c.moveToNext()) ids.add(c.getLong(0))
+                }
+                for (id in ids) {
+                    resolver.delete(ContentUris.withAppendedId(rawContactsSyncUri(account), id), null, null)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            if (hasCalendarPermission(ctx)) {
+                val resolver = ctx.contentResolver
+                val calId = findCalendarId(ctx, account)
+                if (calId != null) {
+                    resolver.delete(eventsSyncUri(account), "${CalendarContract.Events.CALENDAR_ID} = ?", arrayOf(calId.toString()))
+                    resolver.delete(ContentUris.withAppendedId(calendarsSyncUri(account), calId), null, null)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            AccountManager.get(ctx).removeAccountExplicitly(account)
+        } catch (_: Throwable) {
+        }
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    fun requestSync(ctx: Context) {
+        val account = findAccount(ctx) ?: return
+        try {
+            val extras = Bundle().apply {
+                putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)
+                putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true)
+            }
+            ContentResolver.requestSync(account, ContactsContract.AUTHORITY, extras)
+            ContentResolver.requestSync(account, CalendarContract.AUTHORITY, extras)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // ---------------- 系统日历（账号日历） ----------------
+
+    private fun calendarsSyncUri(account: Account): Uri =
+        CalendarContract.Calendars.CONTENT_URI.buildUpon()
+            .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, account.name)
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, account.type)
+            .build()
+
+    private fun eventsSyncUri(account: Account): Uri =
+        CalendarContract.Events.CONTENT_URI.buildUpon()
+            .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, account.name)
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, account.type)
+            .build()
+
+    private fun findCalendarId(ctx: Context, account: Account): Long? {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val saved = prefs.getLong(KEY_CALENDAR_ID, -1L)
+        if (saved > 0) {
+            try {
+                ctx.contentResolver.query(
+                    ContentUris.withAppendedId(CalendarContract.Calendars.CONTENT_URI, saved),
+                    arrayOf(CalendarContract.Calendars._ID), null, null, null
+                )?.use { c -> if (c.moveToFirst()) return saved }
+            } catch (_: Throwable) {
+            }
+        }
+        if (!hasCalendarPermission(ctx)) return null
+        try {
+            ctx.contentResolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                arrayOf(CalendarContract.Calendars._ID),
+                "${CalendarContract.Calendars.ACCOUNT_NAME} = ? AND ${CalendarContract.Calendars.ACCOUNT_TYPE} = ?",
+                arrayOf(account.name, account.type), null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val id = c.getLong(0)
+                    prefs.edit().putLong(KEY_CALENDAR_ID, id).apply()
+                    return id
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return null
+    }
+
+    private fun ensureCalendar(ctx: Context, account: Account): Long? {
+        findCalendarId(ctx, account)?.let { return it }
+        if (!hasCalendarPermission(ctx)) return null
+        val values = ContentValues().apply {
+            put(CalendarContract.Calendars.ACCOUNT_NAME, account.name)
+            put(CalendarContract.Calendars.ACCOUNT_TYPE, account.type)
+            put(CalendarContract.Calendars.NAME, "SQTaks")
+            put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, "神奇日程")
+            put(CalendarContract.Calendars.CALENDAR_COLOR, 0xFF2563EB.toInt())
+            put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_OWNER)
+            put(CalendarContract.Calendars.OWNER_ACCOUNT, account.name)
+            put(CalendarContract.Calendars.CALENDAR_TIME_ZONE, TimeZone.getDefault().id)
+            put(CalendarContract.Calendars.VISIBLE, 1)
+            put(CalendarContract.Calendars.SYNC_EVENTS, 1)
+        }
+        return try {
+            val uri = ctx.contentResolver.insert(calendarsSyncUri(account), values) ?: return null
+            val id = ContentUris.parseId(uri)
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_CALENDAR_ID, id).apply()
+            id
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun countEvents(ctx: Context, calendarId: Long): Int {
+        return try {
+            ctx.contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                arrayOf(CalendarContract.Events._ID),
+                "${CalendarContract.Events.CALENDAR_ID} = ? AND ${CalendarContract.Events.DELETED} = 0",
+                arrayOf(calendarId.toString()), null
+            )?.use { c -> c.count } ?: 0
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    // ---------------- 联系人（账号 raw contacts） ----------------
+
+    private fun rawContactsSyncUri(account: Account): Uri =
+        ContactsContract.RawContacts.CONTENT_URI.buildUpon()
+            .appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true")
+            .appendQueryParameter(ContactsContract.RawContacts.ACCOUNT_NAME, account.name)
+            .appendQueryParameter(ContactsContract.RawContacts.ACCOUNT_TYPE, account.type)
+            .build()
+
+    private fun dataSyncUri(account: Account): Uri =
+        ContactsContract.Data.CONTENT_URI.buildUpon()
+            .appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true")
+            .appendQueryParameter(ContactsContract.RawContacts.ACCOUNT_NAME, account.name)
+            .appendQueryParameter(ContactsContract.RawContacts.ACCOUNT_TYPE, account.type)
+            .build()
+
+    private fun countContacts(ctx: Context, account: Account): Int {
+        return try {
+            ctx.contentResolver.query(
+                rawContactsSyncUri(account),
+                arrayOf(RawContacts._ID),
+                "${RawContacts.DELETED} = 0", null, null
+            )?.use { c -> c.count } ?: 0
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    fun pushContacts(ctx: Context, contacts: List<Map<String, Any?>>): Map<String, String> {
+        val account = findAccount(ctx) ?: return emptyMap()
+        if (!hasContactsPermission(ctx)) return emptyMap()
+        markSelfWrite()
+        val resolver = ctx.contentResolver
+        val out = HashMap<String, String>()
+
+        // 现有账号 raw contacts：sourceId -> (rawId, contactId, hash)
+        val existing = HashMap<String, Triple<Long, Long, String>>()
+        val duplicates = ArrayList<Long>()
+        try {
+            resolver.query(
+                rawContactsSyncUri(account),
+                arrayOf(RawContacts._ID, RawContacts.CONTACT_ID, RawContacts.SOURCE_ID, RawContacts.SYNC1),
+                "${RawContacts.DELETED} = 0", null, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val rawId = c.getLong(0)
+                    val contactId = if (c.isNull(1)) -1L else c.getLong(1)
+                    val sourceId = c.getString(2) ?: ""
+                    val hash = c.getString(3) ?: ""
+                    if (sourceId.isNotEmpty()) {
+                        if (existing.containsKey(sourceId)) {
+                            duplicates.add(rawId)
+                        } else {
+                            existing[sourceId] = Triple(rawId, contactId, hash)
+                        }
+                    } else {
+                        // 账号下手动新建（无 SOURCE_ID）的 raw contact：留待匹配或清理
+                        duplicates.add(rawId)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        for (rawId in duplicates) {
+            try {
+                resolver.delete(ContentUris.withAppendedId(rawContactsSyncUri(account), rawId), null, null)
+            } catch (_: Throwable) {
+            }
+        }
+
+        val wanted = HashSet<String>()
+        for (c in contacts) {
+            val uid = c["uid"]?.toString() ?: continue
+            if (uid.isEmpty()) continue
+            wanted.add(uid)
+            val hash = contactHash(c)
+            val prev = existing[uid]
+            if (prev != null && prev.third == hash) {
+                if (prev.second > 0) out[uid] = prev.second.toString()
+                continue
+            }
+            try {
+                var rawId: Long
+                var contactId: Long
+                if (prev != null) {
+                    rawId = prev.first
+                    contactId = prev.second
+                    resolver.delete(dataSyncUri(account), "${ContactsContract.Data.RAW_CONTACT_ID} = ?", arrayOf(rawId.toString()))
+                    val cv = ContentValues().apply { put(RawContacts.SYNC1, hash) }
+                    resolver.update(ContentUris.withAppendedId(rawContactsSyncUri(account), rawId), cv, null, null)
+                } else {
+                    val values = ContentValues().apply {
+                        put(RawContacts.ACCOUNT_NAME, account.name)
+                        put(RawContacts.ACCOUNT_TYPE, account.type)
+                        put(RawContacts.SOURCE_ID, uid)
+                        put(RawContacts.SYNC1, hash)
+                    }
+                    val uri = resolver.insert(rawContactsSyncUri(account), values) ?: continue
+                    rawId = ContentUris.parseId(uri)
+                    contactId = -1L
+                    resolver.query(
+                        rawContactsSyncUri(account), arrayOf(RawContacts.CONTACT_ID),
+                        "${RawContacts._ID} = ?", arrayOf(rawId.toString()), null
+                    )?.use { q -> if (q.moveToFirst()) contactId = q.getLong(0) }
+                }
+                insertContactData(resolver, account, rawId, c)
+                if (contactId > 0) out[uid] = contactId.toString()
+            } catch (_: Throwable) {
+            }
+        }
+
+        // 删除系统侧多余的 raw contact（本地已删除或不再镜像）
+        for ((sourceId, prev) in existing) {
+            if (!wanted.contains(sourceId)) {
+                try {
+                    resolver.delete(ContentUris.withAppendedId(rawContactsSyncUri(account), prev.first), null, null)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        return out
+    }
+
+    private fun insertContactData(
+        resolver: ContentResolver, account: Account, rawId: Long, c: Map<String, Any?>
+    ) {
+        fun insert(mime: String, block: ContentValues.() -> Unit) {
+            val cv = ContentValues()
+            cv.put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+            cv.put(ContactsContract.Data.MIMETYPE, mime)
+            cv.block()
+            try {
+                resolver.insert(dataSyncUri(account), cv)
+            } catch (_: Throwable) {
+            }
+        }
+        val displayName = c["displayName"]?.toString()?.trim() ?: ""
+        val givenName = c["givenName"]?.toString()?.trim() ?: ""
+        val familyName = c["familyName"]?.toString()?.trim() ?: ""
+        if (displayName.isNotEmpty() || givenName.isNotEmpty() || familyName.isNotEmpty()) {
+            insert(StructuredName.CONTENT_ITEM_TYPE) {
+                put(StructuredName.DISPLAY_NAME, displayName)
+                if (givenName.isNotEmpty()) put(StructuredName.GIVEN_NAME, givenName)
+                if (familyName.isNotEmpty()) put(StructuredName.FAMILY_NAME, familyName)
+            }
+        }
+        (c["phones"] as? List<*>)?.forEach { raw ->
+            val map = raw as? Map<*, *> ?: return@forEach
+            val number = map["value"]?.toString()?.trim() ?: return@forEach
+            if (number.isEmpty()) return@forEach
+            val type = when (map["type"]?.toString()) {
+                "work" -> Phone.TYPE_WORK
+                "home" -> Phone.TYPE_HOME
+                else -> Phone.TYPE_MOBILE
+            }
+            insert(Phone.CONTENT_ITEM_TYPE) {
+                put(Phone.NUMBER, number)
+                put(Phone.TYPE, type)
+            }
+        }
+        (c["emails"] as? List<*>)?.forEach { raw ->
+            val map = raw as? Map<*, *> ?: return@forEach
+            val address = map["value"]?.toString()?.trim() ?: return@forEach
+            if (address.isEmpty()) return@forEach
+            val type = when (map["type"]?.toString()) {
+                "work" -> Email.TYPE_WORK
+                "home" -> Email.TYPE_HOME
+                else -> Email.TYPE_OTHER
+            }
+            insert(Email.CONTENT_ITEM_TYPE) {
+                put(Email.ADDRESS, address)
+                put(Email.TYPE, type)
+            }
+        }
+        val company = c["company"]?.toString()?.trim() ?: ""
+        val title = c["title"]?.toString()?.trim() ?: ""
+        if (company.isNotEmpty() || title.isNotEmpty()) {
+            insert(Organization.CONTENT_ITEM_TYPE) {
+                if (company.isNotEmpty()) put(Organization.COMPANY, company)
+                if (title.isNotEmpty()) put(Organization.TITLE, title)
+            }
+        }
+        val note = c["note"]?.toString()?.trim() ?: ""
+        if (note.isNotEmpty()) {
+            insert(Note.CONTENT_ITEM_TYPE) { put(Note.NOTE, note) }
+        }
+        val birthday = c["birthday"]?.toString()?.trim() ?: ""
+        if (birthday.isNotEmpty()) {
+            insert(Event.CONTENT_ITEM_TYPE) {
+                put(Event.START_DATE, normalizeBirthdayForAndroid(birthday))
+                put(Event.TYPE, Event.TYPE_BIRTHDAY)
+            }
+        }
+    }
+
+    private fun contactHash(c: Map<String, Any?>): String {
+        fun norm(v: Any?): String = (v?.toString() ?: "").trim().replace(Regex("\\s+"), " ")
+        val phones = (c["phones"] as? List<*>)?.mapNotNull { raw ->
+            val m = raw as? Map<*, *> ?: return@mapNotNull null
+            val v = m["value"]?.toString()?.trim() ?: ""
+            if (v.isEmpty()) null else "${m["type"]}:$v"
+        }?.sorted()?.joinToString(",") ?: ""
+        val emails = (c["emails"] as? List<*>)?.mapNotNull { raw ->
+            val m = raw as? Map<*, *> ?: return@mapNotNull null
+            val v = m["value"]?.toString()?.trim()?.lowercase() ?: ""
+            if (v.isEmpty()) null else "${m["type"]}:$v"
+        }?.sorted()?.joinToString(",") ?: ""
+        val raw = listOf(
+            norm(c["displayName"]), norm(c["givenName"]), norm(c["familyName"]),
+            norm(c["company"]), norm(c["title"]), norm(c["note"]),
+            c["birthday"]?.toString()?.trim() ?: "", phones, emails
+        ).joinToString("|")
+        return sha256(raw)
+    }
+
+    fun pullContacts(ctx: Context, excludeOwnAccount: Boolean): List<Map<String, Any?>> {
+        val out = ArrayList<Map<String, Any?>>()
+        if (!hasContactsPermission(ctx)) return out
+        val account = findAccount(ctx)
+        val ownContactIds = HashSet<Long>()
+        val resolver = ctx.contentResolver
+        if (account != null) {
+            try {
+                resolver.query(
+                    rawContactsSyncUri(account),
+                    arrayOf(RawContacts.CONTACT_ID),
+                    "${RawContacts.DELETED} = 0", null, null
+                )?.use { c ->
+                    while (c.moveToNext()) if (!c.isNull(0)) ownContactIds.add(c.getLong(0))
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        if (excludeOwnAccount) {
+            // 其他账号联系人：遍历全部联系人，跳过属于本账号的联系人
+            try {
+                resolver.query(
+                    ContactsContract.Contacts.CONTENT_URI,
+                    arrayOf(
+                        ContactsContract.Contacts._ID,
+                        ContactsContract.Contacts.DISPLAY_NAME,
+                        ContactsContract.Contacts.CONTACT_LAST_UPDATED_TIMESTAMP
+                    ),
+                    null, null, null
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getLong(0)
+                        if (ownContactIds.contains(id)) continue
+                        val updated = if (c.isNull(2)) null else c.getLong(2)
+                        out.add(readContactPayload(resolver, id, c.getString(1) ?: "", updated))
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+            return out
+        }
+        if (account == null) return out
+        // 本账号联系人：按 raw contact 读取（SOURCE_ID = 本地 uid）
+        try {
+            val raws = ArrayList<Triple<Long, Long, String>>()
+            resolver.query(
+                rawContactsSyncUri(account),
+                arrayOf(RawContacts._ID, RawContacts.CONTACT_ID, RawContacts.SOURCE_ID),
+                "${RawContacts.DELETED} = 0", null, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val rawId = c.getLong(0)
+                    val contactId = if (c.isNull(1)) -1L else c.getLong(1)
+                    val sourceId = c.getString(2) ?: ""
+                    raws.add(Triple(rawId, contactId, sourceId))
+                }
+            }
+            for (r in raws) {
+                val contactId = r.second
+                if (contactId <= 0) continue
+                val (displayName, updatedAt) = contactDisplayNameAndUpdated(resolver, contactId)
+                val payload = readContactPayloadByRaw(resolver, r.first, contactId, displayName, updatedAt)
+                payload["sourceId"] = r.third
+                payload["providerId"] = contactId.toString()
+                out.add(payload)
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    private fun contactDisplayNameAndUpdated(resolver: ContentResolver, contactId: Long): Pair<String, Long?> {
+        var name = ""
+        var updated: Long? = null
+        try {
+            resolver.query(
+                ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, contactId),
+                arrayOf(ContactsContract.Contacts.DISPLAY_NAME, ContactsContract.Contacts.CONTACT_LAST_UPDATED_TIMESTAMP),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    name = c.getString(0) ?: ""
+                    updated = if (c.isNull(1)) null else c.getLong(1)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return Pair(name, updated)
+    }
+
+    private fun readContactPayload(
+        resolver: ContentResolver, contactId: Long, displayName: String, updatedAt: Long?
+    ): Map<String, Any?> {
+        val phones = ArrayList<Map<String, Any?>>()
+        val emails = ArrayList<Map<String, Any?>>()
+        var given = ""
+        var family = ""
+        var company = ""
+        var title = ""
+        var note = ""
+        var birthday: String? = null
+        try {
+            resolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data.MIMETYPE,
+                    ContactsContract.Data.DATA1,
+                    ContactsContract.Data.DATA2,
+                    ContactsContract.Data.DATA3
+                ),
+                "${ContactsContract.Data.CONTACT_ID} = ?", arrayOf(contactId.toString()), null
+            )?.use { d ->
+                while (d.moveToNext()) {
+                    val mime = d.getString(0) ?: continue
+                    val data1 = d.getString(1) ?: ""
+                    val data2 = d.getString(2) ?: ""
+                    val data3 = d.getString(3) ?: ""
+                    when (mime) {
+                        Phone.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
+                            phones.add(mapOf("value" to data1, "type" to contactTypeLabel(data2.toIntOrNull() ?: Phone.TYPE_MOBILE, true)))
+                        }
+                        Email.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
+                            emails.add(mapOf("value" to data1, "type" to contactTypeLabel(data2.toIntOrNull() ?: Email.TYPE_HOME, false)))
+                        }
+                        StructuredName.CONTENT_ITEM_TYPE -> {
+                            if (given.isEmpty()) given = data2
+                            if (family.isEmpty()) family = data3
+                        }
+                        Organization.CONTENT_ITEM_TYPE -> {
+                            if (data1.isNotEmpty()) company = data1
+                            if (data3.isNotEmpty()) title = data3
+                        }
+                        Note.CONTENT_ITEM_TYPE -> if (data1.isNotEmpty()) note = data1
+                        Event.CONTENT_ITEM_TYPE -> {
+                            val type = data2.toIntOrNull() ?: 0
+                            if (type == Event.TYPE_BIRTHDAY && data1.isNotEmpty()) birthday = normalizeBirthdayForDart(data1)
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return mapOf(
+            "sourceId" to "",
+            "providerId" to contactId.toString(),
+            "displayName" to displayName.ifEmpty { listOf(family, given).filter { it.isNotEmpty() }.joinToString("") },
+            "givenName" to given,
+            "familyName" to family,
+            "phones" to phones,
+            "emails" to emails,
+            "company" to company,
+            "title" to title,
+            "note" to note,
+            "birthday" to birthday,
+            "updatedAt" to updatedAt
+        )
+    }
+
+    private fun readContactPayloadByRaw(
+        resolver: ContentResolver, rawId: Long, contactId: Long, displayName: String, updatedAt: Long?
+    ): MutableMap<String, Any?> {
+        val phones = ArrayList<Map<String, Any?>>()
+        val emails = ArrayList<Map<String, Any?>>()
+        var given = ""
+        var family = ""
+        var company = ""
+        var title = ""
+        var note = ""
+        var birthday: String? = null
+        try {
+            resolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data.MIMETYPE,
+                    ContactsContract.Data.DATA1,
+                    ContactsContract.Data.DATA2,
+                    ContactsContract.Data.DATA3
+                ),
+                "${ContactsContract.Data.RAW_CONTACT_ID} = ?", arrayOf(rawId.toString()), null
+            )?.use { d ->
+                while (d.moveToNext()) {
+                    val mime = d.getString(0) ?: continue
+                    val data1 = d.getString(1) ?: ""
+                    val data2 = d.getString(2) ?: ""
+                    val data3 = d.getString(3) ?: ""
+                    when (mime) {
+                        Phone.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
+                            phones.add(mapOf("value" to data1, "type" to contactTypeLabel(data2.toIntOrNull() ?: Phone.TYPE_MOBILE, true)))
+                        }
+                        Email.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
+                            emails.add(mapOf("value" to data1, "type" to contactTypeLabel(data2.toIntOrNull() ?: Email.TYPE_HOME, false)))
+                        }
+                        StructuredName.CONTENT_ITEM_TYPE -> {
+                            if (given.isEmpty()) given = data2
+                            if (family.isEmpty()) family = data3
+                        }
+                        Organization.CONTENT_ITEM_TYPE -> {
+                            if (data1.isNotEmpty()) company = data1
+                            if (data3.isNotEmpty()) title = data3
+                        }
+                        Note.CONTENT_ITEM_TYPE -> if (data1.isNotEmpty()) note = data1
+                        Event.CONTENT_ITEM_TYPE -> {
+                            val type = data2.toIntOrNull() ?: 0
+                            if (type == Event.TYPE_BIRTHDAY && data1.isNotEmpty()) birthday = normalizeBirthdayForDart(data1)
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return mutableMapOf(
+            "sourceId" to "",
+            "providerId" to contactId.toString(),
+            "displayName" to displayName,
+            "givenName" to given,
+            "familyName" to family,
+            "phones" to phones,
+            "emails" to emails,
+            "company" to company,
+            "title" to title,
+            "note" to note,
+            "birthday" to birthday,
+            "updatedAt" to updatedAt
+        )
+    }
+
+    fun ackContacts(ctx: Context) {
+        val account = findAccount(ctx) ?: return
+        if (!hasContactsPermission(ctx)) return
+        markSelfWrite()
+        val resolver = ctx.contentResolver
+        try {
+            // 清理系统侧已删除标记（DELETED=1）的 raw contact
+            val deletedIds = ArrayList<Long>()
+            resolver.query(
+                rawContactsSyncUri(account), arrayOf(RawContacts._ID),
+                "${RawContacts.DELETED} = 1", null, null
+            )?.use { c -> while (c.moveToNext()) deletedIds.add(c.getLong(0)) }
+            for (id in deletedIds) {
+                resolver.delete(ContentUris.withAppendedId(rawContactsSyncUri(account), id), null, null)
+            }
+            // 清空 DIRTY 标记
+            val cv = ContentValues().apply { put(RawContacts.DIRTY, 0) }
+            resolver.update(rawContactsSyncUri(account), cv, "${RawContacts.DIRTY} = 1", null)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun contactTypeLabel(type: Int, phone: Boolean): String = when {
+        phone && type == Phone.TYPE_WORK -> "work"
+        phone && type == Phone.TYPE_HOME -> "home"
+        !phone && type == Email.TYPE_WORK -> "work"
+        !phone && type == Email.TYPE_HOME -> "home"
+        !phone -> "other"
+        else -> "cell"
+    }
+
+    private fun normalizeBirthdayForDart(raw: String): String {
+        val s = raw.trim()
+        return when {
+            s.startsWith("--") && s.length == 7 -> "--" + s.substring(2).replace("-", "")
+            s.length == 10 && s.contains("-") -> s.replace("-", "")
+            else -> s.replace("-", "")
+        }
+    }
+
+    private fun normalizeBirthdayForAndroid(raw: String): String {
+        val s = raw.trim()
+        return when {
+            s.startsWith("--") && s.length == 6 -> "--" + s.substring(2, 4) + "-" + s.substring(4, 6)
+            s.length == 8 -> s.substring(0, 4) + "-" + s.substring(4, 6) + "-" + s.substring(6, 8)
+            else -> s
+        }
+    }
+
+    // ---------------- 日历事件 ----------------
+
+    private fun eventHash(
+        title: String, description: String, location: String,
+        startMs: Long, endMs: Long, allDay: Boolean, rrule: String
+    ): String {
+        val normTitle = title.trim().lowercase().replace(Regex("\\s+"), " ")
+        val raw = listOf(
+            normTitle, description.trim(), location.trim(),
+            startMs.toString(), endMs.toString(), if (allDay) "1" else "0", rrule.trim().uppercase()
+        ).joinToString("|")
+        return sha256(raw)
+    }
+
+    fun pushEvents(ctx: Context, events: List<Map<String, Any?>>) {
+        val account = findAccount(ctx) ?: return
+        if (!hasCalendarPermission(ctx)) return
+        val calId = ensureCalendar(ctx, account) ?: return
+        markSelfWrite()
+        val resolver = ctx.contentResolver
+        val existing = HashMap<String, Pair<Long, String>>() // uid -> (eventId, hash)
+        try {
+            resolver.query(
+                eventsSyncUri(account),
+                arrayOf(
+                    CalendarContract.Events._ID,
+                    CalendarContract.Events.SYNC_DATA1,
+                    CalendarContract.Events.SYNC_DATA2
+                ),
+                "${CalendarContract.Events.CALENDAR_ID} = ? AND ${CalendarContract.Events.DELETED} = 0",
+                arrayOf(calId.toString()), null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val uid = c.getString(1) ?: ""
+                    val hash = c.getString(2) ?: ""
+                    if (uid.isNotEmpty()) existing[uid] = Pair(id, hash)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        val wanted = HashSet<String>()
+        for (e in events) {
+            val uid = e["uid"]?.toString() ?: continue
+            if (uid.isEmpty()) continue
+            wanted.add(uid)
+            val title = e["title"]?.toString() ?: ""
+            val desc = e["description"]?.toString() ?: ""
+            val loc = e["location"]?.toString() ?: ""
+            val startMs = (e["startMs"] as? Number)?.toLong() ?: continue
+            val endMsRaw = (e["endMs"] as? Number)?.toLong() ?: (startMs + 3600000L)
+            val endMs = if (endMsRaw <= startMs) startMs + 3600000L else endMsRaw
+            val allDay = e["allDay"] == true
+            val rrule = e["rrule"]?.toString()?.trim() ?: ""
+            val hash = e["hash"]?.toString() ?: eventHash(title, desc, loc, startMs, endMs, allDay, rrule)
+            val prev = existing[uid]
+            if (prev != null && prev.second == hash) continue
+            val values = ContentValues().apply {
+                put(CalendarContract.Events.CALENDAR_ID, calId)
+                put(CalendarContract.Events.TITLE, title)
+                put(CalendarContract.Events.DTSTART, startMs)
+                put(CalendarContract.Events.DTEND, endMs)
+                put(CalendarContract.Events.ALL_DAY, if (allDay) 1 else 0)
+                put(CalendarContract.Events.EVENT_TIMEZONE, if (allDay) "UTC" else TimeZone.getDefault().id)
+                put(CalendarContract.Events.DESCRIPTION, desc)
+                put(CalendarContract.Events.EVENT_LOCATION, loc)
+                put(CalendarContract.Events.DIRTY, 0)
+                put(CalendarContract.Events.SYNC_DATA1, uid)
+                put(CalendarContract.Events.SYNC_DATA2, hash)
+                if (rrule.isEmpty()) putNull(CalendarContract.Events.RRULE) else put(CalendarContract.Events.RRULE, rrule)
+            }
+            try {
+                if (prev != null) {
+                    resolver.update(ContentUris.withAppendedId(eventsSyncUri(account), prev.first), values, null, null)
+                } else {
+                    resolver.insert(eventsSyncUri(account), values)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        // 删除本地已删除 / 不再镜像的事件
+        for ((uid, prev) in existing) {
+            if (!wanted.contains(uid)) {
+                try {
+                    resolver.delete(ContentUris.withAppendedId(eventsSyncUri(account), prev.first), null, null)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun allDayUtcMillis(rawMs: Long): Long {
+        if (rawMs % 86400000L == 0L) return rawMs
+        val local = Calendar.getInstance(TimeZone.getDefault())
+        local.timeInMillis = rawMs
+        val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        utc.clear()
+        utc.set(local.get(Calendar.YEAR), local.get(Calendar.MONTH), local.get(Calendar.DAY_OF_MONTH))
+        return utc.timeInMillis
+    }
+
+    private fun readEvent(
+        c: android.database.Cursor, withSync: Boolean
+    ): Map<String, Any?> {
+        val id = c.getLong(c.getColumnIndexOrThrow(CalendarContract.Events._ID))
+        val title = optString(c, CalendarContract.Events.TITLE)
+        val desc = optString(c, CalendarContract.Events.DESCRIPTION)
+        val loc = optString(c, CalendarContract.Events.EVENT_LOCATION)
+        val allDay = optInt(c, CalendarContract.Events.ALL_DAY) == 1
+        val rrule = optString(c, CalendarContract.Events.RRULE)
+        val startRaw = optLong(c, CalendarContract.Events.DTSTART, null)
+        val endRaw = optLong(c, CalendarContract.Events.DTEND, null)
+        var startMs: Long? = null
+        var endMs: Long? = null
+        if (startRaw != null) {
+            val s = if (allDay) allDayUtcMillis(startRaw) else startRaw
+            val defaultSpan = if (allDay) 86400000L else 3600000L
+            val eRaw = if (endRaw != null) (if (allDay) allDayUtcMillis(endRaw) else endRaw) else s + defaultSpan
+            val e = if (eRaw <= s) s + defaultSpan else eRaw
+            startMs = s
+            endMs = e
+        }
+        val uid = if (withSync) optString(c, CalendarContract.Events.SYNC_DATA1) else ""
+        val dirty = optInt(c, CalendarContract.Events.DIRTY) == 1
+        return mapOf<String, Any?>(
+            "uid" to uid,
+            "providerId" to id.toString(),
+            "title" to title,
+            "description" to desc,
+            "location" to loc,
+            "rrule" to rrule,
+            "startMs" to startMs,
+            "endMs" to endMs,
+            "allDay" to allDay,
+            "dirty" to dirty,
+        )
+    }
+
+    fun pullEvents(ctx: Context): List<Map<String, Any?>> {
+        val account = findAccount(ctx) ?: return emptyList()
+        if (!hasCalendarPermission(ctx)) return emptyList()
+        val calId = findCalendarId(ctx, account) ?: return emptyList()
+        val out = ArrayList<Map<String, Any?>>()
+        try {
+            ctx.contentResolver.query(
+                eventsSyncUri(account),
+                arrayOf(
+                    CalendarContract.Events._ID, CalendarContract.Events.TITLE,
+                    CalendarContract.Events.DTSTART, CalendarContract.Events.DTEND,
+                    CalendarContract.Events.ALL_DAY, CalendarContract.Events.RRULE,
+                    CalendarContract.Events.DESCRIPTION, CalendarContract.Events.EVENT_LOCATION,
+                    CalendarContract.Events.SYNC_DATA1, CalendarContract.Events.DIRTY
+                ),
+                "${CalendarContract.Events.CALENDAR_ID} = ? AND ${CalendarContract.Events.DELETED} = 0",
+                arrayOf(calId.toString()), null
+            )?.use { c ->
+                while (c.moveToNext()) out.add(readEvent(c, true))
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun pullOtherEvents(ctx: Context, fromMs: Long, toMs: Long): List<Map<String, Any?>> {
+        if (!hasCalendarPermission(ctx)) return emptyList()
+        val out = ArrayList<Map<String, Any?>>()
+        val resolver = ctx.contentResolver
+        val account = findAccount(ctx)
+        val ourCalId = if (account != null) findCalendarId(ctx, account) else null
+        val otherCalendars = HashMap<Long, Pair<String, String>>() // id -> (displayName, accountName)
+        try {
+            resolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                arrayOf(
+                    CalendarContract.Calendars._ID,
+                    CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+                    CalendarContract.Calendars.ACCOUNT_NAME,
+                    CalendarContract.Calendars.ACCOUNT_TYPE,
+                    CalendarContract.Calendars.VISIBLE
+                ),
+                null, null, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val name = c.getString(1) ?: ""
+                    val accName = c.getString(2) ?: ""
+                    val accType = c.getString(3) ?: ""
+                    val visible = c.getInt(4)
+                    if (visible == 0) continue
+                    if (ourCalId != null && id == ourCalId) continue
+                    if (accType == ACCOUNT_TYPE) continue
+                    val lower = name.lowercase()
+                    if (lower.contains("生日") || lower.contains("birthday") || lower.contains("anniversary")) continue
+                    otherCalendars[id] = Pair(name, accName)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        if (otherCalendars.isEmpty()) return out
+        val ids = otherCalendars.keys.joinToString(",")
+        val selection = "${CalendarContract.Events.DELETED} = 0 AND ${CalendarContract.Events.CALENDAR_ID} IN ($ids) " +
+            "AND (${CalendarContract.Events.RRULE} IS NOT NULL OR (${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ?))"
+        try {
+            resolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                arrayOf(
+                    CalendarContract.Events._ID, CalendarContract.Events.TITLE,
+                    CalendarContract.Events.DTSTART, CalendarContract.Events.DTEND,
+                    CalendarContract.Events.ALL_DAY, CalendarContract.Events.RRULE,
+                    CalendarContract.Events.DESCRIPTION, CalendarContract.Events.EVENT_LOCATION,
+                    CalendarContract.Events.CALENDAR_ID
+                ),
+                selection, arrayOf(fromMs.toString(), toMs.toString()), null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val calId = c.getLong(c.getColumnIndexOrThrow(CalendarContract.Events.CALENDAR_ID))
+                    val meta = otherCalendars[calId] ?: continue
+                    val payload = HashMap<String, Any?>(readEvent(c, false))
+                    payload["calendarName"] = meta.first
+                    payload["accountName"] = meta.second
+                    out.add(payload)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    fun ackEvents(ctx: Context) {
+        val account = findAccount(ctx) ?: return
+        if (!hasCalendarPermission(ctx)) return
+        markSelfWrite()
+        val calId = findCalendarId(ctx, account) ?: return
+        val resolver = ctx.contentResolver
+        try {
+            resolver.delete(
+                eventsSyncUri(account),
+                "${CalendarContract.Events.DELETED} = 1 AND ${CalendarContract.Events.CALENDAR_ID} = ?",
+                arrayOf(calId.toString())
+            )
+            val cv = ContentValues().apply { put(CalendarContract.Events.DIRTY, 0) }
+            resolver.update(
+                eventsSyncUri(account), cv,
+                "${CalendarContract.Events.DIRTY} = 1 AND ${CalendarContract.Events.CALENDAR_ID} = ?",
+                arrayOf(calId.toString())
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    // ---------------- 工具 ----------------
+
+    private fun optString(c: android.database.Cursor, column: String): String {
+        val idx = c.getColumnIndex(column)
+        if (idx < 0 || c.isNull(idx)) return ""
+        return c.getString(idx) ?: ""
+    }
+
+    private fun optInt(c: android.database.Cursor, column: String): Int {
+        val idx = c.getColumnIndex(column)
+        if (idx < 0 || c.isNull(idx)) return 0
+        return c.getInt(idx)
+    }
+
+    private fun optLong(c: android.database.Cursor, column: String, fallback: Long?): Long? {
+        val idx = c.getColumnIndex(column)
+        if (idx < 0 || c.isNull(idx)) return fallback
+        return c.getLong(idx)
+    }
+
+    private fun sha256(raw: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+}

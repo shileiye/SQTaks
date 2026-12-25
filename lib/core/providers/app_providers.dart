@@ -12,11 +12,15 @@ import '../sync/auto_sync_scheduler.dart';
 import '../sync/contact_schedule_sync.dart';
 import '../sync/sync_engine.dart';
 import '../sync/system_contact_sync.dart';
+import '../sync/system_account_sync.dart';
+import '../platform/system_account.dart';
 
 final dbProvider = Provider<AppDatabase>((ref) => AppDatabase.instance);
 final syncEngineProvider = Provider<SyncEngine>((ref) => SyncEngine());
 final systemContactSyncProvider =
     Provider<SystemContactSyncService>((ref) => SystemContactSyncService());
+final systemAccountSyncProvider =
+    Provider<SystemAccountSyncService>((ref) => SystemAccountSyncService());
 
 /// 定时自动同步调度器：应用级单例，按配置周期拉取远端变更并同步本地。
 final autoSyncSchedulerProvider = Provider<AutoSyncScheduler>((ref) {
@@ -139,10 +143,15 @@ class SyncController extends Notifier<SyncState> {
   bool _realtimeBusy = false;
   bool _realtimeAgain = false;
   bool _syncing = false;
+  Timer? _sysDebounce;
+  bool _sysAgain = false;
 
   @override
   SyncState build() {
-    ref.onDispose(() => _timer?.cancel());
+    ref.onDispose(() {
+      _timer?.cancel();
+      _sysDebounce?.cancel();
+    });
     return const SyncState();
   }
 
@@ -208,9 +217,11 @@ class SyncController extends Notifier<SyncState> {
       await _drainPreTasks(messages);
       final accounts = await AppDatabase.instance.getSyncAccounts();
       final enabled = accounts.where((a) => (a['enabled'] as int? ?? 1) == 1).toList();
+      final sysAccountSupported = SystemAccountBridge.instance.isSupported;
       for (final acc in enabled) {
         final protocol = acc['protocol'] as String? ?? '';
-        if (protocol == 'native') continue;
+        // 桌面端原生日历不参与实时推送（保持既有行为）；Android 系统账号参与实时同步
+        if (protocol == 'native' && !sysAccountSupported) continue;
         final r = await engine.syncAccount(acc);
         if (_hasLocalChanges(r)) localChanged = true;
         messages.add(r.toString());
@@ -271,6 +282,169 @@ class SyncController extends Notifier<SyncState> {
       triggerRealtime();
     }
     return result;
+  }
+
+  // ---------------- Android 系统账号（v0.0.8） ----------------
+
+  /// 启动系统账号监听：系统侧联系人/日历变化 → 去抖 300ms 拉取合并；并消费离线待同步标记。
+  Future<void> startSystemAccountWatch() async {
+    final bridge = SystemAccountBridge.instance;
+    if (!bridge.isSupported) return;
+    bridge.setOnSystemDataChanged(onSystemDataChanged);
+    try {
+      final pending = await bridge.consumePending();
+      if (pending) await _runSystemAccountSync();
+    } catch (_) {}
+  }
+
+  /// 系统侧数据变化回调（ContentObserver / SyncAdapter 通知，可能在任意 isolate 时刻触发）。
+  void onSystemDataChanged(String area) {
+    _sysDebounce?.cancel();
+    _sysDebounce = Timer(const Duration(milliseconds: 300), () {
+      unawaited(_runSystemAccountSync());
+    });
+  }
+
+  /// 仅同步系统账号（native 协议账户）：拉取合并系统侧变更 → 刷新 → 推送到 CalDAV/CardDAV。
+  Future<void> _runSystemAccountSync() async {
+    final accounts = (await AppDatabase.instance.getSyncAccounts())
+        .where((a) => a['protocol'] == 'native' && (a['enabled'] as int? ?? 1) == 1)
+        .toList();
+    if (accounts.isEmpty) return;
+    if (_syncing) {
+      _sysAgain = true;
+      return;
+    }
+    _syncing = true;
+    var localChanged = false;
+    final messages = <String>[];
+    try {
+      final engine = ref.read(syncEngineProvider);
+      for (final acc in accounts) {
+        final r = await engine.syncAccount(acc);
+        if (_hasLocalChanges(r)) localChanged = true;
+        messages.add(r.toString());
+      }
+    } catch (e) {
+      messages.add('$e');
+    } finally {
+      _syncing = false;
+      state = SyncState(
+        running: false,
+        message: messages.isEmpty ? state.message : messages.join('\n'),
+        lastRun: DateTime.now(),
+      );
+      _refreshAfterSync(localChanged);
+      if (localChanged) {
+        // 系统侧合并到本地的联系人/日程继续推送到 CalDAV / CardDAV
+        triggerRealtime();
+      }
+      unawaited(NotificationService.instance.scheduleUpcomingAlarms());
+      if (_sysAgain) {
+        _sysAgain = false;
+        unawaited(_runSystemAccountSync());
+      }
+    }
+  }
+
+  /// 接入系统账号（Android）：创建「神奇日程」系统账号与日历、写入本地 native 账户记录并完成首次同步。
+  Future<SystemAccountSyncResult> enableSystemAccount({
+    bool contacts = true,
+    bool calendar = true,
+    bool importOther = true,
+  }) async {
+    final db = AppDatabase.instance;
+    final existing = (await db.getSyncAccounts())
+        .where((a) => a['protocol'] == 'native' && a['provider'] == 'native')
+        .toList();
+    final id = existing.isNotEmpty ? existing.first['id'] as String : const Uuid().v4();
+    await db.upsertSyncAccount({
+      'id': id,
+      'protocol': 'native',
+      'provider': 'native',
+      'display_name': existing.isNotEmpty
+          ? (existing.first['display_name'] as String? ?? '系统账号 · 神奇日程')
+          : '系统账号 · 神奇日程',
+      'base_url': '',
+      'username': '',
+      'secret_ref': 'sync_secret_$id',
+      'enabled': 1,
+      'allow_self_signed': 1,
+      'last_sync_at': existing.isNotEmpty ? existing.first['last_sync_at'] : null,
+      'last_error': null,
+    });
+    final service = ref.read(systemAccountSyncProvider);
+    final r = await service.enable(
+      contacts: contacts,
+      calendar: calendar,
+      importOther: importOther,
+    );
+    if (r.ok) {
+      await db.markSyncAccountSuccess(id, at: DateTime.now().millisecondsSinceEpoch);
+    } else {
+      await db.setSyncAccountError(id, r.error);
+    }
+    ref.read(syncRevisionProvider.notifier).state++;
+    if (r.ok) triggerRealtime();
+    return r;
+  }
+
+  /// 手动触发一次系统账号同步（同步中心卡片「立即同步」/ 系统侧变更）。
+  Future<SystemAccountSyncResult> syncSystemAccount() async {
+    final db = AppDatabase.instance;
+    final accounts = (await db.getSyncAccounts()).where((a) => a['protocol'] == 'native').toList();
+    if (accounts.isEmpty) {
+      return const SystemAccountSyncResult(error: '尚未接入系统账号');
+    }
+    final acc = accounts.first;
+    final id = acc['id'] as String;
+    final settings = await db.allSettings();
+    final service = ref.read(systemAccountSyncProvider);
+    final r = await service.sync(
+      contacts: (settings['system_account_contacts_enabled'] ?? '1') != '0',
+      calendar: (settings['system_account_calendar_enabled'] ?? '1') != '0',
+      importOther: (settings['system_account_import_other'] ?? '1') != '0',
+    );
+    if (r.ok) {
+      await db.markSyncAccountSuccess(id, at: DateTime.now().millisecondsSinceEpoch);
+    } else {
+      await db.setSyncAccountError(id, r.error);
+    }
+    ref.invalidate(syncAccountsProvider);
+    ref.invalidate(calendarsProvider);
+    ref.read(syncRevisionProvider.notifier).state++;
+    unawaited(NotificationService.instance.scheduleUpcomingAlarms());
+    if (r.ok) triggerRealtime();
+    return r;
+  }
+
+  /// 移除系统账号（Android）：系统账号及其下联系人/日历数据被移除，本地数据保留。
+  Future<void> removeSystemAccount() async {
+    final db = AppDatabase.instance;
+    final service = ref.read(systemAccountSyncProvider);
+    await service.remove();
+    final accounts = (await db.getSyncAccounts()).where((a) => a['protocol'] == 'native').toList();
+    for (final a in accounts) {
+      final id = a['id'] as String? ?? '';
+      if (id.isNotEmpty) await db.deleteSyncAccount(id);
+    }
+    ref.read(syncRevisionProvider.notifier).state++;
+  }
+
+  /// 显式导入系统通讯录中其他账号的联系人（写入神奇日程账号，随后推送到 CardDAV）。
+  Future<int> importOtherAccountContacts() async {
+    final service = ref.read(systemAccountSyncProvider);
+    final n = await service.importOtherAccountContacts();
+    if (n > 0) {
+      ref.invalidate(syncAccountsProvider);
+      ref.read(syncRevisionProvider.notifier).state++;
+      triggerRealtime();
+    }
+    return n;
+  }
+
+  Future<void> openSystemAccountSettings() async {
+    await SystemAccountBridge.instance.openAppSettings();
   }
 
   Future<void> syncOne(Map<String, Object?> account) async {

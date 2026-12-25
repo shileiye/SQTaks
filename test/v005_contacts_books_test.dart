@@ -241,7 +241,7 @@ void main() {
     final cal = await AppDatabase.instance.getCalendar('local_work');
     expect(calendarDisplayName(cal!), '工作');
     await AppDatabase.instance.updateCalendarFields('local_work', {'alias': null});
-    expect(calendarDisplayName((await AppDatabase.instance.getCalendar('local_work'))!), '工作日程');
+    expect(calendarDisplayName((await AppDatabase.instance.getCalendar('local_work'))!), '我的日程');
   });
 
   test('单联系人移除远程通讯录：DELETE 成功并清理该地址簿同步状态', () async {

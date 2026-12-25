@@ -41,7 +41,8 @@ class NativeCalendarBridge {
         'to': to.millisecondsSinceEpoch,
       });
       if (raw == null || raw.isEmpty) return [];
-      return ICalCodec.decodeCalendar(raw, fallbackCalendar: 'native_synced');
+      // v0.0.8：修复旧版兜底到不存在的 `native_synced` 日历导致系统日程拉取后不可见的问题
+      return ICalCodec.decodeCalendar(raw, fallbackCalendar: 'local_work');
     } on PlatformException catch (e) {
       debugPrint('NativeCalendar.fetchEvents: ${e.code} ${e.message}');
       return [];

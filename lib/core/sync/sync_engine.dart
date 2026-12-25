@@ -16,6 +16,7 @@ import '../utils/ical_codec.dart';
 import '../utils/vcard_codec.dart';
 import 'contact_schedule_sync.dart';
 import 'dedupe.dart';
+import 'system_account_sync.dart';
 
 enum SyncProtocol { webdav, caldav, carddav, native }
 enum SyncDirection { twoWay, pullOnly, pushOnly }
@@ -208,6 +209,23 @@ class SyncEngine {
 
   // ---------- 原生日历 ----------
   Future<SyncResult> _syncNative(Map<String, Object?> account, String name) async {
+    // v0.0.8：Android 走系统账号（账号 + SyncAdapter 模型，联系人/日历双向实时同步）；
+    // 桌面端保持原生日历桥接。
+    if (!kIsWeb && Platform.isAndroid) {
+      final service = SystemAccountSyncService();
+      final settings = await AppDatabase.instance.allSettings();
+      final r = await service.sync(
+        contacts: (settings['system_account_contacts_enabled'] ?? '1') != '0',
+        calendar: (settings['system_account_calendar_enabled'] ?? '1') != '0',
+        importOther: (settings['system_account_import_other'] ?? '1') != '0',
+      );
+      return SyncResult(
+        name,
+        pulled: r.contactsPulled + r.eventsPulled + r.imported,
+        pushed: r.contactsPushed + r.eventsPushed,
+        error: r.error,
+      );
+    }
     final bridge = NativeCalendarBridge.instance;
     final granted = await bridge.requestPermission();
     if (!granted) return SyncResult(name, error: '未获得系统日历权限');

@@ -48,7 +48,7 @@ void main() {
     final db = AppDatabase.instance;
     final initial = await db.getCalendars();
     final ids = initial.map((c) => c['id'] as String).toList();
-    expect(ids.length, greaterThanOrEqualTo(4));
+    expect(ids.length, greaterThanOrEqualTo(3));
     final reversed = ids.reversed.toList();
     await db.reorderCalendars(reversed);
     final after = await db.getCalendars();

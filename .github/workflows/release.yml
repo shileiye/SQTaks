@@ -15,8 +15,8 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.0.7'
-  APP_BUILD: '7'
+  APP_VERSION: '0.0.8'
+  APP_BUILD: '8'
 
 jobs:
   test:
@@ -92,6 +92,15 @@ jobs:
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk "dist/SQTaks-v${{ env.APP_VERSION }}-android.apk"
           ls -lh dist
+      - name: Verify APK permissions (INTERNET required)
+        run: |
+          AAPT2=$(ls "$ANDROID_SDK_ROOT"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+          if [ -z "$AAPT2" ]; then AAPT2=$(ls /usr/local/lib/android/sdk/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1); fi
+          echo "using $AAPT2"
+          "$AAPT2" dump permissions build/app/outputs/flutter-apk/app-release.apk | tee /tmp/apk_permissions.txt
+          grep -q "android.permission.INTERNET" /tmp/apk_permissions.txt
+          grep -q "android.permission.READ_CALENDAR" /tmp/apk_permissions.txt
+          grep -q "android.permission.WRITE_CONTACTS" /tmp/apk_permissions.txt
       - uses: actions/upload-artifact@v4
         with:
           name: android-release
@@ -140,32 +149,30 @@ jobs:
             - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装
             - 校验文件：`SHA256SUMS.txt`（应用内更新同时核对 GitHub API 资产摘要）
 
-            ### v0.0.7 更新内容
-            **时间线**
-            - 时间线仅显示有日程或任务的日期，自动跳过空白日期；今天始终保留作为「现在」锚点与未排期任务入口
-            - 非连续日期之间显示「间隔 N 天 / 间隔 N 年」提示，多日全天日程与重复日程按内容日期正确展开
+            ### v0.0.8 更新内容
+            **发布前数据清理**
+            - 首次安装不再写入演示日程/任务/示例联系人（周会、牙科复查、林蔚、张伟等），仅保留必要结构：内置日历「我的日程 / 我的任务 / 生日与纪念日」、默认通讯录「本地通讯录 / 系统通讯录」与默认设置
+            - 升级安装自动清理可确认的演示数据（演示联系人、命中演示标题+清单的演示条目、清空后的演示日历），保留所有真实数据；schema v6 → v7 自动迁移
 
-            **联系人与通讯录**
-            - 通讯录管理支持本地通讯录新建、重命名、改色、删除（删除仅解除归属、不删联系人，孤立联系人自动归入本地通讯录；默认通讯录不可删除）
-            - 同步中心每个 CardDAV 同步源下可选择启用/停用要同步的远程通讯录：停用后不再拉取、推送或删除，也不在联系人页显示；重新启用后恢复增量同步（修复每次同步重置启用状态的问题）
-            - 联系人列表通讯录标签最多直接展示 2 个，其余折叠为 `+N`，点击查看全部所属通讯录；详情页完整展示
-            - 多选联系人新增「删除」批量操作（二次确认，同步清理 CardDAV 远端 vCard 与生日/纪念日生成日程，不删除手机系统通讯录联系人）
-            - 新建/编辑联系人新增「所属通讯录」选择并支持全选；只读/系统/停用通讯录保持原归属不受影响
-            - 日历清单与通讯录管理（含侧栏「我的日历」）支持长按拖动排序，顺序持久化到本地数据库
-            - 同步源支持编辑显示名称（不影响服务器地址、账号与密钥）
+            **Android 检查更新修复（根因修复）**
+            - 修复 release 包缺少 android.permission.INTERNET 导致检查更新不足 1 秒即提示「无法连接 GitHub 或所有加速线路」，同时恢复 Android 版 CalDAV / CardDAV / WebDAV 云同步
+            - 检查更新失败时展示「已尝试 N 条线路 + 首个失败原因」诊断信息；CI 增加 APK 权限门禁防止回归
 
-            **界面与交互**
-            - 修复后台自动同步/刷新打断操作：数据刷新改为失效刷新并保留旧内容，仅本地数据实际变化才刷新业务列表，滚动位置与输入焦点不再丢失
-            - 移除主界面左下角同步提示块，保留顶栏同步状态与同步中心内各源上次成功时间
-            - 左侧版本号旁在发现新版本时显示升级图标，点击弹出「软件更新」弹窗：查看更新说明并下载安装，与设置页「关于与更新」共享状态
-            - 启动后即静默检查更新（受「自动检查更新」开关控制）
-            - 同步中心与设置页顶栏不再显示日期切换控件与「搜索日程或任务」搜索框
+            **Android 系统账号同步（参照 DAVx⁵）**
+            - 新增系统账号「神奇日程」（账号类型 com.magicschedule.magic_schedule.account），加入系统通讯录与日历的账号列表，MIUI 通讯录/日历按账号展示与同步
+            - 联系人与日程双向实时同步：本应用修改即时写入系统账号；系统通讯录/日历中修改或删除「神奇日程」账号下的内容会实时回写本应用并继续同步到 CalDAV / CardDAV
+            - 系统其他账号日历（如小米账号）只读导入到「系统日历（仅导入）」，按指纹跳过本地已有重复事件；修复旧版系统日程拉取后不可见的兜底日历问题
+            - 同步中心新增「系统账号同步」卡片：接入状态、联系人/日历数量、三项开关（联系人/日历/导入其他日历）、立即同步、移除账号、打开系统设置、导入其他账号联系人
 
-            **数据升级**
-            - SQLite schema v5 → v6 自动迁移：`calendars` 与 `address_books` 新增 `sort_order` 并按升级前展示顺序初始化，v4 及更早版本可直接升级到 v6
+            **移动端布局与交互**
+            - 同步中心移动版重排：页头按钮换行、卡片纵向布局、同步源操作收进「更多」菜单、同步策略分段铺满整行、间隔选择两行布局，360 宽无溢出
+            - 联系人页：通讯录筛选条与详情「所属通讯录」支持单行左右滚动（两侧渐隐提示、鼠标拖动/滚轮），标签多时不再被截断
+            - 顶栏日期导航仅在日历视图显示，联系人页/任务页不再出现「‹ 今天 ›」控件
+            - 移动端日历新增日期导航条：上一页 / 周期标题（点击选择日期）/ 下一页 / 今天胶囊；支持左右滑动切换周期；修复按月切换时 1/31 → 3/3 的日期溢出（钳制到当月最后一天）
 
-            **真机验证修复**
-            - 修复 Android 后台周期任务在独立 isolate 中未初始化时区导致定时提醒全部被跳过的问题（后台 isolate 幂等初始化时区与通知插件，不触发权限弹窗）
+            **测试与质量**
+            - 新增 v008 自动化测试：新装清洁数据库、v7 演示数据迁移、系统账号联系人/日程双向与删除传播、其他日历导入去重、更新失败诊断、移动端日期导航、联系人多标签横向滚动、同步中心移动版无溢出
+            - 重新设计 Ardot 画板（8 个，覆盖移动端同步中心/日历/联系人/更新失败诊断与暖纸、星屿夜间同构）
           files: |
             dist/SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip
             dist/SQTaks-v${{ env.APP_VERSION }}-android.apk

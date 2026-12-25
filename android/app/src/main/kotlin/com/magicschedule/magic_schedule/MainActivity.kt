@@ -6,6 +6,7 @@ import io.flutter.embedding.engine.FlutterEngine
 class MainActivity : FlutterActivity() {
     private lateinit var nativeCalendar: NativeCalendarPlugin
     private lateinit var nativeUpdater: NativeUpdaterPlugin
+    private lateinit var systemAccount: SystemAccountPlugin
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -13,6 +14,8 @@ class MainActivity : FlutterActivity() {
         nativeCalendar.configure()
         nativeUpdater = NativeUpdaterPlugin(this, flutterEngine.dartExecutor.binaryMessenger)
         nativeUpdater.configure()
+        systemAccount = SystemAccountPlugin(this, flutterEngine.dartExecutor.binaryMessenger)
+        systemAccount.configure()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

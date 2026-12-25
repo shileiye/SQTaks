@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -416,29 +417,26 @@ class _ContactListPanel extends StatelessWidget {
                 ),
                 if (books.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  SizedBox(
-                    height: 30,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
-                      children: [
+                  _HorizontalChipStrip(
+                    key: const Key('contacts-book-filter-strip'),
+                    chips: [
+                      _BookFilterChip(
+                        label: '全部',
+                        color: c.textSub,
+                        selected: bookFilter == null,
+                        c: c,
+                        onTap: () => onBookFilterChanged(null),
+                      ),
+                      for (final b in books)
                         _BookFilterChip(
-                          label: '全部',
-                          color: c.textSub,
-                          selected: bookFilter == null,
+                          label: addressBookDisplayName(b),
+                          color: bookColor(b['color_hex'] as String?),
+                          selected: bookFilter == b['id'],
                           c: c,
-                          onTap: () => onBookFilterChanged(null),
+                          onTap: () => onBookFilterChanged(
+                              bookFilter == b['id'] ? null : b['id'] as String),
                         ),
-                        for (final b in books)
-                          _BookFilterChip(
-                            label: addressBookDisplayName(b),
-                            color: bookColor(b['color_hex'] as String?),
-                            selected: bookFilter == b['id'],
-                            c: c,
-                            onTap: () => onBookFilterChanged(
-                                bookFilter == b['id'] ? null : b['id'] as String),
-                          ),
-                      ],
-                    ),
+                    ],
                   ),
                 ],
                 if (selectionMode) ...[
@@ -583,16 +581,150 @@ class _BookFilterChip extends StatelessWidget {
               children: [
                 Container(width: 7, height: 7, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
                 const SizedBox(width: 5),
-                Text(label,
-                    style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                        color: selected ? c.primary : c.textSub)),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 112),
+                  child: Text(label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                          color: selected ? c.primary : c.textSub)),
+                ),
               ],
             ),
           ),
         ),
       );
+}
+
+/// 横向滚动标签条（v0.0.8，复用组件 HorizontalChipStrip）：
+/// - 单行不换行，触摸滑动 / 桌面鼠标拖动 / 横向滚轮均可滚动；
+/// - 左/右可继续滚动的一侧显示渐隐提示，避免「看着被截断」。
+class _HorizontalChipStrip extends StatefulWidget {
+  final List<Widget> chips;
+  final double height;
+  const _HorizontalChipStrip({
+    super.key,
+    required this.chips,
+    this.height = 30,
+  });
+
+  @override
+  State<_HorizontalChipStrip> createState() => _HorizontalChipStripState();
+}
+
+class _HorizontalChipStripState extends State<_HorizontalChipStrip> {
+  final ScrollController _controller = ScrollController();
+  bool _canLeft = false;
+  bool _canRight = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_updateEdges);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateEdges());
+  }
+
+  @override
+  void didUpdateWidget(covariant _HorizontalChipStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateEdges());
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_updateEdges);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _updateEdges() {
+    if (!mounted || !_controller.hasClients) return;
+    final pos = _controller.position;
+    final left = pos.pixels > 0.5;
+    final right = pos.pixels < pos.maxScrollExtent - 0.5;
+    if (left != _canLeft || right != _canRight) {
+      setState(() {
+        _canLeft = left;
+        _canRight = right;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colorsOf(context);
+    final base = c.surface;
+    return SizedBox(
+      height: widget.height,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context).copyWith(
+                dragDevices: const {
+                  PointerDeviceKind.touch,
+                  PointerDeviceKind.mouse,
+                  PointerDeviceKind.trackpad,
+                  PointerDeviceKind.stylus,
+                  PointerDeviceKind.invertedStylus,
+                },
+              ),
+              child: SingleChildScrollView(
+                key: const Key('horizontal-chip-scroll'),
+                controller: _controller,
+                scrollDirection: Axis.horizontal,
+                physics: const ClampingScrollPhysics(),
+                padding: const EdgeInsets.only(right: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: widget.chips,
+                ),
+              ),
+            ),
+          ),
+          if (_canLeft)
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: 28,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [base, base.withValues(alpha: 0)],
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (_canRight)
+            Positioned(
+              right: 0,
+              top: 0,
+              bottom: 0,
+              width: 28,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [base.withValues(alpha: 0), base],
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class _ContactTile extends ConsumerWidget {
@@ -897,42 +1029,52 @@ class ContactDetailPanel extends ConsumerWidget {
                     const SizedBox(height: 6),
                     if (myBooks.isEmpty)
                       Text('未归属任何通讯录', style: TextStyle(fontSize: 11, color: c.textSub))
-                    else
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
+                    else ...[
+                      // v0.0.8：所属通讯录单行横向滚动，标签多时不换行撑高卡片
+                      _HorizontalChipStrip(
+                        key: const Key('contact-detail-books-strip'),
+                        height: 28,
+                        chips: [
                           for (final b in myBooks)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: bookColor(b['color_hex'] as String?).withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(100),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 7,
-                                    height: 7,
-                                    decoration: BoxDecoration(
-                                        color: bookColor(b['color_hex'] as String?), shape: BoxShape.circle),
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Text(addressBookDisplayName(b),
-                                      style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w600,
-                                          color: c.text)),
-                                  if (b['kind'] == 'carddav' && (b['read_only'] as int? ?? 0) == 1) ...[
-                                    const SizedBox(width: 4),
-                                    Icon(Icons.lock_outline, size: 11, color: c.warning),
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: bookColor(b['color_hex'] as String?).withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(100),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 7,
+                                      height: 7,
+                                      decoration: BoxDecoration(
+                                          color: bookColor(b['color_hex'] as String?), shape: BoxShape.circle),
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(addressBookDisplayName(b),
+                                        style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: c.text)),
+                                    if (b['kind'] == 'carddav' && (b['read_only'] as int? ?? 0) == 1) ...[
+                                      const SizedBox(width: 4),
+                                      Icon(Icons.lock_outline, size: 11, color: c.warning),
+                                    ],
                                   ],
-                                ],
+                                ),
                               ),
                             ),
                         ],
                       ),
+                      if (myBooks.length > 3) ...[
+                        const SizedBox(height: 4),
+                        Text('标签较多时可左右滑动查看全部',
+                            style: TextStyle(fontSize: 10, color: c.textSub)),
+                      ],
+                    ],
                   ],
                 ),
               ),

@@ -346,6 +346,32 @@ class UpdateStatusPanel extends StatelessWidget {
                           style: TextStyle(fontSize: 10, color: c.textSub, height: 1.4),
                         ),
                       ),
+                    if (phase == UpdatePhase.error &&
+                        state.failedStage == UpdateFailureStage.check &&
+                        state.diagnosticText.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Container(
+                          key: const Key('update-diagnostics'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: c.surface,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('诊断信息',
+                                  style: TextStyle(
+                                      fontSize: 10, fontWeight: FontWeight.w600, color: c.textSub)),
+                              const SizedBox(height: 2),
+                              Text('首个失败原因：${state.diagnosticText}',
+                                  style: TextStyle(fontSize: 10, color: c.textSub, height: 1.45)),
+                            ],
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),

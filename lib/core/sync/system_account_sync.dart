@@ -1,0 +1,747 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import '../database/app_database.dart';
+import '../models/address_book.dart';
+import '../models/contact.dart';
+import '../models/schedule_item.dart';
+import '../platform/system_account.dart';
+import '../utils/date_utils.dart';
+import 'contact_schedule_sync.dart';
+import 'dedupe.dart';
+
+class SystemAccountSyncResult {
+  final int contactsPulled;
+  final int contactsUpdated;
+  final int contactsPushed;
+  final int contactsDeleted;
+  final int eventsPulled;
+  final int eventsUpdated;
+  final int eventsPushed;
+  final int eventsDeleted;
+  final int imported;
+  final int skipped;
+  final String? error;
+
+  const SystemAccountSyncResult({
+    this.contactsPulled = 0,
+    this.contactsUpdated = 0,
+    this.contactsPushed = 0,
+    this.contactsDeleted = 0,
+    this.eventsPulled = 0,
+    this.eventsUpdated = 0,
+    this.eventsPushed = 0,
+    this.eventsDeleted = 0,
+    this.imported = 0,
+    this.skipped = 0,
+    this.error,
+  });
+
+  bool get ok => error == null;
+
+  @override
+  String toString() {
+    if (!ok) return '系统账号同步失败：$error';
+    return '系统账号同步完成：联系人 拉取 $contactsPulled / 更新 $contactsUpdated / 推送 $contactsPushed / 删除 $contactsDeleted；'
+        '日历 拉取 $eventsPulled / 更新 $eventsUpdated / 推送 $eventsPushed / 删除 $eventsDeleted；'
+        '导入系统其他日历 $imported 项';
+  }
+}
+
+/// v0.0.8：Android 系统账号（「神奇日程」）双向同步服务。
+/// 参照 DAVx⁵ 的账号模型：
+/// - 联系人：本应用全部可见联系人镜像到系统账号 RawContacts（SOURCE_ID=uid）；系统侧修改/删除按内容哈希 + updatedAt 三方合并；
+/// - 日程：本应用事件镜像到系统账号日历「神奇日程」（SYNC_DATA1=uid）；系统侧事件按内容哈希合并，删除传播；
+/// - 系统其他日历（非神奇日程账号）只读导入到内置日历 `native_other`，按指纹跳过本地已存在的事件。
+/// 原生桥通过 [SystemAccountBridge] 注入，便于单元测试。
+class SystemAccountSyncService {
+  final SystemAccountBridge bridge;
+  final AppDatabase db;
+
+  SystemAccountSyncService({SystemAccountBridge? bridge, AppDatabase? db})
+      : bridge = bridge ?? SystemAccountBridge.instance,
+        db = db ?? AppDatabase.instance;
+
+  /// 日历同步在 sync_state 中使用的虚拟 account_id。
+  static const String calendarStateAccountId = 'system_account_calendar';
+
+  Future<SystemAccountStatus> status() => bridge.status();
+
+  /// 接入系统账号（幂等）：创建账号与系统日历，并完成首次镜像同步。
+  Future<SystemAccountSyncResult> enable({
+    bool contacts = true,
+    bool calendar = true,
+    bool importOther = true,
+  }) async {
+    if (!bridge.isSupported) {
+      return const SystemAccountSyncResult(error: '仅 Android 支持系统账号同步');
+    }
+    try {
+      await bridge.ensureAccount(accountName: kSystemAccountName);
+    } catch (e) {
+      return SystemAccountSyncResult(error: '创建系统账号失败：$e');
+    }
+    return sync(contacts: contacts, calendar: calendar, importOther: importOther);
+  }
+
+  Future<void> remove() async {
+    if (!bridge.isSupported) return;
+    await bridge.removeAccount();
+    // 清理本地与系统日历的同步状态；本地联系人/日程数据保留
+    final states = await db.getSyncStates(calendarStateAccountId);
+    for (final s in states) {
+      final uid = s['item_uid'] as String? ?? '';
+      if (uid.isNotEmpty) await db.deleteSyncState(calendarStateAccountId, uid);
+    }
+  }
+
+  Future<SystemAccountSyncResult> sync({
+    bool contacts = true,
+    bool calendar = true,
+    bool importOther = true,
+  }) async {
+    if (!bridge.isSupported) {
+      return const SystemAccountSyncResult(error: '仅 Android 支持系统账号同步');
+    }
+    final st = await bridge.status();
+    if (!st.accountExists) {
+      try {
+        await bridge.ensureAccount(accountName: kSystemAccountName);
+      } catch (e) {
+        return SystemAccountSyncResult(error: '系统账号不可用：$e');
+      }
+    }
+    var c = const _Counter();
+    var e = const _Counter();
+    var imported = 0;
+    try {
+      if (contacts) {
+        c = await _syncContacts();
+      }
+      if (calendar) {
+        e = await _syncCalendar();
+        if (importOther) imported = await _importOtherCalendars();
+      }
+    } catch (err) {
+      return SystemAccountSyncResult(
+        contactsPulled: c.pulled,
+        contactsUpdated: c.updated,
+        contactsPushed: c.pushed,
+        contactsDeleted: c.deleted,
+        eventsPulled: e.pulled,
+        eventsUpdated: e.updated,
+        eventsPushed: e.pushed,
+        eventsDeleted: e.deleted,
+        imported: imported,
+        error: '$err',
+      );
+    }
+    await ContactScheduleSync.reconcile();
+    return SystemAccountSyncResult(
+      contactsPulled: c.pulled,
+      contactsUpdated: c.updated,
+      contactsPushed: c.pushed,
+      contactsDeleted: c.deleted,
+      eventsPulled: e.pulled,
+      eventsUpdated: e.updated,
+      eventsPushed: e.pushed,
+      eventsDeleted: e.deleted,
+      imported: imported,
+    );
+  }
+
+  /// 把系统其他账号日历中的联系人一次性导入本应用（显式操作，避免与小米账号等重复）。
+  Future<int> importOtherAccountContacts() async {
+    final rows = await bridge.pullOtherContacts();
+    if (rows.isEmpty) return 0;
+    var locals = await db.getContacts();
+    var created = 0;
+    for (final n in rows) {
+      final probe = _contactFromRow(n);
+      final matched = locals.where((c) => contactMatches(c, probe)).firstOrNull;
+      if (matched != null) continue;
+      final contact = Contact.create(
+        displayName: n.displayName.trim().isEmpty ? '未命名联系人' : n.displayName.trim(),
+        givenName: n.givenName,
+        familyName: n.familyName,
+        phones: n.phones,
+        emails: n.emails,
+        company: n.company,
+        title: n.title,
+        note: n.note,
+        birthday: n.birthday,
+        syncBirthday: true,
+        syncEvents: true,
+      ).copyWith(updatedAt: DateTime.now().toUtc());
+      await db.saveContact(contact, bumpVersion: false);
+      await db.addContactToBook(contact.uid, AddressBook.systemDefaultId);
+      locals = await db.getContacts();
+      created++;
+    }
+    if (created > 0) {
+      await _syncContacts();
+      await ContactScheduleSync.reconcile();
+    }
+    return created;
+  }
+
+  // ---------------- 联系人 ----------------
+
+  Future<_Counter> _syncContacts() async {
+    final rows = await bridge.pullContacts();
+    final stBefore = await bridge.status();
+    // 拉取失败（返回空但系统账号仍有联系人）时不执行删除传播，避免误删本地联系人
+    final pullUsable = rows.isNotEmpty || stBefore.contactsCount == 0;
+    final localsSnapshot = await db.getContacts();
+    final locals = <Contact>[...localsSnapshot];
+    final now = DateTime.now().toUtc();
+    var pulled = 0, updated = 0, deleted = 0, pushed = 0, skipped = 0;
+    final seen = <String>{};
+
+    for (final n in rows) {
+      final nativeHash = _payloadHash(n);
+      Contact? local;
+      if (n.sourceId.isNotEmpty) {
+        local = locals.where((c) => c.uid == n.sourceId).firstOrNull;
+      }
+      local ??= locals
+          .where((c) => c.nativeId != null && c.nativeId == n.providerId)
+          .firstOrNull;
+      local ??= locals
+          .where((c) =>
+              c.nativeId == null &&
+              !seen.contains(c.uid) &&
+              contactMatches(c, _contactFromRow(n)))
+          .firstOrNull;
+
+      if (local == null) {
+        final created = Contact.create(
+          displayName: n.displayName.trim().isEmpty ? '未命名联系人' : n.displayName.trim(),
+          givenName: n.givenName,
+          familyName: n.familyName,
+          phones: n.phones,
+          emails: n.emails,
+          company: n.company,
+          title: n.title,
+          note: n.note,
+          birthday: n.birthday,
+          syncBirthday: true,
+          syncEvents: true,
+        ).copyWith(nativeId: n.providerId, nativeSyncHash: nativeHash, updatedAt: now);
+        await db.saveContact(created, bumpVersion: false);
+        await db.updateContactNativeMeta(created.uid,
+            nativeId: n.providerId, nativeSyncHash: nativeHash);
+        await db.addContactToBook(created.uid, AddressBook.systemDefaultId);
+        locals.add(created);
+        seen.add(created.uid);
+        pulled++;
+        continue;
+      }
+      seen.add(local.uid);
+      final localHash = _localHash(local);
+      final lastHash = local.nativeSyncHash;
+      final nativeNewer = n.updatedAt != null &&
+          n.updatedAt! > local.updatedAt.millisecondsSinceEpoch;
+
+      if (localHash == nativeHash) {
+        if (local.nativeId != n.providerId || lastHash != nativeHash) {
+          await db.updateContactNativeMeta(local.uid,
+              nativeId: n.providerId, nativeSyncHash: nativeHash);
+        }
+        skipped++;
+        continue;
+      }
+
+      final localChanged = lastHash != null && localHash != lastHash;
+      final nativeChanged = lastHash == null || nativeHash != lastHash;
+      bool applyNative;
+      if (lastHash == null) {
+        // 历史数据无同步快照：按更新时间取新
+        applyNative = nativeNewer;
+      } else if (localChanged && nativeChanged) {
+        applyNative = nativeNewer;
+      } else if (nativeChanged) {
+        applyNative = true;
+      } else {
+        applyNative = false;
+      }
+
+      if (applyNative) {
+        final merged = local.copyWith(
+          displayName:
+              n.displayName.trim().isEmpty ? local.displayName : n.displayName.trim(),
+          givenName: n.givenName.trim().isEmpty ? local.givenName : n.givenName.trim(),
+          familyName: n.familyName.trim().isEmpty ? local.familyName : n.familyName.trim(),
+          phones: n.phones,
+          emails: n.emails,
+          company: n.company,
+          title: n.title,
+          note: n.note,
+          birthday: n.birthday,
+          clearBirthday: n.birthday == null,
+          updatedAt: DateTime.now().toUtc(),
+        );
+        await db.saveContact(merged);
+        await db.updateContactNativeMeta(local.uid,
+            nativeId: n.providerId, nativeSyncHash: nativeHash);
+        await db.addContactToBook(local.uid, AddressBook.systemDefaultId);
+        updated++;
+      }
+      // 否则保持本地内容：在随后的推送阶段覆盖回系统账号
+    }
+
+    // 系统侧删除传播：曾在系统账号中（有同步快照）但本次拉取缺失的本地联系人 → 软删除本地
+    final rowUids = rows
+        .where((r) => r.sourceId.isNotEmpty)
+        .map((r) => r.sourceId)
+        .toSet();
+    if (pullUsable) {
+      for (final c in locals) {
+        if (seen.contains(c.uid)) continue;
+        if (c.nativeSyncHash == null) continue; // 未推送过的本地联系人，不视为系统侧删除
+        if (rowUids.contains(c.uid)) continue;
+        await db.deleteContact(c.uid);
+        deleted++;
+      }
+    }
+
+    // 本地 → 系统：全量对账推送（按 SOURCE_ID 对齐；系统侧多余的删除，缺失的新增，变更的更新）
+    final latest = await db.getContacts();
+    final payload = <Map<String, Object?>>[
+      for (final c in latest)
+        {
+          'uid': c.uid,
+          'displayName': c.displayName,
+          'givenName': c.givenName,
+          'familyName': c.familyName,
+          'phones': [
+            for (final p in c.phones) {'value': p.value, 'type': p.type},
+          ],
+          'emails': [
+            for (final e in c.emails) {'value': e.value, 'type': e.type},
+          ],
+          'company': c.company,
+          'title': c.title,
+          'note': c.note,
+          'birthday': c.birthday?.toVCard4Date(),
+        },
+    ];
+    final idMap = await bridge.pushContacts(payload);
+    for (final c in latest) {
+      final pid = idMap[c.uid];
+      final hash = _localHash(c);
+      if (c.nativeSyncHash != hash || (pid != null && pid.isNotEmpty && c.nativeId != pid)) {
+        await db.updateContactNativeMeta(
+          c.uid,
+          nativeId: (pid != null && pid.isNotEmpty) ? pid : null,
+          nativeSyncHash: hash,
+        );
+        pushed++;
+      }
+      if (!c.bookIds.contains(AddressBook.systemDefaultId)) {
+        await db.addContactToBook(c.uid, AddressBook.systemDefaultId);
+      }
+    }
+    await bridge.ackContacts();
+    return _Counter(
+      pulled: pulled,
+      updated: updated,
+      pushed: pushed,
+      deleted: deleted,
+      skipped: skipped,
+    );
+  }
+
+  Contact _contactFromRow(SystemContactRow n) => Contact(
+        uid: 'sysacc_probe_${n.providerId}',
+        displayName: n.displayName,
+        givenName: n.givenName,
+        familyName: n.familyName,
+        phones: n.phones,
+        emails: n.emails,
+        company: n.company,
+        title: n.title,
+        note: n.note,
+        birthday: n.birthday,
+        createdAt: DateTime.now().toUtc(),
+        updatedAt: DateTime.now().toUtc(),
+      );
+
+  String _localHash(Contact c) => _hashContactFields(
+        displayName: c.displayName,
+        givenName: c.givenName,
+        familyName: c.familyName,
+        phones: c.phones,
+        emails: c.emails,
+        company: c.company,
+        title: c.title,
+        note: c.note,
+        birthday: c.birthday,
+      );
+
+  String _payloadHash(SystemContactRow n) => _hashContactFields(
+        displayName: n.displayName,
+        givenName: n.givenName,
+        familyName: n.familyName,
+        phones: n.phones,
+        emails: n.emails,
+        company: n.company,
+        title: n.title,
+        note: n.note,
+        birthday: n.birthday,
+      );
+
+  String _hashContactFields({
+    required String displayName,
+    required String givenName,
+    required String familyName,
+    required List<ContactValue> phones,
+    required List<ContactValue> emails,
+    required String company,
+    required String title,
+    required String note,
+    required ContactDate? birthday,
+  }) {
+    String norm(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final p = phones
+        .where((e) => e.value.trim().isNotEmpty)
+        .map((e) => '${e.type}:${e.value.trim()}')
+        .toList()
+      ..sort();
+    final em = emails
+        .where((e) => e.value.trim().isNotEmpty)
+        .map((e) => '${e.type}:${e.value.trim().toLowerCase()}')
+        .toList()
+      ..sort();
+    final raw = [
+      norm(displayName),
+      norm(givenName),
+      norm(familyName),
+      norm(company),
+      norm(title),
+      norm(note),
+      birthday?.toVCard4Date() ?? '',
+      p.join(','),
+      em.join(','),
+    ].join('|');
+    return sha256.convert(utf8.encode(raw)).toString();
+  }
+
+  // ---------------- 日程 ----------------
+
+  bool _isLocalEventToMirror(ScheduleItem i) {
+    if (i.kind != ItemKind.event) return false;
+    if (i.deleted) return false;
+    if (ContactScheduleSync.isGeneratedUid(i.uid)) return false;
+    if (i.uid.startsWith(kNativeImportUidPrefix)) return false;
+    if (i.calendarId == kNativeImportCalendarId) return false;
+    if ((i.startAt ?? i.effectiveStart) == null) return false;
+    return true;
+  }
+
+  Map<String, Object?> _eventPayload(ScheduleItem i) {
+    final allDay = i.allDay;
+    int? s;
+    int? e;
+    if (allDay) {
+      final sd = DateUtilsX.allDayDate((i.startAt ?? i.effectiveStart)!);
+      s = DateTime.utc(sd.year, sd.month, sd.day).millisecondsSinceEpoch;
+      final ed = DateUtilsX.allDayEndExclusive(i);
+      e = DateTime.utc(ed.year, ed.month, ed.day).millisecondsSinceEpoch;
+    } else {
+      final st = (i.startAt ?? i.effectiveStart)!.toUtc();
+      s = st.millisecondsSinceEpoch;
+      final rawEnd = i.endAt?.toUtc().millisecondsSinceEpoch;
+      e = (rawEnd == null || rawEnd <= s) ? s + 3600000 : rawEnd;
+    }
+    return {
+      'uid': i.uid,
+      'title': i.title,
+      'description': i.description,
+      'location': i.location,
+      'startMs': s,
+      'endMs': e,
+      'allDay': allDay,
+      'rrule': i.rrule ?? '',
+      'hash': _eventHash(
+        title: i.title,
+        description: i.description,
+        location: i.location,
+        startMs: s,
+        endMs: e,
+        allDay: allDay,
+        rrule: i.rrule ?? '',
+      ),
+    };
+  }
+
+  String _itemHash(ScheduleItem i) {
+    final p = _eventPayload(i);
+    return p['hash'] as String;
+  }
+
+  String _eventRowHash(SystemEventRow r) => _eventHash(
+        title: r.title,
+        description: r.description,
+        location: r.location,
+        startMs: r.startMs ?? 0,
+        endMs: r.endMs ?? 0,
+        allDay: r.allDay,
+        rrule: r.rrule,
+      );
+
+  String _eventHash({
+    required String title,
+    required String description,
+    required String location,
+    required int startMs,
+    required int endMs,
+    required bool allDay,
+    required String rrule,
+  }) {
+    final raw = [
+      normalizeTitle(title),
+      description.trim(),
+      location.trim(),
+      startMs.toString(),
+      endMs.toString(),
+      allDay ? '1' : '0',
+      rrule.trim().toUpperCase(),
+    ].join('|');
+    return sha256.convert(utf8.encode(raw)).toString();
+  }
+
+  ScheduleItem _itemFromRow(SystemEventRow r, {required String uid, required String calendarId}) {
+    final now = DateTime.now().toUtc();
+    final startMs = r.startMs!;
+    final endMs = r.endMs ?? startMs + 3600000;
+    return ScheduleItem(
+      uid: uid,
+      kind: ItemKind.event,
+      title: r.title.trim().isEmpty ? '未命名日程' : r.title.trim(),
+      description: r.description,
+      location: r.location,
+      calendarId: calendarId,
+      startAt: DateTime.fromMillisecondsSinceEpoch(startMs, isUtc: true),
+      endAt: DateTime.fromMillisecondsSinceEpoch(endMs <= startMs ? startMs + 86400000 : endMs, isUtc: true),
+      allDay: r.allDay,
+      rrule: r.rrule.trim().isEmpty ? null : r.rrule.trim(),
+      createdAt: now,
+      updatedAt: now,
+      alarmMinutes: const [15],
+    );
+  }
+
+  Future<_Counter> _syncCalendar() async {
+    const accountId = calendarStateAccountId;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    var pulled = 0, updated = 0, pushed = 0, deleted = 0, skipped = 0;
+
+    // 1) 拉取系统账号日历 → 合并到本地
+    final rows = await bridge.pullEvents();
+    final stBefore = await bridge.status();
+    final pullUsable = rows.isNotEmpty || stBefore.eventsCount == 0;
+    final states = await db.getSyncStates(accountId);
+    final stateMap = {for (final s in states) s['item_uid'] as String: s};
+    final seen = <String>{};
+
+    for (final r in rows) {
+      if (r.startMs == null) continue;
+      final uid = r.uid.trim().isNotEmpty ? r.uid.trim() : 'sysacc_event_${r.providerId}';
+      seen.add(uid);
+      final nativeHash = _eventRowHash(r);
+      final local = await db.getItemByUid(uid);
+      final state = stateMap[uid];
+      final lastHash = state?['local_hash'] as String?;
+
+      if (local == null || local.deleted) {
+        // 本地不存在：新建（系统侧新建，或本地删除后系统仍有 → 由本地删除优先，不复活）
+        if (local != null && local.deleted) {
+          skipped++;
+          continue;
+        }
+        if (state != null) {
+          // 曾经同步但本地已硬删除：以本地删除为准，推送阶段会删除系统侧
+          skipped++;
+          continue;
+        }
+        final created = _itemFromRow(r, uid: uid, calendarId: 'local_work');
+        await db.saveItem(created, bumpVersion: false);
+        await db.upsertSyncState({
+          'account_id': accountId,
+          'item_uid': uid,
+          'remote_href': 'system',
+          'local_hash': nativeHash,
+          'last_synced_at': nowMs,
+        });
+        pulled++;
+        continue;
+      }
+
+      final localHash = _itemHash(local);
+      if (localHash == nativeHash) {
+        if (lastHash != nativeHash) {
+          await db.upsertSyncState({
+            'account_id': accountId,
+            'item_uid': uid,
+            'remote_href': 'system',
+            'local_hash': nativeHash,
+            'last_synced_at': nowMs,
+          });
+        }
+        skipped++;
+        continue;
+      }
+      final localChanged = lastHash == null || localHash != lastHash;
+      final nativeChanged = lastHash == null || nativeHash != lastHash;
+      bool applyNative;
+      if (lastHash == null) {
+        // 未记录过同步快照（例如旧版本写入）：系统侧刚创建/变更的（dirty）以系统为准，否则保留本地
+        applyNative = r.dirty;
+      } else if (localChanged && nativeChanged) {
+        // 双方都改：系统侧有过未同步的编辑（dirty）以系统为准，否则本地优先（推回系统）
+        applyNative = r.dirty;
+      } else if (nativeChanged) {
+        applyNative = true;
+      } else {
+        applyNative = false;
+      }
+      if (applyNative) {
+        final merged = _itemFromRow(r, uid: uid, calendarId: local.calendarId).copyWith(
+          createdAt: local.createdAt,
+          alarmMinutes: local.alarmMinutes,
+        );
+        await db.saveItem(merged, bumpVersion: false);
+        await db.upsertSyncState({
+          'account_id': accountId,
+          'item_uid': uid,
+          'remote_href': 'system',
+          'local_hash': nativeHash,
+          'last_synced_at': nowMs,
+        });
+        updated++;
+      }
+    }
+
+    // 2) 系统侧删除传播：曾同步过的事件在本次拉取中缺失 → 本地软删除（拉取异常时跳过）
+    if (pullUsable) {
+      final latestStates = await db.getSyncStates(accountId);
+      for (final s in latestStates) {
+        final uid = s['item_uid'] as String? ?? '';
+        if (uid.isEmpty || seen.contains(uid)) continue;
+        final local = await db.getItemByUid(uid);
+        if (local == null) {
+          await db.deleteSyncState(accountId, uid);
+          continue;
+        }
+        if (local.deleted) continue;
+        if (!_isLocalEventToMirror(local)) continue;
+        await db.deleteItem(uid);
+        await db.deleteSyncState(accountId, uid);
+        deleted++;
+      }
+    }
+
+    // 3) 本地 → 系统：全量对账推送
+    final all = await db.getItems();
+    final toMirror = all.where(_isLocalEventToMirror).toList();
+    final payload = [for (final i in toMirror) _eventPayload(i)];
+    await bridge.pushEvents(payload);
+    final stateAfter = {
+      for (final s in await db.getSyncStates(accountId)) s['item_uid'] as String: s,
+    };
+    for (final i in toMirror) {
+      final h = _itemHash(i);
+      final prev = stateAfter[i.uid];
+      if (prev == null || prev['local_hash'] != h) {
+        await db.upsertSyncState({
+          'account_id': accountId,
+          'item_uid': i.uid,
+          'remote_href': 'system',
+          'local_hash': h,
+          'last_synced_at': nowMs,
+        });
+        pushed++;
+      }
+    }
+    await bridge.ackEvents();
+    return _Counter(pulled: pulled, updated: updated, pushed: pushed, deleted: deleted, skipped: skipped);
+  }
+
+  // ---------------- 只读导入系统其他日历 ----------------
+
+  Future<int> _importOtherCalendars() async {
+    final now = DateTime.now();
+    final from = now.subtract(const Duration(days: 30));
+    final to = now.add(const Duration(days: 365));
+    final rows = await bridge.pullOtherEvents(
+      fromMs: from.millisecondsSinceEpoch,
+      toMs: to.millisecondsSinceEpoch,
+    );
+    final calendar = await db.getCalendar(kNativeImportCalendarId);
+    if (calendar == null) {
+      await db.upsertCalendar({
+        'id': kNativeImportCalendarId,
+        'name': kNativeImportCalendarName,
+        'color_hex': kNativeImportCalendarColor,
+        'kind': 'event',
+        'source_type': 'native_import',
+        'visible': 1,
+        'sync_enabled': 1,
+        'sort_order': await db.nextCalendarSortOrder(),
+      });
+    }
+    final existingImported = await db.getItems(calendarIds: [kNativeImportCalendarId]);
+    final byUid = {for (final i in existingImported) i.uid: i};
+    if (rows.isEmpty) {
+      // 没有可导入数据（或读取失败）：不做删除，避免误清空
+      return 0;
+    }
+    final all = await db.getItems();
+    final otherFingerprints = {
+      for (final i in all)
+        if (i.calendarId != kNativeImportCalendarId && !i.uid.startsWith(kNativeImportUidPrefix))
+          itemFingerprint(i),
+    };
+    final seen = <String>{};
+    var changed = 0;
+    for (final r in rows) {
+      if (r.startMs == null) continue;
+      final uid = '$kNativeImportUidPrefix${r.providerId}';
+      seen.add(uid);
+      final item = _itemFromRow(r, uid: uid, calendarId: kNativeImportCalendarId);
+      if (otherFingerprints.contains(itemFingerprint(item))) continue;
+      final existing = byUid[uid];
+      if (existing == null) {
+        await db.saveItem(item, bumpVersion: false);
+        changed++;
+      } else if (_itemHash(existing) != _itemHash(item)) {
+        await db.saveItem(item.copyWith(createdAt: existing.createdAt), bumpVersion: false);
+        changed++;
+      }
+    }
+    for (final i in existingImported) {
+      if (!seen.contains(i.uid)) {
+        await db.deleteItem(i.uid, hard: true);
+        changed++;
+      }
+    }
+    return changed;
+  }
+}
+
+class _Counter {
+  final int pulled;
+  final int updated;
+  final int pushed;
+  final int deleted;
+  final int skipped;
+  const _Counter({
+    this.pulled = 0,
+    this.updated = 0,
+    this.pushed = 0,
+    this.deleted = 0,
+    this.skipped = 0,
+  });
+}

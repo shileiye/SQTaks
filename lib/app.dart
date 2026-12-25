@@ -83,6 +83,8 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       unawaited(ref.read(autoSyncSchedulerProvider).start());
       // 启动后静默检查更新：发现新版本时在左上角版本号后显示升级图标
       ref.read(updateControllerProvider.notifier).scheduleAutoCheck();
+      // v0.0.8：Android 系统账号监听（系统侧联系人/日历变更实时回写 + 离线补同步）
+      unawaited(ref.read(syncControllerProvider.notifier).startSystemAccountWatch());
     });
   }
 
@@ -110,13 +112,22 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
         AppView.calendar => switch (_calendarMode) {
             0 => DateUtilsX.addDays(_anchor, delta),
             1 => DateUtilsX.addDays(_anchor, 7 * delta),
-            2 => DateTime(_anchor.year, _anchor.month + delta, _anchor.day),
-            _ => DateTime(_anchor.year + delta, _anchor.month, _anchor.day),
+            2 => _addMonthsClamped(_anchor, delta),
+            _ => _addMonthsClamped(_anchor, 12 * delta),
           },
         AppView.timeline => _anchor,
         _ => DateUtilsX.addDays(_anchor, delta),
       };
     });
+  }
+
+  /// 按月/年切换时把日期钳制到目标月的最后一天（例如 1/31 → 2/28），避免溢出到下个月。
+  DateTime _addMonthsClamped(DateTime d, int deltaMonths) {
+    final total = d.year * 12 + (d.month - 1) + deltaMonths;
+    final year = total ~/ 12;
+    final month = total % 12 + 1;
+    final lastDay = DateTime(year, month + 1, 0).day;
+    return DateTime(year, month, d.day > lastDay ? lastDay : d.day);
   }
 
   Future<void> _openEditor({ScheduleItem? item, DateTime? date, ItemKind kind = ItemKind.event}) async {
@@ -270,6 +281,23 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
           )
         : null;
 
+    // 移动端日历支持左右滑动切换上一周期 / 下一周期（横向位移主导时才触发，避免影响纵向滚动）
+    Widget content = body;
+    if (view == AppView.calendar && compact) {
+      content = GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragEnd: (details) {
+          final v = details.primaryVelocity ?? 0;
+          if (v <= -220) {
+            _shift(1);
+          } else if (v >= 220) {
+            _shift(-1);
+          }
+        },
+        child: body,
+      );
+    }
+
     return AdaptiveScaffold(
       view: view,
       onViewChanged: (v) => ref.read(appViewProvider.notifier).state = v,
@@ -288,9 +316,10 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       onToday: () => setState(() => _anchor = DateTime.now()),
       onPrev: () => _shift(-1),
       onNext: () => _shift(1),
+      onDatePicked: (d) => setState(() => _anchor = d),
       searchQuery: _query,
       onSearchChanged: (q) => setState(() => _query = q),
-      child: body,
+      child: content,
     );
   }
 }
