@@ -89,29 +89,49 @@ class SyncHub {
   }
 
   Future<SyncHubReport> _withLock(Future<SyncHubReport> Function() body) async {
-    RandomAccessFile? raf;
+    File? lockFile;
     try {
       final dir = await getApplicationSupportDirectory();
-      final file = File('${dir.path}/sqtaks_sync.lock');
-      raf = await file.open(mode: FileMode.append);
-      await raf.lock(FileLock.blockingExclusive);
+      final candidate = File('${dir.path}/sqtaks_sync.lock');
+      final deadline = DateTime.now().add(const Duration(seconds: 180));
+      var acquired = false;
+      while (!acquired) {
+        try {
+          // O_CREAT|O_EXCL 原子创建锁文件：跨 isolate / 跨进程均有效（fcntl 文件锁在同进程内不互斥）
+          await candidate.create(exclusive: true);
+          acquired = true;
+          lockFile = candidate;
+        } on FileSystemException {
+          // 崩溃遗留的陈旧锁：超过 3 分钟自动清理
+          try {
+            final stat = await candidate.stat();
+            if (DateTime.now().difference(stat.modified) > const Duration(minutes: 3)) {
+              await candidate.delete();
+              continue;
+            }
+          } catch (_) {
+            continue;
+          }
+          if (DateTime.now().isAfter(deadline)) {
+            debugPrint('SyncHub lock wait timeout, running unlocked');
+            lockFile = null;
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+        }
+      }
     } catch (e) {
       // 锁不可用（测试环境无 path_provider、文件系统异常等）时降级为直接执行
-      try {
-        await raf?.close();
-      } catch (_) {}
-      raf = null;
+      lockFile = null;
       debugPrint('SyncHub lock unavailable, running unlocked: $e');
     }
+    final lock = lockFile;
     try {
       return await body();
     } finally {
-      if (raf != null) {
+      if (lock != null) {
         try {
-          await raf.unlock();
-        } catch (_) {}
-        try {
-          await raf.close();
+          await lock.delete();
         } catch (_) {}
       }
     }
