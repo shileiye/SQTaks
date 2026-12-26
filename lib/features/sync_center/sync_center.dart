@@ -10,12 +10,14 @@ import '../../core/platform/native_contacts.dart';
 import '../../core/platform/system_account.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/sync/sync_engine.dart';
+import '../../core/sync/sync_source_share.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/common.dart';
 import '../../shared/widgets/sync_status.dart';
 import '../calendars/calendar_lists_dialog.dart';
 import '../contacts/address_books_dialog.dart';
 import 'account_repair_dialog.dart';
+import 'sync_source_qr.dart';
 
 class SyncCenterView extends ConsumerWidget {
   const SyncCenterView({super.key});
@@ -105,6 +107,7 @@ class SyncCenterView extends ConsumerWidget {
               syncing: sync.running,
               onSync: () => ref.read(syncControllerProvider.notifier).syncOne(acc),
               onRename: () => _renameAccount(context, ref, acc),
+              onQr: () => showSyncSourceQrDialog(context, ref, acc),
               onToggleBook: (book, enabled) => _toggleBook(context, ref, acc, book, enabled),
               onDelete: () async {
                 final id = acc['id'] as String;
@@ -785,6 +788,7 @@ class _AccountCard extends StatelessWidget {
   final bool syncing;
   final VoidCallback onSync;
   final VoidCallback onRename;
+  final VoidCallback onQr;
   final void Function(Map<String, Object?> book, bool enabled) onToggleBook;
   final VoidCallback onDelete;
   const _AccountCard({
@@ -796,6 +800,7 @@ class _AccountCard extends StatelessWidget {
     required this.syncing,
     required this.onSync,
     required this.onRename,
+    required this.onQr,
     required this.onToggleBook,
     required this.onDelete,
   });
@@ -901,6 +906,8 @@ class _AccountCard extends StatelessWidget {
                   icon: Icon(Icons.more_vert, color: c.textSub),
                   onSelected: (v) {
                     switch (v) {
+                      case 'qr':
+                        onQr();
                       case 'rename':
                         onRename();
                       case 'sync':
@@ -910,6 +917,9 @@ class _AccountCard extends StatelessWidget {
                     }
                   },
                   itemBuilder: (_) => [
+                    if (protocol != 'native')
+                      const PopupMenuItem(
+                          value: 'qr', child: Text('二维码与分享', style: TextStyle(fontSize: 13))),
                     const PopupMenuItem(
                         value: 'rename', child: Text('编辑名称', style: TextStyle(fontSize: 13))),
                     const PopupMenuItem(
@@ -920,6 +930,14 @@ class _AccountCard extends StatelessWidget {
                   ],
                 ),
               ] else ...[
+                if (protocol != 'native')
+                  IconButton(
+                    key: Key('account-qr-${account['id']}'),
+                    onPressed: onQr,
+                    tooltip: '二维码与分享',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.qr_code_2, size: 19, color: c.textSub),
+                  ),
                 IconButton(
                   key: Key('rename-account-${account['id']}'),
                   onPressed: onRename,
@@ -1087,109 +1105,282 @@ void _showAddDialog(BuildContext context, WidgetRef ref, String preset) async {
   final userCtrl = TextEditingController();
   final passCtrl = TextEditingController();
   bool allowSelfSigned = true;
+  SyncSourceShare? imported;
+  var importError = '';
+  var importing = false;
   final c = colorsOf(context);
 
   final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-              builder: (ctx, setState) => AlertDialog(
-            backgroundColor: c.surface,
-            title: Text(isNative
-                ? '启用系统日历双向同步'
-                : isSynology
-                    ? '添加 Synology Calendar'
-                    : isCardDav
-                        ? '添加群晖 CardDAV（通讯录）'
-                        : '添加同步账户'),
-            content: SizedBox(
-              width: 480,
-              child: SingleChildScrollView(
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: '显示名称')),
-                  const SizedBox(height: 10),
-                  if (!isNative) ...[
+      builder: (dialogCtx) => StatefulBuilder(
+              builder: (ctx, setState) {
+            void applyShare(SyncSourceShare s) {
+              setState(() {
+                imported = s;
+                importError = '';
+                importing = false;
+                nameCtrl.text = s.displayName;
+                hostCtrl.text = s.baseUrl;
+                userCtrl.text = s.username;
+                passCtrl.text = s.password;
+                allowSelfSigned = s.allowSelfSigned;
+              });
+            }
+
+            Future<void> applyToken(String token) async {
+              try {
+                final s = await SyncSourceShareCodec.decode(token);
+                if (!ctx.mounted) return;
+                applyShare(s);
+              } catch (e) {
+                if (!ctx.mounted) return;
+                setState(() {
+                  importing = false;
+                  importError = e is FormatException ? e.message : '导入失败：$e';
+                });
+              }
+            }
+
+            String importErrorText(Object e) =>
+                e is FormatException ? e.message : '识别失败：$e';
+
+            final effectiveProtocol = isNative
+                ? 'native'
+                : (imported?.protocol ??
+                    (isWebDav ? 'webdav' : (isCardDav ? 'carddav' : 'caldav')));
+            final effectiveCardDav = effectiveProtocol == 'carddav';
+            final effectiveSynology = imported != null
+                ? imported!.provider == 'synology'
+                : (isSynology || isCardDav);
+            return AlertDialog(
+              backgroundColor: c.surface,
+              title: Text(isNative
+                  ? '启用系统日历双向同步'
+                  : isSynology
+                      ? '添加 Synology Calendar'
+                      : isCardDav
+                          ? '添加群晖 CardDAV（通讯录）'
+                          : '添加同步账户'),
+              content: SizedBox(
+                width: 480,
+                child: SingleChildScrollView(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    if (!isNative) ...[
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: c.bg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: imported != null ? c.primary.withValues(alpha: 0.5) : c.divider),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(Icons.qr_code_2, size: 16, color: c.primary),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    imported == null
+                                        ? '快速导入同步源（扫码 / 上传二维码 / 粘贴加密字符串）'
+                                        : '已导入：${imported!.protocolLabel} · ${imported!.displayName}',
+                                    style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: imported == null ? c.textSub : c.primary),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                OutlinedButton.icon(
+                                  key: const Key('sync-import-string'),
+                                  onPressed: importing
+                                      ? null
+                                      : () async {
+                                          final token = await showSyncSourceTokenInputDialog(ctx);
+                                          if (token == null || token.trim().isEmpty) return;
+                                          setState(() {
+                                            importing = true;
+                                            importError = '';
+                                          });
+                                          await applyToken(token);
+                                        },
+                                  icon: const Icon(Icons.keyboard_alt_outlined, size: 15),
+                                  label: const Text('导入字符串', style: TextStyle(fontSize: 12)),
+                                  style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(0, 32),
+                                      padding: const EdgeInsets.symmetric(horizontal: 10)),
+                                ),
+                                OutlinedButton.icon(
+                                  key: const Key('sync-import-scan'),
+                                  onPressed: importing
+                                      ? null
+                                      : () async {
+                                          setState(() {
+                                            importing = true;
+                                            importError = '';
+                                          });
+                                          try {
+                                            final s = await scanSyncSourceShare(ctx);
+                                            if (!ctx.mounted) return;
+                                            if (s == null) {
+                                              setState(() => importing = false);
+                                            } else {
+                                              applyShare(s);
+                                            }
+                                          } catch (e) {
+                                            if (!ctx.mounted) return;
+                                            setState(() {
+                                              importing = false;
+                                              importError = importErrorText(e);
+                                            });
+                                          }
+                                        },
+                                  icon: const Icon(Icons.qr_code_scanner, size: 15),
+                                  label: const Text('扫码', style: TextStyle(fontSize: 12)),
+                                  style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(0, 32),
+                                      padding: const EdgeInsets.symmetric(horizontal: 10)),
+                                ),
+                                OutlinedButton.icon(
+                                  key: const Key('sync-import-upload'),
+                                  onPressed: importing
+                                      ? null
+                                      : () async {
+                                          setState(() {
+                                            importing = true;
+                                            importError = '';
+                                          });
+                                          try {
+                                            final s = await pickSyncSourceShareFromImage();
+                                            if (!ctx.mounted) return;
+                                            if (s == null) {
+                                              setState(() => importing = false);
+                                            } else {
+                                              applyShare(s);
+                                            }
+                                          } catch (e) {
+                                            if (!ctx.mounted) return;
+                                            setState(() {
+                                              importing = false;
+                                              importError = importErrorText(e);
+                                            });
+                                          }
+                                        },
+                                  icon: const Icon(Icons.image_outlined, size: 15),
+                                  label: const Text('上传二维码', style: TextStyle(fontSize: 12)),
+                                  style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(0, 32),
+                                      padding: const EdgeInsets.symmetric(horizontal: 10)),
+                                ),
+                              ],
+                            ),
+                            if (importError.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Text(importError, style: TextStyle(fontSize: 11, color: c.danger)),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     TextField(
-                        controller: hostCtrl,
-                        decoration: InputDecoration(
-                            labelText: isCardDav
-                                ? 'CardDAV 地址簿 URL'
-                                : isSynology
-                                    ? 'NAS 地址或完整 CalDAV URL'
-                                    : '服务器 URL',
-                            hintText: isCardDav
-                                ? 'https://nas.example.com:5001/carddav/用户/地址簿ID/'
-                                : isSynology
-                                    ? 'https://nas.example.com:5001/caldav/'
-                                    : 'https://...')),
+                        key: const Key('sync-add-name'),
+                        controller: nameCtrl,
+                        decoration: const InputDecoration(labelText: '显示名称')),
                     const SizedBox(height: 10),
-                    TextField(
-                        controller: userCtrl,
-                        decoration: const InputDecoration(labelText: '用户名（建议 ASCII）')),
-                    const SizedBox(height: 10),
-                    TextField(
-                        controller: passCtrl,
-                        obscureText: true,
-                        decoration: const InputDecoration(labelText: '密码 / 应用专用密码')),
-                    if (isSynology) ...[
-                      const SizedBox(height: 6),
+                    if (!isNative) ...[
+                      TextField(
+                          key: const Key('sync-add-host'),
+                          controller: hostCtrl,
+                          decoration: InputDecoration(
+                              labelText: effectiveCardDav
+                                  ? 'CardDAV 地址簿 URL'
+                                  : effectiveSynology
+                                      ? 'NAS 地址或完整 CalDAV URL'
+                                      : '服务器 URL',
+                              hintText: effectiveCardDav
+                                  ? 'https://nas.example.com:5001/carddav/用户/地址簿ID/'
+                                  : effectiveSynology
+                                      ? 'https://nas.example.com:5001/caldav/'
+                                      : 'https://...')),
+                      const SizedBox(height: 10),
+                      TextField(
+                          key: const Key('sync-add-user'),
+                          controller: userCtrl,
+                          decoration: const InputDecoration(labelText: '用户名（建议 ASCII）')),
+                      const SizedBox(height: 10),
+                      TextField(
+                          key: const Key('sync-add-pass'),
+                          controller: passCtrl,
+                          obscureText: true,
+                          decoration: const InputDecoration(labelText: '密码 / 应用专用密码')),
+                      if (effectiveSynology) ...[
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton.icon(
+                              onPressed: () {
+                                final h = hostCtrl.text.trim();
+                                final u = userCtrl.text.trim();
+                                if (h.isNotEmpty && u.isNotEmpty) {
+                                  hostCtrl.text = SyncEngine.guessSynologyCalDav(h, u);
+                                }
+                              },
+                              icon: const Icon(Icons.auto_fix_high, size: 16),
+                              label: const Text('推断群晖 CalDAV 地址（默认 5001，保留自定义端口）')),
+                        ),
+                      ],
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        value: allowSelfSigned,
+                        onChanged: (v) => setState(() => allowSelfSigned = v ?? true),
+                        title: Text('忽略证书校验（自签/内网证书）',
+                            style: TextStyle(fontSize: 12, color: c.text)),
+                      ),
                       Align(
                         alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                            onPressed: () {
-                              final h = hostCtrl.text.trim();
-                              final u = userCtrl.text.trim();
-                              if (h.isNotEmpty && u.isNotEmpty) {
-                                hostCtrl.text = SyncEngine.guessSynologyCalDav(h, u);
-                              }
-                            },
-                            icon: const Icon(Icons.auto_fix_high, size: 16),
-                            label: const Text('推断群晖 CalDAV 地址（默认 5001，保留自定义端口）')),
+                        child: Text(
+                            effectiveCardDav
+                                ? '提示：群晖 Contacts 仅支持 vCard 3.0；地址簿 URL 以套件设置中复制的 CardDAV 地址为准，不支持 QuickConnect。'
+                                : '提示：以套件设置 → CalDAV 账号中复制的 URL 为准；不支持 QuickConnect。',
+                            style: TextStyle(fontSize: 11, color: c.textSub)),
                       ),
-                    ],
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      value: allowSelfSigned,
-                      onChanged: (v) => setState(() => allowSelfSigned = v ?? true),
-                      title: Text('忽略证书校验（自签/内网证书）',
-                          style: TextStyle(fontSize: 12, color: c.text)),
-                    ),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                          isCardDav
-                              ? '提示：群晖 Contacts 仅支持 vCard 3.0；地址簿 URL 以套件设置中复制的 CardDAV 地址为准，不支持 QuickConnect。'
-                              : '提示：以套件设置 → CalDAV 账号中复制的 URL 为准；不支持 QuickConnect。',
-                          style: TextStyle(fontSize: 11, color: c.textSub)),
-                    ),
-                  ] else
-                    Text('将请求 ${NativeCalendarBridge.instance.platformLabel} 访问权限，并实现日程双向同步。',
-                        style: TextStyle(fontSize: 12, color: c.textSub)),
-                ]),
+                    ] else
+                      Text('将请求 ${NativeCalendarBridge.instance.platformLabel} 访问权限，并实现日程双向同步。',
+                          style: TextStyle(fontSize: 12, color: c.textSub)),
+                  ]),
+                ),
               ),
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存并同步')),
-            ],
-          )));
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+                FilledButton(
+                    key: const Key('sync-add-save'),
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('保存并同步')),
+              ],
+            );
+          }));
   if (ok != true) return;
   final id = const Uuid().v4();
-  final protocol = isNative
-      ? 'native'
-      : isWebDav
-          ? 'webdav'
-          : isCardDav
-              ? 'carddav'
-              : 'caldav';
+  final protocol = isNative ? 'native' : (imported?.protocol ?? (isWebDav ? 'webdav' : isCardDav ? 'carddav' : 'caldav'));
+  final provider = isNative ? 'native' : (imported?.provider ?? ((isSynology || isCardDav) ? 'synology' : 'generic'));
   final baseUrl = isNative ? '' : hostCtrl.text.trim();
-  final url = baseUrl.isEmpty && isSynology && userCtrl.text.isNotEmpty
+  final url = baseUrl.isEmpty && protocol == 'caldav' && provider == 'synology' && userCtrl.text.isNotEmpty
       ? SyncEngine.guessSynologyCalDav(hostCtrl.text, userCtrl.text)
       : baseUrl;
   final account = <String, Object?>{
     'id': id,
     'protocol': protocol,
-    'provider': isSynology || isCardDav ? 'synology' : isNative ? 'native' : 'generic',
+    'provider': provider,
     'display_name': nameCtrl.text.trim().isEmpty ? '同步账户' : nameCtrl.text.trim(),
     'base_url': url,
     'username': userCtrl.text.trim(),

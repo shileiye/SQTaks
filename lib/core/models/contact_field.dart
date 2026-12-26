@@ -59,22 +59,22 @@ class ContactField {
   /// vCard 原始值（结构化属性按各组件以 ';' 连接）。
   String get rawValue => components == null ? value : components!.join(';');
 
+  /// vCard ADR 七段：PO Box(0); 地址2/Ext(1); 地址/Street(2); 城市(3); 省份(4); 邮编(5); 国家(6)。
+  /// 展示顺序：国家 省份 城市 地址 地址2（邮编），忽略备用的 PO Box。
+  String get addressBody {
+    final p = components ?? const <String>[];
+    String at(int i) => i >= 0 && i < p.length ? p[i].trim() : '';
+    final parts = [at(6), at(4), at(3), at(2), at(1)].where((s) => s.isNotEmpty).toList();
+    final postal = at(5);
+    final body = parts.join(' ');
+    if (postal.isEmpty) return body;
+    return body.isEmpty ? '（$postal）' : '$body（$postal）';
+  }
+
   /// 用于界面展示的可读值。
   String get displayValue {
     if (components == null || components!.isEmpty) return value.trim();
-    if (key == 'ADR' || key == 'ADDRESS') {
-      // vCard ADR 七段：PO Box; Ext; Street; Locality; Region; Postal; Country
-      const labels = ['信箱', '门牌/扩展', '街道', '城市', '省/州', '邮编', '国家'];
-      final parts = components!;
-      final out = <String>[];
-      for (var i = 0; i < parts.length && i < labels.length; i++) {
-        final v = parts[i].trim();
-        if (v.isEmpty) continue;
-        // 街道之后连续的地址段直接拼接为一行，便于阅读
-        out.add(i >= 2 ? v : '${labels[i]}：$v');
-      }
-      if (out.isNotEmpty) return out.join(' ');
-    }
+    if (key == 'ADR' || key == 'ADDRESS') return addressBody;
     return components!.where((s) => s.trim().isNotEmpty).join(' · ');
   }
 

@@ -9,6 +9,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/update/app_version.dart';
 import '../../core/update/update_controller.dart';
 import '../calendars/calendar_lists_dialog.dart';
+import '../contacts/contact_type_mapping_dialog.dart';
 import 'update_section.dart';
 
 class SettingsView extends ConsumerWidget {
@@ -105,6 +106,28 @@ class SettingsView extends ConsumerWidget {
                   c: c,
                   onChanged: (v) => _toggleDesktop(context, ref, 'background_service', v)),
           ]),
+        _Section(title: '联系人', c: c, children: [
+          Row(children: [
+            Expanded(
+                child: Text('字段类型映射管理（如 home → 住宅、blog → 博客）；下拉选项与详情统一使用显示文字',
+                    style: TextStyle(fontSize: 12, color: c.textSub))),
+            OutlinedButton(
+              key: const Key('open-contact-type-mapping'),
+              onPressed: () async {
+                final result = await showContactTypeMappingDialog(context);
+                if (result == null) return;
+                await ref
+                    .read(itemActionsProvider)
+                    .updateSetting('contact_type_mappings', result.encode());
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('已保存联系人字段类型映射')));
+                }
+              },
+              child: const Text('管理映射'),
+            ),
+          ]),
+        ]),
         _Section(title: '通知与锁屏', c: c, children: [
           _SwitchRow(title: '启用定时通知', subtitle: '按条目提醒时间在后台准点触发',
               value: settings['notifications_enabled'] != '0', c: c,

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/app_database.dart';
 import '../models/contact.dart';
+import '../models/contact_type_mapping.dart';
 import '../models/schedule_item.dart';
 
 /// 只读数据 Provider：业务数据与配置统一从 SQLite 读取，由 syncRevisionProvider 驱动刷新。
@@ -74,6 +75,12 @@ final visibleContactsProvider = Provider<List<Contact>>((ref) {
       .map((b) => b['id'] as String)
       .toSet();
   return contacts.where((c) => c.bookIds.isEmpty || c.bookIds.any(enabled.contains)).toList();
+});
+
+/// 联系人字段类型映射（原始值 → 显示文字），设置项变更后自动刷新。
+final contactTypeMappingsProvider = FutureProvider<ContactTypeMappings>((ref) async {
+  final raw = await AppDatabase.instance.getSetting('contact_type_mappings', '');
+  return ContactTypeMappings.decode(raw);
 });
 
 final syncAccountsProvider = FutureProvider<List<Map<String, Object?>>>((ref) async {

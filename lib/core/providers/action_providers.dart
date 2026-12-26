@@ -65,6 +65,9 @@ class ItemActions {
     ref.invalidate(themeIdProvider);
     ref.invalidate(themeModeProvider);
     ref.invalidate(weekStartProvider);
+    if (key == 'contact_type_mappings') {
+      ref.invalidate(contactTypeMappingsProvider);
+    }
     if (key == 'notifications_enabled' && value == '1') {
       await NotificationService.instance.scheduleUpcomingAlarms();
     }

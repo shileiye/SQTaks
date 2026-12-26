@@ -249,7 +249,7 @@ END:VCARD''';
       await tester.enterText(find.byKey(const Key('contact-given-name-field')), '三');
       await tester.pump();
       final nameField = tester.widget<TextField>(find.byKey(const Key('contact-display-name-field')));
-      expect(nameField.controller!.text, '张 啊 三');
+      expect(nameField.controller!.text, '张啊三');
 
       await tester.enterText(find.byKey(const Key('contact-display-name-field')), '李四');
       await tester.pump();

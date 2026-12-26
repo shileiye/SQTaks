@@ -1,8 +1,11 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/models/contact.dart';
+import '../../core/models/contact_type_mapping.dart';
 import '../../core/platform/native_contacts.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/sync/sync_status.dart';
@@ -12,6 +15,40 @@ import 'address_books_dialog.dart';
 import 'contact_editor.dart';
 
 const _avatarPalette = ['#2563EB', '#16806A', '#C2790A', '#B45373', '#0E7490', '#6D4AC4', '#B45359', '#3B729F'];
+
+Uri contactPhoneUri(String raw) =>
+    Uri(scheme: 'tel', path: raw.replaceAll(RegExp(r'\s+'), ''));
+
+Uri contactEmailUri(String raw) => Uri(scheme: 'mailto', path: raw.trim());
+
+Uri? contactWebUri(String raw) {
+  var s = raw.trim();
+  if (s.isEmpty) return null;
+  if (!RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(s)) s = 'https://$s';
+  final u = Uri.tryParse(s);
+  if (u == null || (u.scheme != 'http' && u.scheme != 'https')) return null;
+  return u;
+}
+
+Future<void> openContactLink(BuildContext context, Uri uri) async {
+  var ok = false;
+  try {
+    ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+  } catch (_) {}
+  if (!ok && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('未找到可处理该链接的应用')));
+  }
+}
+
+Future<void> copyContactText(BuildContext context, String value) async {
+  final text = value.trim();
+  if (text.isEmpty) return;
+  await Clipboard.setData(ClipboardData(text: text));
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+    content: Text('已复制：${text.length > 30 ? '${text.substring(0, 30)}…' : text}'),
+  ));
+}
 
 Color _avatarColor(String uid) {
   var sum = 0;
@@ -1017,6 +1054,7 @@ class ContactDetailPanel extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = colorsOf(context);
+    final mappings = ref.watch(contactTypeMappingsProvider).value ?? ContactTypeMappings.defaults;
     final sub = [contact.company, contact.department, contact.title]
         .where((s) => s.isNotEmpty)
         .join(' · ');
@@ -1158,7 +1196,7 @@ class ContactDetailPanel extends ConsumerWidget {
           ),
         ),
         const SizedBox(height: 16),
-        _buildDynamicInfoCard(contact, c),
+        _buildDynamicInfoCard(context, contact, c, mappings),
         const SizedBox(height: 16),
         Text('同步到日程', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
         const SizedBox(height: 4),
@@ -1271,7 +1309,8 @@ class ContactDetailPanel extends ConsumerWidget {
   }
 
   /// 按分组展示三方来源的全部动态字段，不遗漏任意 vCard / 系统通讯录扩展。
-  Widget _buildDynamicInfoCard(Contact contact, ScheduleColors c) {
+  Widget _buildDynamicInfoCard(
+      BuildContext context, Contact contact, ScheduleColors c, ContactTypeMappings mappings) {
     final rows = <Widget>[];
     void section(String title, IconData icon, List<Widget> items) {
       if (items.isEmpty) return;
@@ -1292,47 +1331,90 @@ class ContactDetailPanel extends ConsumerWidget {
       for (final p in contact.phones)
         _InfoRow(
           icon: Icons.phone_outlined,
-          label: _valueLabel(p),
+          label: mappings.valueLabel(p),
           value: p.value,
           c: c,
+          actionIcon: Icons.call_outlined,
+          onTap: () => openContactLink(context, contactPhoneUri(p.value)),
         ),
     ]);
     section('邮箱', Icons.mail_outline, [
       for (final e in contact.emails)
         _InfoRow(
           icon: Icons.mail_outline,
-          label: _valueLabel(e),
+          label: mappings.valueLabel(e),
           value: e.value,
           c: c,
+          actionIcon: Icons.open_in_new,
+          onTap: () => openContactLink(context, contactEmailUri(e.value)),
         ),
     ]);
     section('地址', Icons.location_on_outlined, [
       for (final f in contact.addresses)
-        _InfoRow(
-          icon: Icons.location_on_outlined,
-          label: _fieldTag('地址', f),
-          value: f.displayValue,
-          c: c,
-        ),
+        Builder(builder: (context) {
+          final line = mappings.addressLine(f);
+          return _InfoRow(
+            icon: Icons.location_on_outlined,
+            label: '',
+            value: line,
+            c: c,
+            actionIcon: Icons.copy_outlined,
+            onTap: () => copyContactText(context, line),
+          );
+        }),
     ]);
     section('网址', Icons.link_outlined, [
       for (final f in contact.urls)
-        _InfoRow(icon: Icons.link_outlined, label: _fieldTag('网址', f), value: f.displayValue, c: c),
+        _InfoRow(
+          icon: Icons.link_outlined,
+          label: mappings.fieldCategory(f),
+          value: f.displayValue,
+          c: c,
+          actionIcon: Icons.open_in_new,
+          onTap: () {
+            final uri = contactWebUri(f.displayValue);
+            if (uri != null) {
+              openContactLink(context, uri);
+            } else {
+              copyContactText(context, f.displayValue);
+            }
+          },
+        ),
     ]);
     section('社交工具', Icons.chat_bubble_outline, [
       for (final f in contact.socials)
-        _InfoRow(icon: Icons.chat_bubble_outline, label: _fieldTag('社交', f), value: f.displayValue, c: c),
+        _InfoRow(
+          icon: Icons.chat_bubble_outline,
+          label: mappings.fieldCategory(f),
+          value: f.displayValue,
+          c: c,
+          actionIcon: Icons.copy_outlined,
+          onTap: () => copyContactText(context, f.displayValue),
+        ),
     ]);
     section('其它字段', Icons.tune_outlined, [
       for (final f in contact.customFields)
-        _InfoRow(
-          icon: Icons.tune_outlined,
-          label: _fieldTag(_keyLabel(f.key), f),
-          value: f.displayValue,
-          c: c,
-        ),
+        Builder(builder: (context) {
+          final catRaw = mappings.categoryRaw(f);
+          final label = catRaw.isNotEmpty ? mappings.label(catRaw) : _keyLabel(f.key);
+          return _InfoRow(
+            icon: Icons.tune_outlined,
+            label: label,
+            value: f.displayValue,
+            c: c,
+            actionIcon: Icons.copy_outlined,
+            onTap: () => copyContactText(context, f.displayValue),
+          );
+        }),
       if (contact.note.isNotEmpty)
-        _InfoRow(icon: Icons.notes_outlined, label: '备注', value: contact.note, c: c),
+        _InfoRow(
+          icon: Icons.notes_outlined,
+          label: '备注',
+          value: contact.note,
+          c: c,
+          actionIcon: Icons.copy_outlined,
+          onTap: () => copyContactText(context, contact.note),
+        ),
     ]);
     if (rows.isEmpty) {
       return _InfoCard(
@@ -1349,24 +1431,6 @@ class ContactDetailPanel extends ConsumerWidget {
     return _InfoCard(c: c, children: rows);
   }
 
-  static String _withSubLabel(String base, String? sub) {
-    final s = (sub ?? '').trim();
-    return s.isEmpty ? base : '$base·$s';
-  }
-
-  static String _valueLabel(ContactValue v) {
-    final t = v.type.trim();
-    final l = (v.label ?? '').trim();
-    if (t == 'custom' || t.isEmpty) return l.isEmpty ? '自定义' : l;
-    return _withSubLabel(_typeLabel(t), l.isEmpty ? null : l);
-  }
-
-  static String _fieldTag(String base, ContactField f) {
-    var tag = (f.label ?? f.type ?? '').trim();
-    if (tag.isEmpty && f.key.startsWith('X-')) tag = f.key.substring(2).toLowerCase();
-    return tag.isEmpty ? base : '$base·$tag';
-  }
-
   static String _keyLabel(String key) => switch (key) {
         'ROLE' => '角色',
         'CATEGORIES' => '分类',
@@ -1377,15 +1441,6 @@ class ContactDetailPanel extends ConsumerWidget {
         'URL' => '网址',
         'ADR' => '地址',
         _ => key,
-      };
-
-  static String _typeLabel(String type) => switch (type) {
-        'cell' => '手机',
-        'work' => '工作',
-        'home' => '个人',
-        'fax' => '传真',
-        'custom' => '自定义',
-        _ => '其他',
       };
 }
 
@@ -1407,22 +1462,47 @@ class _InfoRow extends StatelessWidget {
   final String label;
   final String value;
   final ScheduleColors c;
-  const _InfoRow({required this.icon, required this.label, required this.value, required this.c});
+  final VoidCallback? onTap;
+  final IconData? actionIcon;
+  const _InfoRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.c,
+    this.onTap,
+    this.actionIcon,
+  });
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, size: 17, color: c.textSub),
-            const SizedBox(width: 10),
+  Widget build(BuildContext context) {
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 17, color: c.textSub),
+          const SizedBox(width: 10),
+          if (label.isNotEmpty) ...[
             SizedBox(
               width: 76,
               child: Text(label, maxLines: 2, style: TextStyle(fontSize: 10, color: c.textSub)),
             ),
-            Expanded(child: SelectableText(value, style: TextStyle(fontSize: 13, color: c.text))),
-          ],
-        ),
-      );
+            const SizedBox(width: 6),
+          ] else
+            const SizedBox(width: 4),
+          Expanded(child: Text(value, style: TextStyle(fontSize: 13, color: c.text))),
+          if (actionIcon != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Icon(actionIcon, size: 15, color: c.textSub.withValues(alpha: 0.75)),
+            ),
+        ],
+      ),
+    );
+    if (onTap == null) return row;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(onTap: onTap, child: row),
+    );
+  }
 }

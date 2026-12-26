@@ -459,3 +459,15 @@ Uint8List? decodeAvatarBytes(String avatar) {
     return null;
   }
 }
+
+final _cjkNamePart = RegExp(r'^[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF·•]+$');
+
+/// 根据姓氏 / 中间名 / 名字拼出全名：中文姓名不加空格，英文或其他语言保留空格。
+String composeContactFullName(String family, String middle, String given) {
+  final parts = [family.trim(), middle.trim(), given.trim()]
+      .where((s) => s.isNotEmpty)
+      .toList();
+  if (parts.isEmpty) return '';
+  if (parts.every(_cjkNamePart.hasMatch)) return parts.join('');
+  return parts.join(' ');
+}

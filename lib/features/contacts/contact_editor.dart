@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/address_book.dart';
 import '../../core/models/contact.dart';
+import '../../core/models/contact_type_mapping.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/common.dart';
@@ -24,6 +25,7 @@ Future<bool?> showContactEditorDialog(BuildContext context, {Contact? contact}) 
 const _kPhoneTypeOptions = ['cell', 'work', 'home', 'custom'];
 const _kEmailTypeOptions = ['home', 'work', 'other', 'custom'];
 const _kSocialPresets = ['qq', 'skype', 'wechat', 'telegram', 'whatsapp', 'other'];
+const _kUrlPresets = ['profile', 'blog', 'home', 'work', 'other'];
 
 class _ValueRow {
   final TextEditingController value;
@@ -65,7 +67,7 @@ class _DynamicRow {
 
   _DynamicRow(ContactField f)
       : base = f,
-        type = f.type ?? '',
+        type = (f.isAddress && (f.type ?? '').trim().isEmpty) ? 'home' : (f.type ?? ''),
         originalType = f.type ?? '',
         keyCtrl = TextEditingController(text: f.key),
         label = TextEditingController(text: f.label ?? ''),
@@ -256,11 +258,9 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
 
   /// 填写姓氏/中间名/名字时自动拼出全名；只改全名时不反向联动。
   void _autoComposeName() {
-    final parts = [_family.text.trim(), _middle.text.trim(), _given.text.trim()]
-        .where((s) => s.isNotEmpty)
-        .toList();
-    if (parts.isEmpty) return;
-    _name.text = parts.join(' ');
+    final full = composeContactFullName(_family.text, _middle.text, _given.text);
+    if (full.isEmpty) return;
+    _name.text = full;
   }
 
   Future<void> _pickAvatar() async {
@@ -869,15 +869,9 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
 
   Widget _valueRow(List<_ValueRow> rows, int index, {required bool isPhone}) {
     final c = colorsOf(context);
+    final mappings = ref.watch(contactTypeMappingsProvider).value ?? ContactTypeMappings.defaults;
     final row = rows[index];
     final types = isPhone ? _kPhoneTypeOptions : _kEmailTypeOptions;
-    const labels = {
-      'cell': '手机',
-      'work': '工作',
-      'home': '个人',
-      'other': '其他',
-      'custom': '自定义',
-    };
     final selected = types.contains(row.type) ? row.type : 'custom';
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -895,7 +889,7 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
                   contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 10)),
               items: [
                 for (final t in types)
-                  DropdownMenuItem(value: t, child: Text(labels[t] ?? t)),
+                  DropdownMenuItem(value: t, child: Text(mappings.label(t))),
               ],
               onChanged: (v) => setState(() {
                 row.type = v ?? types.first;
@@ -948,9 +942,12 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
 
   Widget _addressRow(_DynamicRow row, int index) {
     final c = colorsOf(context);
+    final mappings = ref.watch(contactTypeMappingsProvider).value ?? ContactTypeMappings.defaults;
     const addrTypes = ['home', 'work', 'other', 'custom'];
-    const typeLabels = {'home': '住宅', 'work': '工作', 'other': '其它', 'custom': '自定义'};
-    const partLabels = ['信箱', '门牌/扩展', '街道', '城市', '省/州', '邮编', '国家'];
+    // 编辑/新增顺序：类型（下拉）→ 国家、省份、城市、地址、地址2、邮编
+    const order = [6, 4, 3, 2, 1, 5];
+    const partLabels = {6: '国家', 4: '省份', 3: '城市', 2: '地址', 1: '地址2', 5: '邮编'};
+    final selected = addrTypes.contains(row.type) ? row.type : 'custom';
     return Container(
       key: Key('contact-adr-row-$index'),
       margin: const EdgeInsets.only(bottom: 8),
@@ -966,26 +963,34 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
           Row(
             children: [
               SizedBox(
-                width: 92,
+                width: 100,
                 child: DropdownButtonFormField<String>(
-                  initialValue: addrTypes.contains(row.type) ? row.type : 'home',
+                  key: Key('contact-adr-type-$index'),
+                  initialValue: selected,
                   isExpanded: true,
                   style: TextStyle(fontSize: 11, color: c.text),
                   decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
                   items: [
-                    for (final t in addrTypes) DropdownMenuItem(value: t, child: Text(typeLabels[t] ?? t)),
+                    for (final t in addrTypes) DropdownMenuItem(value: t, child: Text(mappings.label(t))),
                   ],
-                  onChanged: (v) => setState(() => row.type = v ?? 'home'),
+                  onChanged: (v) => setState(() {
+                    row.type = v ?? 'home';
+                    if (row.type != 'custom') row.label.clear();
+                  }),
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  controller: row.label,
-                  style: TextStyle(fontSize: 12, color: c.text),
-                  decoration: const InputDecoration(isDense: true, hintText: '标签（可选，如：公司）'),
+              if (selected == 'custom' || row.label.text.trim().isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    key: Key('contact-adr-label-$index'),
+                    controller: row.label,
+                    style: TextStyle(fontSize: 12, color: c.text),
+                    decoration: const InputDecoration(isDense: true, hintText: '自定义分类'),
+                  ),
                 ),
-              ),
+              ] else
+                const Spacer(),
               IconButton(
                 tooltip: '移除地址',
                 onPressed: () => setState(() {
@@ -1001,10 +1006,11 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
             spacing: 6,
             runSpacing: 6,
             children: [
-              for (var i = 0; i < (row.parts?.length ?? 0); i++)
+              for (final i in order)
                 SizedBox(
-                  width: i >= 2 && i <= 4 ? 150 : 112,
+                  width: (i == 2 || i == 1) ? 184 : 120,
                   child: TextField(
+                    key: Key('contact-adr-$i-$index'),
                     controller: row.parts![i],
                     style: TextStyle(fontSize: 11, color: c.text),
                     decoration: InputDecoration(
@@ -1023,23 +1029,57 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
 
   Widget _simpleDynamicRow(_DynamicRow row, int index, String hint) {
     final c = colorsOf(context);
-    final keyPrefix = hint == '网址' ? 'contact-url' : 'contact-dynamic';
+    final mappings = ref.watch(contactTypeMappingsProvider).value ?? ContactTypeMappings.defaults;
+    final current = row.label.text.trim().toLowerCase();
+    final isPreset = _kUrlPresets.contains(current);
+    final selected = current.isEmpty ? 'other' : (isPreset ? current : 'custom');
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         children: [
           SizedBox(
-            width: 96,
-            child: TextField(
-              controller: row.label,
+            width: 100,
+            child: DropdownButtonFormField<String>(
+              key: Key('contact-url-type-$index'),
+              initialValue: selected,
+              isExpanded: true,
               style: TextStyle(fontSize: 11, color: c.text),
-              decoration: const InputDecoration(isDense: true, hintText: '标签', contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
+              decoration: const InputDecoration(
+                  isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
+              items: [
+                for (final t in [..._kUrlPresets, 'custom'])
+                  DropdownMenuItem(value: t, child: Text(mappings.label(t))),
+              ],
+              onChanged: (v) => setState(() {
+                final next = v ?? 'other';
+                if (next == 'custom') {
+                  row.label.text = '';
+                } else {
+                  row.label.text = next;
+                }
+              }),
             ),
           ),
+          if (selected == 'custom') ...[
+            const SizedBox(width: 6),
+            SizedBox(
+              width: 84,
+              child: TextField(
+                key: Key('contact-url-custom-$index'),
+                controller: row.label,
+                style: TextStyle(fontSize: 11, color: c.text),
+                decoration: const InputDecoration(
+                  isDense: true,
+                  hintText: '分类名',
+                  contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                ),
+              ),
+            ),
+          ],
           const SizedBox(width: 8),
           Expanded(
             child: TextField(
-              key: Key('$keyPrefix-value-$index'),
+              key: Key('contact-url-value-$index'),
               controller: row.value,
               style: TextStyle(fontSize: 13, color: c.text),
               decoration: InputDecoration(isDense: true, hintText: hint),
@@ -1060,6 +1100,7 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
 
   Widget _socialRow(_DynamicRow row, int index) {
     final c = colorsOf(context);
+    final mappings = ref.watch(contactTypeMappingsProvider).value ?? ContactTypeMappings.defaults;
     const protocols = [..._kSocialPresets, 'custom'];
     final current = row.type.trim().toLowerCase();
     final isPreset = _kSocialPresets.contains(current);
@@ -1080,7 +1121,7 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
                   contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
               items: [
                 for (final t in protocols)
-                  DropdownMenuItem(value: t, child: Text(t == 'custom' ? '自定义' : t)),
+                  DropdownMenuItem(value: t, child: Text(mappings.label(t))),
               ],
               onChanged: (v) => setState(() {
                 final next = v ?? 'other';

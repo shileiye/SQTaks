@@ -1,7 +1,7 @@
 name: magic_schedule
 description: "神奇日程管理 — 本地优先、跨端日程与任务管理器，支持 WebDAV/CalDAV 与系统原生日历双向同步。"
 publish_to: 'none'
-version: 0.1.3+5
+version: 0.1.4+6
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -49,6 +49,10 @@ dependencies:
   url_launcher: ^6.3.3
   file_selector: ^1.0.3
   image: ^4.3.0
+  qr: ^3.0.2
+  zxing2: ^0.2.4
+  cryptography: ^2.7.0
+  mobile_scanner: ^5.2.3
 
 dev_dependencies:
   flutter_test:
