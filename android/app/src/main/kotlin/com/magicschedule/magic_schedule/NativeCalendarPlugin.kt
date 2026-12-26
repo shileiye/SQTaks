@@ -195,19 +195,19 @@ class NativeCalendarPlugin(private val activity: FlutterActivity, messenger: Bin
                         }
                     }
                 }
-                val data = ContactFields.read(resolver, ContactsContract.Data.CONTACT_ID + " = ?", arrayOf(id.toString()))
+                val dyn = ContactFields.read(resolver, ContactsContract.Data.CONTACT_ID + " = ?", arrayOf(id.toString()))
                 out.add(mapOf(
                     "id" to id.toString(),
                     "displayName" to (displayName.ifEmpty { listOf(family, given).filter { it.isNotEmpty() }.joinToString("") }),
                     "givenName" to given,
                     "familyName" to family,
-                    "nickname" to data.nickname,
+                    "nickname" to dyn.nickname,
                     "phones" to phones,
                     "emails" to emails,
                     "company" to company,
-                    "department" to data.department,
+                    "department" to dyn.department,
                     "title" to title,
-                    "extraFields" to data.extraFields,
+                    "extraFields" to dyn.extraFields,
                     "note" to note,
                     "birthday" to birthday,
                     "updatedAt" to updatedAt
