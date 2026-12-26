@@ -77,15 +77,45 @@ bool contactMatches(Contact a, Contact b) {
 /// 两个联系人在同步字段上是否完全一致（不含同步开关与本地元数据）。
 bool sameContactContent(Contact a, Contact b) {
   if (a.displayName != b.displayName) return false;
-  if (a.company != b.company || a.title != b.title || a.note != b.note) return false;
+  if (a.givenName != b.givenName || a.familyName != b.familyName) return false;
+  if (a.nickname != b.nickname) return false;
+  if (a.company != b.company || a.department != b.department || a.title != b.title) return false;
+  if (a.address != b.address || a.note != b.note) return false;
   if ((a.birthday?.toIso() ?? '') != (b.birthday?.toIso() ?? '')) return false;
+  if (a.events.length != b.events.length) return false;
+  for (var i = 0; i < a.events.length; i++) {
+    if (a.events[i].label != b.events[i].label ||
+        a.events[i].date.toIso() != b.events[i].date.toIso()) {
+      return false;
+    }
+  }
+  if (!_sameFields(a.extraFields, b.extraFields)) return false;
   return _sameValues(a.phones, b.phones) && _sameValues(a.emails, b.emails);
 }
 
 bool _sameValues(List<ContactValue> a, List<ContactValue> b) {
-  final sa = a.where((e) => e.value.trim().isNotEmpty).map((e) => '${e.type}:${e.value.trim()}').toSet();
-  final sb = b.where((e) => e.value.trim().isNotEmpty).map((e) => '${e.type}:${e.value.trim()}').toSet();
+  final sa = a
+      .where((e) => e.value.trim().isNotEmpty)
+      .map((e) => '${e.type}|${e.value.trim()}|${e.label ?? ''}|${_paramsKey(e.params)}')
+      .toSet();
+  final sb = b
+      .where((e) => e.value.trim().isNotEmpty)
+      .map((e) => '${e.type}|${e.value.trim()}|${e.label ?? ''}|${_paramsKey(e.params)}')
+      .toSet();
   return sa.length == sb.length && sa.containsAll(sb);
+}
+
+bool _sameFields(List<ContactField> a, List<ContactField> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i].fingerprint != b[i].fingerprint) return false;
+  }
+  return true;
+}
+
+String _paramsKey(Map<String, String> params) {
+  final entries = params.entries.map((e) => '${e.key}=${e.value}').toList()..sort();
+  return entries.join('&');
 }
 
 bool _phonesOverlap(Set<String> a, Set<String> b) {

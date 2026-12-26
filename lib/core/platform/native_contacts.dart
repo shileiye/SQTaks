@@ -11,10 +11,15 @@ class NativeContactPayload {
   final String displayName;
   final String givenName;
   final String familyName;
+  final String nickname;
   final List<ContactValue> phones;
   final List<ContactValue> emails;
   final String company;
+  /// 部门（Android Organization.DEPARTMENT）
+  final String department;
   final String title;
+  /// 地址 / 网址 / 社交工具 / 其它本机联系人动态字段
+  final List<ContactField> extraFields;
   final String note;
   final ContactDate? birthday;
   final int? updatedAt;
@@ -24,10 +29,13 @@ class NativeContactPayload {
     required this.displayName,
     this.givenName = '',
     this.familyName = '',
+    this.nickname = '',
     this.phones = const [],
     this.emails = const [],
     this.company = '',
+    this.department = '',
     this.title = '',
+    this.extraFields = const [],
     this.note = '',
     this.birthday,
     this.updatedAt,
@@ -47,15 +55,36 @@ class NativeContactPayload {
     }
 
     final birthdayRaw = raw['birthday']?.toString();
+    final extra = <ContactField>[];
+    if (raw['extraFields'] is List) {
+      for (final item in raw['extraFields'] as List) {
+        if (item is! Map) continue;
+        final key = ContactField.normalizeKey(item['key']?.toString() ?? '');
+        if (key.isEmpty) continue;
+        final comps = (item['components'] as List?)
+            ?.map((e) => e?.toString() ?? '')
+            .toList();
+        extra.add(ContactField(
+          key: key,
+          value: item['value']?.toString() ?? '',
+          components: comps,
+          type: item['type']?.toString(),
+          label: item['label']?.toString(),
+        ));
+      }
+    }
     return NativeContactPayload(
       id: raw['id']?.toString() ?? '',
       displayName: raw['displayName']?.toString() ?? '',
       givenName: raw['givenName']?.toString() ?? '',
       familyName: raw['familyName']?.toString() ?? '',
+      nickname: raw['nickname']?.toString() ?? '',
       phones: values(raw['phones'], 'cell'),
       emails: values(raw['emails'], 'home'),
       company: raw['company']?.toString() ?? '',
+      department: raw['department']?.toString() ?? '',
       title: raw['title']?.toString() ?? '',
+      extraFields: extra,
       note: raw['note']?.toString() ?? '',
       birthday: ContactDate.parseVCard(birthdayRaw),
       updatedAt: (raw['updatedAt'] as num?)?.toInt(),
@@ -68,12 +97,16 @@ class NativeContactPayload {
         displayName: displayName,
         givenName: givenName,
         familyName: familyName,
+        nickname: nickname,
         phones: phones,
         emails: emails,
         company: company,
+        department: department,
         title: title,
+        address: extraFields.where((f) => f.isAddress).firstOrNull?.displayValue ?? '',
         note: note,
         birthday: birthday,
+        extraFields: extraFields,
         createdAt: DateTime.now().toUtc(),
         updatedAt: updatedAt == null
             ? DateTime.now().toUtc()
@@ -130,6 +163,7 @@ class NativeContactsBridge implements ContactsBridge {
         'displayName': contact.displayName,
         'givenName': contact.givenName,
         'familyName': contact.familyName,
+        'nickname': contact.nickname,
         'phones': [
           for (final p in contact.phones) {'value': p.value, 'type': p.type},
         ],
@@ -137,7 +171,19 @@ class NativeContactsBridge implements ContactsBridge {
           for (final e in contact.emails) {'value': e.value, 'type': e.type},
         ],
         'company': contact.company,
+        'department': contact.department,
         'title': contact.title,
+        'address': contact.address,
+        'extraFields': [
+          for (final f in contact.extraFields)
+            {
+              'key': f.key,
+              'value': f.rawValue,
+              if (f.components != null) 'components': f.components,
+              if (f.type != null && f.type!.isNotEmpty) 'type': f.type,
+              if (f.label != null && f.label!.isNotEmpty) 'label': f.label,
+            },
+        ],
         'note': contact.note,
         'birthday': contact.birthday?.toVCard4Date(),
       });

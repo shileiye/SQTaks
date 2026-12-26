@@ -581,13 +581,16 @@ object SystemAccountBridge {
             }
         }
         val company = c["company"]?.toString()?.trim() ?: ""
+        val department = c["department"]?.toString()?.trim() ?: ""
         val title = c["title"]?.toString()?.trim() ?: ""
-        if (company.isNotEmpty() || title.isNotEmpty()) {
+        if (company.isNotEmpty() || department.isNotEmpty() || title.isNotEmpty()) {
             insert(Organization.CONTENT_ITEM_TYPE) {
                 if (company.isNotEmpty()) put(Organization.COMPANY, company)
+                if (department.isNotEmpty()) put(Organization.DEPARTMENT, department)
                 if (title.isNotEmpty()) put(Organization.TITLE, title)
             }
         }
+        ContactFields.write(c) { mime, block -> insert(mime, block) }
         val note = c["note"]?.toString()?.trim() ?: ""
         if (note.isNotEmpty()) {
             insert(Note.CONTENT_ITEM_TYPE) { put(Note.NOTE, note) }
@@ -601,25 +604,7 @@ object SystemAccountBridge {
         }
     }
 
-    private fun contactHash(c: Map<String, Any?>): String {
-        fun norm(v: Any?): String = (v?.toString() ?: "").trim().replace(Regex("\\s+"), " ")
-        val phones = (c["phones"] as? List<*>)?.mapNotNull { raw ->
-            val m = raw as? Map<*, *> ?: return@mapNotNull null
-            val v = m["value"]?.toString()?.trim() ?: ""
-            if (v.isEmpty()) null else "${m["type"]}:$v"
-        }?.sorted()?.joinToString(",") ?: ""
-        val emails = (c["emails"] as? List<*>)?.mapNotNull { raw ->
-            val m = raw as? Map<*, *> ?: return@mapNotNull null
-            val v = m["value"]?.toString()?.trim()?.lowercase() ?: ""
-            if (v.isEmpty()) null else "${m["type"]}:$v"
-        }?.sorted()?.joinToString(",") ?: ""
-        val raw = listOf(
-            norm(c["displayName"]), norm(c["givenName"]), norm(c["familyName"]),
-            norm(c["company"]), norm(c["title"]), norm(c["note"]),
-            c["birthday"]?.toString()?.trim() ?: "", phones, emails
-        ).joinToString("|")
-        return sha256(raw)
-    }
+    private fun contactHash(c: Map<String, Any?>): String = ContactFields.hash(c)
 
     fun pullContacts(ctx: Context, excludeOwnAccount: Boolean): List<Map<String, Any?>> {
         val out = ArrayList<Map<String, Any?>>()
@@ -763,16 +748,20 @@ object SystemAccountBridge {
             }
         } catch (_: Throwable) {
         }
+        val dyn = ContactFields.read(resolver, "${ContactsContract.Data.CONTACT_ID} = ?", arrayOf(contactId.toString()))
         return mapOf(
             "sourceId" to "",
             "providerId" to contactId.toString(),
             "displayName" to displayName.ifEmpty { listOf(family, given).filter { it.isNotEmpty() }.joinToString("") },
             "givenName" to given,
             "familyName" to family,
+            "nickname" to dyn.nickname,
             "phones" to phones,
             "emails" to emails,
             "company" to company,
+            "department" to dyn.department,
             "title" to title,
+            "extraFields" to dyn.extraFields,
             "note" to note,
             "birthday" to birthday,
             "updatedAt" to updatedAt
@@ -831,16 +820,20 @@ object SystemAccountBridge {
             }
         } catch (_: Throwable) {
         }
+        val dyn = ContactFields.read(resolver, "${ContactsContract.Data.RAW_CONTACT_ID} = ?", arrayOf(rawId.toString()))
         return mutableMapOf(
             "sourceId" to "",
             "providerId" to contactId.toString(),
             "displayName" to displayName,
             "givenName" to given,
             "familyName" to family,
+            "nickname" to dyn.nickname,
             "phones" to phones,
             "emails" to emails,
             "company" to company,
+            "department" to dyn.department,
             "title" to title,
+            "extraFields" to dyn.extraFields,
             "note" to note,
             "birthday" to birthday,
             "updatedAt" to updatedAt

@@ -176,9 +176,16 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
           if (q.isEmpty) return true;
           return ct.displayName.toLowerCase().contains(q) ||
               ct.company.toLowerCase().contains(q) ||
+              ct.department.toLowerCase().contains(q) ||
               ct.title.toLowerCase().contains(q) ||
+              ct.address.toLowerCase().contains(q) ||
+              ct.note.toLowerCase().contains(q) ||
               ct.phones.any((p) => p.value.contains(q)) ||
               ct.emails.any((e) => e.value.toLowerCase().contains(q)) ||
+              ct.extraFields.any((f) =>
+                  f.key.toLowerCase().contains(q) ||
+                  f.displayValue.toLowerCase().contains(q) ||
+                  (f.label ?? '').toLowerCase().contains(q)) ||
               ct.bookIds.any((id) => (bookNames[id] ?? '').contains(q));
         }).toList();
         final selected = filtered.where((ct) => ct.uid == _selectedUid).firstOrNull ??
@@ -399,7 +406,7 @@ class _ContactListPanel extends StatelessWidget {
                     onChanged: onQueryChanged,
                     style: TextStyle(fontSize: 12, color: c.text),
                     decoration: InputDecoration(
-                      hintText: '搜索姓名、公司、电话、邮箱或通讯录',
+                      hintText: '搜索姓名、公司、部门、电话、邮箱或动态字段',
                       prefixIcon: Icon(Icons.search, size: 17, color: c.textSub),
                       suffixIcon: query.isEmpty
                           ? null
@@ -747,7 +754,9 @@ class _ContactTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final sub = [contact.company, contact.title].where((s) => s.isNotEmpty).join(' · ');
+    final sub = [contact.company, contact.department, contact.title]
+        .where((s) => s.isNotEmpty)
+        .join(' · ');
     final hasBirthday = contact.birthday != null;
     final eventCount = contact.events.length;
     final hasTags = hasBirthday || eventCount > 0 || books.isNotEmpty;
@@ -971,7 +980,9 @@ class ContactDetailPanel extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = colorsOf(context);
-    final sub = [contact.company, contact.title].where((s) => s.isNotEmpty).join(' · ');
+    final sub = [contact.company, contact.department, contact.title]
+        .where((s) => s.isNotEmpty)
+        .join(' · ');
     final now = DateTime.now();
     final nextBirthday = contact.birthday?.nextOccurrence(now);
     final activeEvents = contact.events.where((e) => e.date.isValid).toList();
@@ -1093,28 +1104,7 @@ class ContactDetailPanel extends ConsumerWidget {
           ),
         ),
         const SizedBox(height: 16),
-        _InfoCard(
-          c: c,
-          children: [
-            if (contact.phones.isNotEmpty) ...[
-              for (final p in contact.phones)
-                _InfoRow(icon: Icons.phone_outlined, label: _typeLabel(p.type), value: p.value, c: c),
-            ],
-            if (contact.emails.isNotEmpty)
-              for (final e in contact.emails)
-                _InfoRow(icon: Icons.mail_outline, label: _typeLabel(e.type), value: e.value, c: c),
-            if (contact.address.isNotEmpty)
-              _InfoRow(icon: Icons.location_on_outlined, label: '地址', value: contact.address, c: c),
-            if (contact.note.isNotEmpty)
-              _InfoRow(icon: Icons.notes_outlined, label: '备注', value: contact.note, c: c),
-            if (contact.phones.isEmpty && contact.emails.isEmpty && contact.address.isEmpty && contact.note.isEmpty)
-              Padding(
-                padding: const EdgeInsets.all(14),
-                child: Text('暂无联系方式，点击「编辑」补充电话、邮箱、地址或备注。',
-                    style: TextStyle(fontSize: 12, color: c.textSub)),
-              ),
-          ],
-        ),
+        _buildDynamicInfoCard(contact, c),
         const SizedBox(height: 16),
         Text('同步到日程', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
         const SizedBox(height: 4),
@@ -1226,6 +1216,114 @@ class ContactDetailPanel extends ConsumerWidget {
     );
   }
 
+  /// 按分组展示三方来源的全部动态字段，不遗漏任意 vCard / 系统通讯录扩展。
+  Widget _buildDynamicInfoCard(Contact contact, ScheduleColors c) {
+    final rows = <Widget>[];
+    void section(String title, IconData icon, List<Widget> items) {
+      if (items.isEmpty) return;
+      rows.add(Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+        child: Row(
+          children: [
+            Icon(icon, size: 13, color: c.primary),
+            const SizedBox(width: 6),
+            Text(title, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: c.primary)),
+          ],
+        ),
+      ));
+      rows.addAll(items);
+    }
+
+    section('电话', Icons.phone_outlined, [
+      for (final p in contact.phones)
+        _InfoRow(
+          icon: Icons.phone_outlined,
+          label: _withSubLabel(_typeLabel(p.type), p.label),
+          value: p.value,
+          c: c,
+        ),
+    ]);
+    section('邮箱', Icons.mail_outline, [
+      for (final e in contact.emails)
+        _InfoRow(
+          icon: Icons.mail_outline,
+          label: _withSubLabel(_typeLabel(e.type), e.label),
+          value: e.value,
+          c: c,
+        ),
+    ]);
+    // 地址：优先动态 ADR 列表，兼容历史单地址字段
+    final adrRows = <Widget>[
+      for (final f in contact.addresses)
+        _InfoRow(
+          icon: Icons.location_on_outlined,
+          label: _fieldTag('地址', f),
+          value: f.displayValue,
+          c: c,
+        ),
+    ];
+    if (adrRows.isEmpty && contact.address.isNotEmpty) {
+      adrRows.add(_InfoRow(
+          icon: Icons.location_on_outlined, label: '地址', value: contact.address, c: c));
+    }
+    section('地址', Icons.location_on_outlined, adrRows);
+    section('网址', Icons.link_outlined, [
+      for (final f in contact.urls)
+        _InfoRow(icon: Icons.link_outlined, label: _fieldTag('网址', f), value: f.displayValue, c: c),
+    ]);
+    section('社交工具', Icons.chat_bubble_outline, [
+      for (final f in contact.socials)
+        _InfoRow(icon: Icons.chat_bubble_outline, label: _fieldTag('社交', f), value: f.displayValue, c: c),
+    ]);
+    section('其它字段', Icons.tune_outlined, [
+      for (final f in contact.customFields)
+        _InfoRow(
+          icon: Icons.tune_outlined,
+          label: _fieldTag(_keyLabel(f.key), f),
+          value: f.displayValue,
+          c: c,
+        ),
+      if (contact.note.isNotEmpty)
+        _InfoRow(icon: Icons.notes_outlined, label: '备注', value: contact.note, c: c),
+    ]);
+    if (rows.isEmpty) {
+      return _InfoCard(
+        c: c,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Text('暂无联系方式，点击「编辑」补充电话、邮箱、部门、地址、网址、社交工具或备注。',
+                style: TextStyle(fontSize: 12, color: c.textSub)),
+          ),
+        ],
+      );
+    }
+    return _InfoCard(c: c, children: rows);
+  }
+
+  static String _withSubLabel(String base, String? sub) {
+    final s = (sub ?? '').trim();
+    return s.isEmpty ? base : '$base·$s';
+  }
+
+  static String _fieldTag(String base, ContactField f) {
+    var tag = (f.label ?? f.type ?? '').trim();
+    if (tag.isEmpty && f.key.startsWith('X-')) tag = f.key.substring(2).toLowerCase();
+    return tag.isEmpty ? base : '$base·$tag';
+  }
+
+  static String _keyLabel(String key) => switch (key) {
+        'ROLE' => '角色',
+        'CATEGORIES' => '分类',
+        'EVENT' => '事件',
+        'PHOTO' => '照片',
+        'RELATED' => '关系',
+        'IMPP' => '即时通讯',
+        'URL' => '网址',
+        'ADR' => '地址',
+        _ => key,
+      };
+
   static String _typeLabel(String type) => switch (type) {
         'cell' => '手机',
         'work' => '工作',
@@ -1264,8 +1362,8 @@ class _InfoRow extends StatelessWidget {
             Icon(icon, size: 17, color: c.textSub),
             const SizedBox(width: 10),
             SizedBox(
-              width: 44,
-              child: Text(label, style: TextStyle(fontSize: 10, color: c.textSub)),
+              width: 76,
+              child: Text(label, maxLines: 2, style: TextStyle(fontSize: 10, color: c.textSub)),
             ),
             Expanded(child: SelectableText(value, style: TextStyle(fontSize: 13, color: c.text))),
           ],

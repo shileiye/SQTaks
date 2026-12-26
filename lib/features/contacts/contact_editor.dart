@@ -31,6 +31,96 @@ class _EventRow {
   void dispose() => label.dispose();
 }
 
+/// 动态字段编辑行：支持 ADR 七段结构化地址、URL、社交账号与任意自定义属性。
+class _DynamicRow {
+  ContactField base;
+  String type;
+  final TextEditingController keyCtrl;
+  final TextEditingController label;
+  final TextEditingController value;
+  final List<TextEditingController>? parts;
+  final String originalType;
+
+  _DynamicRow(ContactField f)
+      : base = f,
+        type = f.type ?? '',
+        originalType = f.type ?? '',
+        keyCtrl = TextEditingController(text: f.key),
+        label = TextEditingController(text: f.label ?? ''),
+        value = TextEditingController(text: f.components == null ? f.value : f.displayValue),
+        parts = f.isAddress ? _adrParts(f) : null;
+
+  static List<TextEditingController> _adrParts(ContactField f) {
+    final src = f.components ?? (f.value.contains(';') ? f.value.split(';') : ['', '', f.value]);
+    return List.generate(7, (i) => TextEditingController(text: (i < src.length ? src[i] : '').trim()));
+  }
+
+  _DynamicRow.create(String key, {this.type = ''})
+      : base = ContactField(key: key),
+        originalType = '',
+        keyCtrl = TextEditingController(text: key),
+        label = TextEditingController(),
+        value = TextEditingController(),
+        parts = key == 'ADR' ? List.generate(7, (_) => TextEditingController()) : null;
+
+  String get category => base.category;
+
+  ContactField? build() {
+    String? labelText;
+    final l = label.text.trim();
+    if (l.isNotEmpty) labelText = l;
+    if (parts != null) {
+      if (!parts!.any((c) => c.text.trim().isNotEmpty)) return null;
+      return base.copyWith(
+        type: type.trim().isEmpty ? null : type.trim(),
+        label: labelText,
+        components: parts!.map((c) => c.text.trim()).toList(),
+        value: parts!.map((c) => c.text.trim()).join(' '),
+      );
+    }
+    final v = value.text.trim();
+    if (v.isEmpty) return null;
+    var key = base.key;
+    if (category == 'other') {
+      key = ContactField.normalizeKey(keyCtrl.text);
+      if (key.isEmpty) return null;
+    }
+    if (category == 'social' && type != originalType) {
+      key = 'IMPP';
+    }
+    if (key == 'N') {
+      final segs = v.split(';').map((s) => s.trim()).toList();
+      while (segs.length < 5) {
+        segs.add('');
+      }
+      return base.copyWith(
+        components: segs.sublist(0, 5),
+        value: segs.sublist(0, 5).join(';'),
+        type: type.trim().isEmpty ? null : type.trim(),
+        label: labelText,
+      );
+    }
+    return base.copyWith(
+      key: key,
+      value: v,
+      components: null,
+      type: type.trim().isEmpty ? null : type.trim(),
+      label: labelText,
+    );
+  }
+
+  void dispose() {
+    keyCtrl.dispose();
+    label.dispose();
+    value.dispose();
+    if (parts != null) {
+      for (final c in parts!) {
+        c.dispose();
+      }
+    }
+  }
+}
+
 class ContactEditorDialog extends ConsumerStatefulWidget {
   final Contact? contact;
   const ContactEditorDialog({super.key, this.contact});
@@ -43,12 +133,14 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
   late final TextEditingController _name;
   late final TextEditingController _nickname;
   late final TextEditingController _company;
+  late final TextEditingController _department;
   late final TextEditingController _title;
   late final TextEditingController _address;
   late final TextEditingController _note;
   late final List<_ValueRow> _phones;
   late final List<_ValueRow> _emails;
   late final List<_EventRow> _events;
+  late final List<_DynamicRow> _dynamicRows;
   ContactDate? _birthday;
   bool _syncBirthday = true;
   bool _syncEvents = true;
@@ -64,6 +156,7 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
     _name = TextEditingController(text: c?.displayName ?? '');
     _nickname = TextEditingController(text: c?.nickname ?? '');
     _company = TextEditingController(text: c?.company ?? '');
+    _department = TextEditingController(text: c?.department ?? '');
     _title = TextEditingController(text: c?.title ?? '');
     _address = TextEditingController(text: c?.address ?? '');
     _note = TextEditingController(text: c?.note ?? '');
@@ -78,6 +171,9 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
     _events = (c?.events ?? const <ContactEvent>[])
         .map((e) => _EventRow(label: e.label, date: e.date))
         .toList();
+    _dynamicRows = (c?.extraFields ?? const <ContactField>[])
+        .map(_DynamicRow.new)
+        .toList();
     _birthday = c?.birthday;
     _syncBirthday = c?.syncBirthday ?? true;
     _syncEvents = c?.syncEvents ?? true;
@@ -88,6 +184,7 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
     _name.dispose();
     _nickname.dispose();
     _company.dispose();
+    _department.dispose();
     _title.dispose();
     _address.dispose();
     _note.dispose();
@@ -99,6 +196,9 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
     }
     for (final e in _events) {
       e.dispose();
+    }
+    for (final d in _dynamicRows) {
+      d.dispose();
     }
     super.dispose();
   }
@@ -121,6 +221,10 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
         .where((e) => e.value.text.trim().isNotEmpty)
         .map((e) => ContactValue(e.value.text.trim(), type: e.type))
         .toList();
+    final extraFields = _dynamicRows
+        .map((r) => r.build())
+        .whereType<ContactField>()
+        .toList();
     final events = <ContactEvent>[];
     for (final e in _events) {
       final date = e.date;
@@ -136,11 +240,13 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
             phones: phones,
             emails: emails,
             company: _company.text.trim(),
+            department: _department.text.trim(),
             title: _title.text.trim(),
             address: _address.text.trim(),
             note: _note.text.trim(),
             birthday: _birthday,
             events: events,
+            extraFields: extraFields,
             syncBirthday: _syncBirthday,
             syncEvents: _syncEvents,
           )
@@ -150,12 +256,14 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
             phones: phones,
             emails: emails,
             company: _company.text.trim(),
+            department: _department.text.trim(),
             title: _title.text.trim(),
             address: _address.text.trim(),
             note: _note.text.trim(),
             birthday: _birthday,
             clearBirthday: _birthday == null,
             events: events,
+            extraFields: extraFields,
             syncBirthday: _syncBirthday,
             syncEvents: _syncEvents,
           );
@@ -227,6 +335,7 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
         : 0;
     final allSelected = selectableBooks.isNotEmpty &&
         selectableBooks.every((b) => _selectedBooks.contains(b['id']));
+    final dynamicRows = _dynamicRows;
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: EdgeInsets.symmetric(horizontal: isMobile ? 12 : 40, vertical: 24),
@@ -288,11 +397,20 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
                     ),
                     Row(
                       children: [
-                        Expanded(child: _field('职位', _input(_title, hint: '可选'), c)),
+                        Expanded(
+                            child: _field('部门',
+                                TextField(
+                                  key: const Key('contact-department-field'),
+                                  controller: _department,
+                                  style: TextStyle(fontSize: 13, color: c.text),
+                                  decoration: const InputDecoration(hintText: '多级用 ; 分隔'),
+                                ),
+                                c)),
                         const SizedBox(width: 10),
-                        Expanded(child: _field('地址', _input(_address, hint: '可选'), c)),
+                        Expanded(child: _field('职位', _input(_title, hint: '可选'), c)),
                       ],
                     ),
+                    _field('旧版单地址（兼容字段）', _input(_address, hint: '可选；下方「地址」支持多条结构化地址'), c),
                     _field('生日', _DateSelector(
                       value: _birthday,
                       c: c,
@@ -317,6 +435,50 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
                         onPressed: () => setState(() => _emails.add(_ValueRow('', 'home'))),
                         icon: const Icon(Icons.add, size: 16),
                         label: const Text('添加邮箱'),
+                      ),
+                    ),
+                    _sectionTitle('地址（动态字段）', c),
+                    for (var i = 0; i < dynamicRows.length; i++)
+                      if (dynamicRows[i].category == 'address') _addressRow(dynamicRows[i], i),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => setState(() => _dynamicRows.add(_DynamicRow.create('ADR', type: 'home'))),
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('添加地址'),
+                      ),
+                    ),
+                    _sectionTitle('网址（动态字段）', c),
+                    for (var i = 0; i < dynamicRows.length; i++)
+                      if (dynamicRows[i].category == 'url') _simpleDynamicRow(dynamicRows[i], i, '网址'),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => setState(() => _dynamicRows.add(_DynamicRow.create('URL'))),
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('添加网址'),
+                      ),
+                    ),
+                    _sectionTitle('社交工具 / 即时通讯（动态字段）', c),
+                    for (var i = 0; i < dynamicRows.length; i++)
+                      if (dynamicRows[i].category == 'social') _socialRow(dynamicRows[i], i),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => setState(() => _dynamicRows.add(_DynamicRow.create('IMPP', type: 'qq'))),
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('添加社交工具'),
+                      ),
+                    ),
+                    _sectionTitle('其它自定义字段', c),
+                    for (var i = 0; i < dynamicRows.length; i++)
+                      if (dynamicRows[i].category == 'other') _customDynamicRow(dynamicRows[i], i),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => setState(() => _dynamicRows.add(_DynamicRow.create('X-CUSTOM'))),
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('添加自定义字段'),
                       ),
                     ),
                     _sectionTitle('事件 / 纪念日', c),
@@ -569,6 +731,196 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
               final removed = rows.removeAt(index);
               removed.dispose();
               if (rows.isEmpty) rows.add(_ValueRow('', isPhone ? 'cell' : 'home'));
+            }),
+            icon: Icon(Icons.remove_circle_outline, size: 18, color: c.textSub),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _addressRow(_DynamicRow row, int index) {
+    final c = colorsOf(context);
+    const addrTypes = ['home', 'work', 'other', 'custom'];
+    const typeLabels = {'home': '住宅', 'work': '工作', 'other': '其它', 'custom': '自定义'};
+    const partLabels = ['信箱', '门牌/扩展', '街道', '城市', '省/州', '邮编', '国家'];
+    return Container(
+      key: Key('contact-adr-row-$index'),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: c.bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: c.divider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              SizedBox(
+                width: 92,
+                child: DropdownButtonFormField<String>(
+                  initialValue: addrTypes.contains(row.type) ? row.type : 'home',
+                  isExpanded: true,
+                  style: TextStyle(fontSize: 11, color: c.text),
+                  decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
+                  items: [
+                    for (final t in addrTypes) DropdownMenuItem(value: t, child: Text(typeLabels[t] ?? t)),
+                  ],
+                  onChanged: (v) => setState(() => row.type = v ?? 'home'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: row.label,
+                  style: TextStyle(fontSize: 12, color: c.text),
+                  decoration: const InputDecoration(isDense: true, hintText: '标签（可选，如：公司）'),
+                ),
+              ),
+              IconButton(
+                tooltip: '移除地址',
+                onPressed: () => setState(() {
+                  row.dispose();
+                  _dynamicRows.removeAt(index);
+                }),
+                icon: Icon(Icons.close, size: 17, color: c.textSub),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (var i = 0; i < (row.parts?.length ?? 0); i++)
+                SizedBox(
+                  width: i >= 2 && i <= 4 ? 150 : 112,
+                  child: TextField(
+                    controller: row.parts![i],
+                    style: TextStyle(fontSize: 11, color: c.text),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      labelText: partLabels[i],
+                      labelStyle: TextStyle(fontSize: 9, color: c.textSub),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _simpleDynamicRow(_DynamicRow row, int index, String hint) {
+    final c = colorsOf(context);
+    final keyPrefix = hint == '网址' ? 'contact-url' : 'contact-dynamic';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 96,
+            child: TextField(
+              controller: row.label,
+              style: TextStyle(fontSize: 11, color: c.text),
+              decoration: const InputDecoration(isDense: true, hintText: '标签', contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              key: Key('$keyPrefix-value-$index'),
+              controller: row.value,
+              style: TextStyle(fontSize: 13, color: c.text),
+              decoration: InputDecoration(isDense: true, hintText: hint),
+            ),
+          ),
+          IconButton(
+            tooltip: '移除',
+            onPressed: () => setState(() {
+              row.dispose();
+              _dynamicRows.removeAt(index);
+            }),
+            icon: Icon(Icons.remove_circle_outline, size: 18, color: c.textSub),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _socialRow(_DynamicRow row, int index) {
+    final c = colorsOf(context);
+    const protocols = ['qq', 'skype', 'wechat', 'telegram', 'whatsapp', 'other'];
+    final current = row.type.isEmpty ? 'other' : row.type.toLowerCase();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 96,
+            child: DropdownButtonFormField<String>(
+              initialValue: protocols.contains(current) ? current : 'other',
+              isExpanded: true,
+              style: TextStyle(fontSize: 11, color: c.text),
+              decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
+              items: [
+                for (final t in protocols) DropdownMenuItem(value: t, child: Text(t)),
+              ],
+              onChanged: (v) => setState(() => row.type = v ?? 'other'),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              key: Key('contact-social-value-$index'),
+              controller: row.value,
+              style: TextStyle(fontSize: 13, color: c.text),
+              decoration: InputDecoration(isDense: true, hintText: '账号 / 号码（${row.base.key}）'),
+            ),
+          ),
+          IconButton(
+            tooltip: '移除',
+            onPressed: () => setState(() {
+              row.dispose();
+              _dynamicRows.removeAt(index);
+            }),
+            icon: Icon(Icons.remove_circle_outline, size: 18, color: c.textSub),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _customDynamicRow(_DynamicRow row, int index) {
+    final c = colorsOf(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 96,
+            child: TextField(
+              controller: row.keyCtrl,
+              style: TextStyle(fontSize: 11, color: c.text),
+              decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              controller: row.value,
+              style: TextStyle(fontSize: 13, color: c.text),
+              decoration: InputDecoration(isDense: true, hintText: '${row.base.key} 的值'),
+            ),
+          ),
+          IconButton(
+            tooltip: '移除字段',
+            onPressed: () => setState(() {
+              row.dispose();
+              _dynamicRows.removeAt(index);
             }),
             icon: Icon(Icons.remove_circle_outline, size: 18, color: c.textSub),
           ),

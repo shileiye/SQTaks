@@ -64,14 +64,18 @@ class SystemContactSyncService {
       final merged = local.copyWith(
         displayName: n.displayName.trim().isEmpty ? local.displayName : n.displayName.trim(),
         givenName: n.givenName.trim().isEmpty ? local.givenName : n.givenName.trim(),
+        nickname: n.nickname,
         familyName: n.familyName.trim().isEmpty ? local.familyName : n.familyName.trim(),
         phones: n.phones,
         emails: n.emails,
         company: n.company,
+        department: n.department,
         title: n.title,
+        address: n.extraFields.where((f) => f.isAddress).firstOrNull?.displayValue ?? '',
         note: n.note,
         birthday: n.birthday,
         clearBirthday: n.birthday == null,
+        extraFields: n.extraFields,
         updatedAt: DateTime.now().toUtc(),
       );
       await db.saveContact(merged);
@@ -117,12 +121,16 @@ class SystemContactSyncService {
           displayName: n.displayName.trim().isEmpty ? '未命名联系人' : n.displayName.trim(),
           givenName: n.givenName,
           familyName: n.familyName,
+          nickname: n.nickname,
           phones: n.phones,
           emails: n.emails,
           company: n.company,
+          department: n.department,
           title: n.title,
+          address: n.extraFields.where((f) => f.isAddress).firstOrNull?.displayValue ?? '',
           note: n.note,
           birthday: birthday,
+          extraFields: n.extraFields,
           syncBirthday: true,
           syncEvents: true,
         ).copyWith(nativeId: n.id, nativeSyncHash: _payloadHash(n), updatedAt: now);
@@ -216,36 +224,48 @@ class SystemContactSyncService {
         displayName: c.displayName,
         givenName: c.givenName,
         familyName: c.familyName,
+        nickname: c.nickname,
         phones: c.phones,
         emails: c.emails,
         company: c.company,
+        department: c.department,
         title: c.title,
+        address: c.address,
         note: c.note,
         birthday: c.birthday,
+        extraFields: c.extraFields,
       );
 
   String _payloadHash(NativeContactPayload n) => _hashFields(
         displayName: n.displayName,
         givenName: n.givenName,
         familyName: n.familyName,
+        nickname: n.nickname,
         phones: n.phones,
         emails: n.emails,
         company: n.company,
+        department: n.department,
         title: n.title,
+        address: n.extraFields.where((f) => f.isAddress).firstOrNull?.displayValue ?? '',
         note: n.note,
         birthday: n.birthday,
+        extraFields: n.extraFields,
       );
 
   String _hashFields({
     required String displayName,
     required String givenName,
     required String familyName,
+    required String nickname,
     required List<ContactValue> phones,
     required List<ContactValue> emails,
     required String company,
+    required String department,
     required String title,
+    required String address,
     required String note,
     required ContactDate? birthday,
+    required List<ContactField> extraFields,
   }) {
     String norm(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');
     final p = phones
@@ -258,16 +278,21 @@ class SystemContactSyncService {
         .map((e) => '${e.type}:${e.value.trim().toLowerCase()}')
         .toList()
       ..sort();
+    final extra = extraFields.map((f) => f.fingerprint).toList()..sort();
     final raw = [
       norm(displayName),
       norm(givenName),
       norm(familyName),
+      norm(nickname),
       norm(company),
+      norm(department),
       norm(title),
+      norm(address),
       norm(note),
       birthday?.toVCard4Date() ?? '',
       p.join(','),
       em.join(','),
+      extra.join(';'),
     ].join('|');
     return sha256.convert(utf8.encode(raw)).toString();
   }

@@ -1207,6 +1207,16 @@ class SyncEngine {
     }
 
     String pick(String primary, String secondary) => primary.trim().isNotEmpty ? primary : secondary;
+    List<ContactField> mergeFields(List<ContactField> primary, List<ContactField> secondary) {
+      final seen = <String>{};
+      final out = <ContactField>[];
+      for (final f in [...primary, ...secondary]) {
+        if (f.rawValue.trim().isEmpty && f.components == null) continue;
+        if (seen.add(f.fingerprint)) out.add(f);
+      }
+      return out;
+    }
+
     return local.copyWith(
       displayName: pick(remote.displayName, local.displayName),
       givenName: pick(remote.givenName, local.givenName),
@@ -1215,11 +1225,13 @@ class SyncEngine {
       phones: mergeValues(remote.phones, local.phones),
       emails: mergeValues(remote.emails, local.emails),
       company: pick(remote.company, local.company),
+      department: pick(remote.department, local.department),
       title: pick(remote.title, local.title),
       address: pick(remote.address, local.address),
       note: pick(remote.note, local.note),
       birthday: remote.birthday ?? local.birthday,
       events: remote.events.isNotEmpty ? remote.events : local.events,
+      extraFields: mergeFields(remote.extraFields, local.extraFields),
       syncBirthday: local.syncBirthday,
       syncEvents: local.syncEvents,
       version: local.version + 1,

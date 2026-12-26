@@ -195,15 +195,19 @@ class NativeCalendarPlugin(private val activity: FlutterActivity, messenger: Bin
                         }
                     }
                 }
+                val data = ContactFields.read(resolver, ContactsContract.Data.CONTACT_ID + " = ?", arrayOf(id.toString()))
                 out.add(mapOf(
                     "id" to id.toString(),
                     "displayName" to (displayName.ifEmpty { listOf(family, given).filter { it.isNotEmpty() }.joinToString("") }),
                     "givenName" to given,
                     "familyName" to family,
+                    "nickname" to data.nickname,
                     "phones" to phones,
                     "emails" to emails,
                     "company" to company,
+                    "department" to data.department,
                     "title" to title,
+                    "extraFields" to data.extraFields,
                     "note" to note,
                     "birthday" to birthday,
                     "updatedAt" to updatedAt
@@ -319,13 +323,16 @@ class NativeCalendarPlugin(private val activity: FlutterActivity, messenger: Bin
             }
         }
         val company = args["company"]?.toString()?.trim() ?: ""
+        val department = args["department"]?.toString()?.trim() ?: ""
         val title = args["title"]?.toString()?.trim() ?: ""
-        if (company.isNotEmpty() || title.isNotEmpty()) {
+        if (company.isNotEmpty() || department.isNotEmpty() || title.isNotEmpty()) {
             insert(Organization.CONTENT_ITEM_TYPE) {
                 if (company.isNotEmpty()) put(Organization.COMPANY, company)
+                if (department.isNotEmpty()) put(Organization.DEPARTMENT, department)
                 if (title.isNotEmpty()) put(Organization.TITLE, title)
             }
         }
+        ContactFields.write(args) { mime, block -> insert(mime, block) }
         val note = args["note"]?.toString()?.trim() ?: ""
         if (note.isNotEmpty()) {
             insert(Note.CONTENT_ITEM_TYPE) { put(Note.NOTE, note) }

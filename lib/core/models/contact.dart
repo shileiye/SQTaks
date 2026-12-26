@@ -2,6 +2,10 @@ import 'dart:convert';
 
 import 'package:uuid/uuid.dart';
 
+import 'contact_field.dart';
+
+export 'contact_field.dart';
+
 const _uuid = Uuid();
 
 /// 联系人日期（公历）：年可选（生日/纪念日常见「只记月日」）。
@@ -122,11 +126,29 @@ class ContactDate {
 class ContactValue {
   final String value;
   final String type;
-  const ContactValue(this.value, {this.type = 'cell'});
+  /// 可选自定义标签（Apple/Synology itemN.X-ABLabel / vCard 4.0 LABEL 参数）
+  final String? label;
+  /// 可选保留参数（避免未知 TYPE/PREF 等在往返中丢失）
+  final Map<String, String> params;
+  const ContactValue(
+    this.value, {
+    this.type = 'cell',
+    this.label,
+    this.params = const {},
+  });
 
-  Map<String, Object?> toJson() => {'v': value, 't': type};
-  factory ContactValue.fromJson(Map<String, dynamic> j) =>
-      ContactValue(j['v'] as String? ?? '', type: j['t'] as String? ?? 'cell');
+  Map<String, Object?> toJson() => {
+        'v': value,
+        't': type,
+        if (label != null && label!.isNotEmpty) 'l': label,
+        if (params.isNotEmpty) 'p': params,
+      };
+  factory ContactValue.fromJson(Map<String, dynamic> j) => ContactValue(
+        j['v'] as String? ?? '',
+        type: j['t'] as String? ?? 'cell',
+        label: j['l'] as String?,
+        params: (j['p'] as Map?)?.map((k, v) => MapEntry(k.toString(), v.toString())) ?? const {},
+      );
 }
 
 class ContactEvent {
@@ -153,11 +175,15 @@ class Contact {
   final List<ContactValue> phones;
   final List<ContactValue> emails;
   final String company;
+  /// 部门（ORG 第 2 段起，支持 ';' 分隔的多级部门）
+  final String department;
   final String title;
   final String address;
   final String note;
   final ContactDate? birthday;
   final List<ContactEvent> events;
+  /// 动态字段：地址（ADR）、网址（URL）、社交工具（IMPP / X-SKYPE 等）以及一切未知扩展。
+  final List<ContactField> extraFields;
   final bool syncBirthday;
   final bool syncEvents;
   final int version;
@@ -179,11 +205,13 @@ class Contact {
     this.phones = const [],
     this.emails = const [],
     this.company = '',
+    this.department = '',
     this.title = '',
     this.address = '',
     this.note = '',
     this.birthday,
     this.events = const [],
+    this.extraFields = const [],
     this.syncBirthday = true,
     this.syncEvents = true,
     this.version = 1,
@@ -203,11 +231,13 @@ class Contact {
     List<ContactValue> phones = const [],
     List<ContactValue> emails = const [],
     String company = '',
+    String department = '',
     String title = '',
     String address = '',
     String note = '',
     ContactDate? birthday,
     List<ContactEvent> events = const [],
+    List<ContactField> extraFields = const [],
     bool syncBirthday = true,
     bool syncEvents = true,
   }) {
@@ -221,11 +251,13 @@ class Contact {
       phones: phones,
       emails: emails,
       company: company,
+      department: department,
       title: title,
       address: address,
       note: note,
       birthday: birthday,
       events: events,
+      extraFields: extraFields,
       syncBirthday: syncBirthday,
       syncEvents: syncEvents,
       createdAt: now,
@@ -242,6 +274,13 @@ class Contact {
   String get primaryPhone => phones.isEmpty ? '' : phones.first.value;
   String get primaryEmail => emails.isEmpty ? '' : emails.first.value;
 
+  List<ContactField> fieldsOf(String category) =>
+      extraFields.where((f) => f.category == category).toList();
+  List<ContactField> get addresses => fieldsOf('address');
+  List<ContactField> get urls => fieldsOf('url');
+  List<ContactField> get socials => fieldsOf('social');
+  List<ContactField> get customFields => fieldsOf('other');
+
   Contact copyWith({
     int? id,
     String? uid,
@@ -252,12 +291,14 @@ class Contact {
     List<ContactValue>? phones,
     List<ContactValue>? emails,
     String? company,
+    String? department,
     String? title,
     String? address,
     String? note,
     ContactDate? birthday,
     bool clearBirthday = false,
     List<ContactEvent>? events,
+    List<ContactField>? extraFields,
     bool? syncBirthday,
     bool? syncEvents,
     int? version,
@@ -280,11 +321,13 @@ class Contact {
       phones: phones ?? this.phones,
       emails: emails ?? this.emails,
       company: company ?? this.company,
+      department: department ?? this.department,
       title: title ?? this.title,
       address: address ?? this.address,
       note: note ?? this.note,
       birthday: clearBirthday ? null : (birthday ?? this.birthday),
       events: events ?? this.events,
+      extraFields: extraFields ?? this.extraFields,
       syncBirthday: syncBirthday ?? this.syncBirthday,
       syncEvents: syncEvents ?? this.syncEvents,
       version: version ?? this.version,
@@ -307,11 +350,13 @@ class Contact {
         'phones': jsonEncode(phones.map((e) => e.toJson()).toList()),
         'emails': jsonEncode(emails.map((e) => e.toJson()).toList()),
         'company': company,
+        'department': department,
         'title': title,
         'address': address,
         'note': note,
         'birthday': birthday == null ? null : jsonEncode(birthday!.toJson()),
         'events': jsonEncode(events.map((e) => e.toJson()).toList()),
+        'extra_fields': ContactField.encodeList(extraFields),
         'sync_birthday': syncBirthday ? 1 : 0,
         'sync_events': syncEvents ? 1 : 0,
         'version': version,
@@ -353,11 +398,13 @@ class Contact {
       phones: decodeList(m['phones'], ContactValue.fromJson),
       emails: decodeList(m['emails'], ContactValue.fromJson),
       company: m['company'] as String? ?? '',
+      department: m['department'] as String? ?? '',
       title: m['title'] as String? ?? '',
       address: m['address'] as String? ?? '',
       note: m['note'] as String? ?? '',
       birthday: birthday,
       events: decodeList(m['events'], ContactEvent.fromJson),
+      extraFields: ContactField.decodeList(m['extra_fields']),
       syncBirthday: (m['sync_birthday'] as int? ?? 1) == 1,
       syncEvents: (m['sync_events'] as int? ?? 1) == 1,
       version: m['version'] as int? ?? 1,

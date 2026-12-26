@@ -15,7 +15,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
 
-  static const int schemaVersion = 8;
+  static const int schemaVersion = 9;
 
   /// 内置日历清单（首装仅保留必要结构；ID 被代码兜底引用，不可更改）。
   static const List<Map<String, Object?>> builtinCalendars = [
@@ -213,6 +213,15 @@ class AppDatabase {
           // v0.1.0：统一同步状态表（跨进程共享最近阶段、进度与逐源结果）
           await _createSyncStatusTable(db);
         }
+        if (oldV < 9) {
+          // v0.1.2：联系人动态字段扩展（部门 + 地址/网址/社交工具/任意自定义字段）
+          if (!await _hasColumn(db, 'contacts', 'department')) {
+            await db.execute("ALTER TABLE contacts ADD COLUMN department TEXT DEFAULT ''");
+          }
+          if (!await _hasColumn(db, 'contacts', 'extra_fields')) {
+            await db.execute("ALTER TABLE contacts ADD COLUMN extra_fields TEXT DEFAULT '[]'");
+          }
+        }
       },
     );
   }
@@ -390,11 +399,13 @@ class AppDatabase {
         phones TEXT DEFAULT '[]',
         emails TEXT DEFAULT '[]',
         company TEXT DEFAULT '',
+        department TEXT DEFAULT '',
         title TEXT DEFAULT '',
         address TEXT DEFAULT '',
         note TEXT DEFAULT '',
         birthday TEXT,
         events TEXT DEFAULT '[]',
+        extra_fields TEXT DEFAULT '[]',
         sync_birthday INTEGER NOT NULL DEFAULT 1,
         sync_events INTEGER NOT NULL DEFAULT 1,
         version INTEGER NOT NULL DEFAULT 1,
