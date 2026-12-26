@@ -972,6 +972,24 @@ class SyncEngine {
           );
           await _markContactSynced(accountId, bookId, uid, etag, href, nowMs);
           stats.pulled++;
+        } else if (!localChanged && !sameContactContent(local, remote)) {
+          // 远端 ETag 与本地更新时间均未变化，但内容指纹不一致：典型为旧版升级到
+          // v0.1.2 动态字段编解码器后存量 vCard 尚未重新解析入库。用远端完整字段
+          // 补齐本地（保留本地专属开关），避免存量联系人动态字段长期缺失。
+          await AppDatabase.instance.saveContact(
+            remote.copyWith(
+              id: local.id,
+              uid: uid,
+              syncBirthday: local.syncBirthday,
+              syncEvents: local.syncEvents,
+              version: local.version + 1,
+              createdAt: local.createdAt,
+              updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+            ),
+            bumpVersion: false,
+          );
+          await _markContactSynced(accountId, bookId, uid, etag, href, nowMs);
+          stats.pulled++;
         }
         // 仅本地修改：交由下方推送阶段写回同一 href
       }

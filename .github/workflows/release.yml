@@ -16,7 +16,7 @@ concurrency:
 env:
   FLUTTER_VERSION: '3.50.4'
   APP_VERSION: '0.1.2'
-  APP_BUILD: '3'
+  APP_BUILD: '4'
 
 jobs:
   test:
@@ -181,8 +181,8 @@ jobs:
             - 新增统一动态字段模型 `ContactField`：完整保留 vCard 3.0/4.0 与 Android ContactsContract 的部门（ORG 多段）、多条结构化地址（ADR 七段）、带标签网址（itemN.URL + X-ABLabel）、社交工具（IMPP / X-SKYPE 等）以及任意未知自定义属性，读写往返无损
             - 联系人详情按「电话 / 邮箱 / 地址 / 网址 / 社交工具 / 其它字段」分组展示全部动态字段，列表与搜索覆盖部门、地址、网址、社交账号等字段
             - 联系人编辑弹窗支持新增、修改、删除部门与全部动态字段（地址七段结构化编辑、网址标签、社交协议与自定义属性键/值），保存后同步至 CardDAV 和系统通讯录
-            - SQLite schema 升级至 v9：`contacts` 表扩展 `department`、`extra_fields` 列，v8 旧库平滑迁移且历史数据零丢失；同步比较、冲突合并与系统账号哈希均纳入动态字段
-            - 自动化测试：新增 7 项 v0.1.2 模型 / vCard 往返 / 迁移 / 去重 / 原生载荷 / UI 展示与编辑测试；`flutter analyze` 0 问题，`flutter test` 197/197 通过，真实 CardDAV 服务器双向联调通过
+            - SQLite schema 升级至 v9：`contacts` 表扩展 `department`、`extra_fields` 列，v8 旧库平滑迁移且历史数据零丢失；同步比较、冲突合并与系统账号哈希均纳入动态字段；旧版升级后 ETag 未变但内容指纹不同的存量联系人会在下次同步自动补齐动态字段
+            - 自动化测试：新增 8 项 v0.1.2 模型 / vCard 往返 / 迁移 / 去重 / 原生载荷 / UI 展示与编辑 / 升级补齐测试；`flutter analyze` 0 问题，`flutter test` 198/198 通过，真实 CardDAV 服务器双向联调通过
 
             ### v0.1.1 更新内容
             **日历视图全面升级（24 小时周视图 / 无缝翻月翻年 / 完整年历）**

@@ -1,7 +1,7 @@
 name: magic_schedule
 description: "神奇日程管理 — 本地优先、跨端日程与任务管理器，支持 WebDAV/CalDAV 与系统原生日历双向同步。"
 publish_to: 'none'
-version: 0.1.2+3
+version: 0.1.2+4
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
