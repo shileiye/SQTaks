@@ -471,3 +471,12 @@ String composeContactFullName(String family, String middle, String given) {
   if (parts.every(_cjkNamePart.hasMatch)) return parts.join('');
   return parts.join(' ');
 }
+
+final _cjkDisplayName = RegExp(r'^[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF·•\s]+$');
+
+/// 中文全名展示/保存时去除空格，英文或其他语言保留原有空格。
+String displayContactName(String name) {
+  final s = name.trim();
+  if (s.isEmpty || !_cjkDisplayName.hasMatch(s)) return s;
+  return s.replaceAll(RegExp(r'\s+'), '');
+}

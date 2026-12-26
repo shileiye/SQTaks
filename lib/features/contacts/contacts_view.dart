@@ -825,7 +825,7 @@ class _ContactTile extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(contact.displayName,
+                    Text(displayContactName(contact.displayName),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.text)),
@@ -1037,7 +1037,7 @@ class _ContactDetailPage extends ConsumerWidget {
       appBar: AppBar(
         backgroundColor: c.surface,
         surfaceTintColor: Colors.transparent,
-        title: Text(contact?.displayName ?? '联系人详情',
+        title: Text(displayContactName(contact?.displayName ?? '联系人详情'),
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: c.text)),
       ),
       body: contact == null
@@ -1081,7 +1081,7 @@ class ContactDetailPanel extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Flexible(
-                        child: Text(contact.displayName,
+                        child: Text(displayContactName(contact.displayName),
                             style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: c.text)),
                       ),
                       if (age != null) ...[

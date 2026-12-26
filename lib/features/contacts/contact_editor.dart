@@ -195,7 +195,7 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
   void initState() {
     super.initState();
     final c = widget.contact;
-    _name = TextEditingController(text: c?.displayName ?? '');
+    _name = TextEditingController(text: displayContactName(c?.displayName ?? ''));
     _family = TextEditingController(text: c?.familyName ?? '');
     _middle = TextEditingController(text: c?.middleName ?? '');
     _given = TextEditingController(text: c?.givenName ?? '');
@@ -294,7 +294,7 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
   }
 
   Future<void> _save() async {
-    final name = _name.text.trim();
+    final name = displayContactName(_name.text);
     if (name.isEmpty) {
       setState(() => _error = '请填写联系人姓名');
       return;

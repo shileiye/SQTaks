@@ -60,6 +60,14 @@ void main() {
       expect(composeContactFullName('', '', ''), '');
     });
 
+    test('既有中文全名显示归一化仅去中文空格，英文/混合保留空格', () {
+      expect(displayContactName('李 全 蛋'), '李全蛋');
+      expect(displayContactName(' 张　啊  三 '), '张啊三');
+      expect(displayContactName('John Middle Doe'), 'John Middle Doe');
+      expect(displayContactName('张 A 三'), '张 A 三');
+      expect(displayContactName('李四'), '李四');
+    });
+
     test('类型映射默认值、自定义原始=显示、增删与编解码', () {
       final m = ContactTypeMappings.defaults;
       expect(m.label('home'), '住宅');
