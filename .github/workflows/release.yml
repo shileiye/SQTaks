@@ -15,8 +15,8 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.1.2'
-  APP_BUILD: '4'
+  APP_VERSION: '0.1.3'
+  APP_BUILD: '5'
 
 jobs:
   test:
@@ -175,6 +175,16 @@ jobs:
             - **Windows 桌面版（x64）**：`SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip`，解压后运行 `SQTaks.exe`
             - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装
             - 校验文件：`SHA256SUMS.txt`（应用内更新同时核对 GitHub API 资产摘要）
+
+            ### v0.1.3 更新内容
+            **联系人编辑体验与头像 / 姓名 / 年龄增强**
+            - 联系人的电话、邮箱、地址、社交工具下拉选项全部新增「自定义」：选择后可直接输入自定义类型/协议名称，保存后在详情与三方同步中保留
+            - 移除旧版单地址兼容字段：历史库中的单地址在 SQLite v10 升级时自动迁移为结构化 ADR 地址，不再单独显示。
+            - 支持联系人头像三方同步：vCard `PHOTO`（base64 内联 / URI）↔ 本地 SQLite `avatar` ↔ Android 系统通讯录照片（`ContactsContract` Photo）；编辑弹窗支持选择本地图片（自动缩放压缩为 JPEG）、更换与移除，列表与详情页显示真实头像
+            - 联系人姓名拆分为「姓氏 / 中间名 / 名字」三个可填写字段并与全名联动：填写拆分字段时自动拼出全名，仅修改全名时不改拆分字段；vCard `N` 与 Android `StructuredName` 三端无损往返（新增 `middle_name`）
+            - 联系人详情页在姓名后以灰色小字显示当前年龄（由生日实时计算）；生日为空、非法、无年份或晚于当前日期时不显示
+            - SQLite schema 升级至 v10（`middle_name` / `avatar`，旧单地址迁移为 ADR），v9 旧库平滑升级且历史联系人零丢失
+            - 自动化测试：新增 8 项 v0.1.3 姓名/头像/年龄/自定义下拉/迁移测试；`flutter analyze` 0 问题，`flutter test` 206/206 通过，真实 CardDAV 服务器头像与中间名往返联调通过
 
             ### v0.1.2 更新内容
             **联系人动态字段全量支持（群晖 CardDAV / 本机系统通讯录 / 本地 SQLite 三方对齐）**

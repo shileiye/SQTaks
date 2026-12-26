@@ -57,7 +57,6 @@ void main() {
       displayName: '张 啊 三',
       company: '三大公司;两大部门',
       title: '一大职位',
-      address: '住宅2 啊是打算大 中和镇盛世佳苑37栋 成都市 四川省 610000 中国 成都 四川 610000 中国',
     ).copyWith(
       uid: uid,
       createdAt: DateTime.fromMillisecondsSinceEpoch(nowMs - 10000, isUtc: true),

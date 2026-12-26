@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:uuid/uuid.dart';
 
@@ -170,6 +171,8 @@ class Contact {
   final String uid;
   final String displayName;
   final String givenName;
+  /// 中间名（vCard N 的第 3 段 / Android StructuredName.MIDDLE_NAME）
+  final String middleName;
   final String familyName;
   final String nickname;
   final List<ContactValue> phones;
@@ -178,7 +181,8 @@ class Contact {
   /// 部门（ORG 第 2 段起，支持 ';' 分隔的多级部门）
   final String department;
   final String title;
-  final String address;
+  /// 头像：data:image/...;base64,... 或 http(s) URL（同步自 CardDAV PHOTO / 系统通讯录）
+  final String avatar;
   final String note;
   final ContactDate? birthday;
   final List<ContactEvent> events;
@@ -200,6 +204,7 @@ class Contact {
     required this.uid,
     required this.displayName,
     this.givenName = '',
+    this.middleName = '',
     this.familyName = '',
     this.nickname = '',
     this.phones = const [],
@@ -207,7 +212,7 @@ class Contact {
     this.company = '',
     this.department = '',
     this.title = '',
-    this.address = '',
+    this.avatar = '',
     this.note = '',
     this.birthday,
     this.events = const [],
@@ -226,6 +231,7 @@ class Contact {
   factory Contact.create({
     required String displayName,
     String givenName = '',
+    String middleName = '',
     String familyName = '',
     String nickname = '',
     List<ContactValue> phones = const [],
@@ -233,7 +239,7 @@ class Contact {
     String company = '',
     String department = '',
     String title = '',
-    String address = '',
+    String avatar = '',
     String note = '',
     ContactDate? birthday,
     List<ContactEvent> events = const [],
@@ -246,6 +252,7 @@ class Contact {
       uid: _uuid.v4(),
       displayName: displayName,
       givenName: givenName,
+      middleName: middleName,
       familyName: familyName,
       nickname: nickname,
       phones: phones,
@@ -253,7 +260,7 @@ class Contact {
       company: company,
       department: department,
       title: title,
-      address: address,
+      avatar: avatar,
       note: note,
       birthday: birthday,
       events: events,
@@ -272,6 +279,18 @@ class Contact {
   }
 
   String get primaryPhone => phones.isEmpty ? '' : phones.first.value;
+
+  /// 按生日计算周岁；生日为空、非法、无年份或晚于当前日期时返回 null（界面不显示年龄）。
+  int? ageAt(DateTime now) {
+    final b = birthday;
+    if (b == null || !b.isValid || b.year == null) return null;
+    final birth = DateTime(b.year!, b.month, b.day);
+    final today = DateTime(now.year, now.month, now.day);
+    if (birth.isAfter(today)) return null;
+    var age = now.year - b.year!;
+    if (now.month < b.month || (now.month == b.month && now.day < b.day)) age--;
+    return age < 0 ? null : age;
+  }
   String get primaryEmail => emails.isEmpty ? '' : emails.first.value;
 
   List<ContactField> fieldsOf(String category) =>
@@ -286,6 +305,7 @@ class Contact {
     String? uid,
     String? displayName,
     String? givenName,
+    String? middleName,
     String? familyName,
     String? nickname,
     List<ContactValue>? phones,
@@ -293,7 +313,7 @@ class Contact {
     String? company,
     String? department,
     String? title,
-    String? address,
+    String? avatar,
     String? note,
     ContactDate? birthday,
     bool clearBirthday = false,
@@ -316,6 +336,7 @@ class Contact {
       uid: uid ?? this.uid,
       displayName: displayName ?? this.displayName,
       givenName: givenName ?? this.givenName,
+      middleName: middleName ?? this.middleName,
       familyName: familyName ?? this.familyName,
       nickname: nickname ?? this.nickname,
       phones: phones ?? this.phones,
@@ -323,7 +344,7 @@ class Contact {
       company: company ?? this.company,
       department: department ?? this.department,
       title: title ?? this.title,
-      address: address ?? this.address,
+      avatar: avatar ?? this.avatar,
       note: note ?? this.note,
       birthday: clearBirthday ? null : (birthday ?? this.birthday),
       events: events ?? this.events,
@@ -345,6 +366,7 @@ class Contact {
         'uid': uid,
         'display_name': displayName,
         'given_name': givenName,
+        'middle_name': middleName,
         'family_name': familyName,
         'nickname': nickname,
         'phones': jsonEncode(phones.map((e) => e.toJson()).toList()),
@@ -352,7 +374,7 @@ class Contact {
         'company': company,
         'department': department,
         'title': title,
-        'address': address,
+        'avatar': avatar,
         'note': note,
         'birthday': birthday == null ? null : jsonEncode(birthday!.toJson()),
         'events': jsonEncode(events.map((e) => e.toJson()).toList()),
@@ -393,6 +415,7 @@ class Contact {
       uid: m['uid'] as String,
       displayName: m['display_name'] as String? ?? '',
       givenName: m['given_name'] as String? ?? '',
+      middleName: m['middle_name'] as String? ?? '',
       familyName: m['family_name'] as String? ?? '',
       nickname: m['nickname'] as String? ?? '',
       phones: decodeList(m['phones'], ContactValue.fromJson),
@@ -400,7 +423,7 @@ class Contact {
       company: m['company'] as String? ?? '',
       department: m['department'] as String? ?? '',
       title: m['title'] as String? ?? '',
-      address: m['address'] as String? ?? '',
+      avatar: m['avatar'] as String? ?? '',
       note: m['note'] as String? ?? '',
       birthday: birthday,
       events: decodeList(m['events'], ContactEvent.fromJson),
@@ -422,5 +445,17 @@ extension on String {
   String charactersFirst(int n) {
     final list = runes.toList();
     return String.fromCharCodes(list.take(n));
+  }
+}
+
+/// 解析头像 data URL 的 base64 字节；URL 或非法值返回 null。
+Uint8List? decodeAvatarBytes(String avatar) {
+  final s = avatar.trim();
+  final m = RegExp(r'^data:[^;]+;base64,(.*)$', dotAll: true).firstMatch(s);
+  if (m == null) return null;
+  try {
+    return base64Decode(m.group(1)!.replaceAll(RegExp(r'\s+'), ''));
+  } catch (_) {
+    return null;
   }
 }

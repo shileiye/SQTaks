@@ -77,10 +77,14 @@ bool contactMatches(Contact a, Contact b) {
 /// 两个联系人在同步字段上是否完全一致（不含同步开关与本地元数据）。
 bool sameContactContent(Contact a, Contact b) {
   if (a.displayName != b.displayName) return false;
-  if (a.givenName != b.givenName || a.familyName != b.familyName) return false;
+  if (a.givenName != b.givenName ||
+      a.middleName != b.middleName ||
+      a.familyName != b.familyName) {
+    return false;
+  }
   if (a.nickname != b.nickname) return false;
   if (a.company != b.company || a.department != b.department || a.title != b.title) return false;
-  if (a.address != b.address || a.note != b.note) return false;
+  if (a.avatar != b.avatar || a.note != b.note) return false;
   if ((a.birthday?.toIso() ?? '') != (b.birthday?.toIso() ?? '')) return false;
   if (a.events.length != b.events.length) return false;
   for (var i = 0; i < a.events.length; i++) {

@@ -3,10 +3,13 @@ package com.magicschedule.magic_schedule
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.provider.ContactsContract
+import android.util.Base64
 import android.provider.ContactsContract.CommonDataKinds.Event
 import android.provider.ContactsContract.CommonDataKinds.Im
 import android.provider.ContactsContract.CommonDataKinds.Nickname
 import android.provider.ContactsContract.CommonDataKinds.Organization
+import android.provider.ContactsContract.CommonDataKinds.Photo
+import android.provider.ContactsContract.CommonDataKinds.StructuredName
 import android.provider.ContactsContract.CommonDataKinds.StructuredPostal
 import android.provider.ContactsContract.CommonDataKinds.Website
 import java.security.MessageDigest
@@ -14,6 +17,8 @@ import java.security.MessageDigest
 data class DynamicContactData(
     val nickname: String = "",
     val department: String = "",
+    val middleName: String = "",
+    val avatar: String = "",
     val extraFields: List<Map<String, Any?>> = emptyList(),
 )
 
@@ -34,12 +39,15 @@ object ContactFields {
         ContactsContract.Data.DATA7,
         ContactsContract.Data.DATA8,
         ContactsContract.Data.DATA9,
+        ContactsContract.Data.DATA15,
     )
 
     fun read(resolver: ContentResolver, selection: String, args: Array<String>): DynamicContactData {
         val extra = ArrayList<Map<String, Any?>>()
         var nickname = ""
         var department = ""
+        var middleName = ""
+        var avatar = ""
         try {
             resolver.query(ContactsContract.Data.CONTENT_URI, projection, selection, args, null)?.use { d ->
                 while (d.moveToNext()) {
@@ -56,6 +64,19 @@ object ContactFields {
                     when (mime) {
                         Organization.CONTENT_ITEM_TYPE -> if (data4.isNotBlank()) department = data4
                         Nickname.CONTENT_ITEM_TYPE -> if (data1.isNotBlank() && nickname.isEmpty()) nickname = data1
+                        StructuredName.CONTENT_ITEM_TYPE -> if (data5.isNotBlank() && middleName.isEmpty()) middleName = data5
+                        Photo.CONTENT_ITEM_TYPE -> if (avatar.isEmpty()) {
+                            try {
+                                val blob = d.getBlob(10)
+                                if (blob != null && blob.isNotEmpty()) {
+                                    val isPng = blob.size >= 4 && blob[0] == 0x89.toByte() &&
+                                        blob[1] == 0x50.toByte() && blob[2] == 0x4E.toByte() && blob[3] == 0x47.toByte()
+                                    val mimeType = if (isPng) "image/png" else "image/jpeg"
+                                    avatar = "data:$mimeType;base64," + Base64.encodeToString(blob, Base64.NO_WRAP)
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }
                         StructuredPostal.CONTENT_ITEM_TYPE -> {
                             val parts = listOf(data4, data5, data3, data6, data7, data8, data9)
                             if (parts.any { it.isNotBlank() }) {
@@ -98,7 +119,7 @@ object ContactFields {
             }
         } catch (_: Throwable) {
         }
-        return DynamicContactData(nickname, department, extra)
+        return DynamicContactData(nickname, department, middleName, avatar, extra)
     }
 
     fun write(args: Map<String, Any?>, insert: (String, ContentValues.() -> Unit) -> Unit) {
@@ -108,6 +129,19 @@ object ContactFields {
                 put(Nickname.NAME, nickname)
                 put(Nickname.TYPE, Nickname.TYPE_CUSTOM)
                 put(Nickname.LABEL, "昵称")
+            }
+        }
+        val avatar = args["avatar"]?.toString()?.trim() ?: ""
+        if (avatar.startsWith("data:") && avatar.contains(";base64,")) {
+            try {
+                val b64 = avatar.substringAfter(";base64,").replace(Regex("\\s+"), "")
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                if (bytes.isNotEmpty()) {
+                    insert(Photo.CONTENT_ITEM_TYPE) {
+                        put(ContactsContract.Data.DATA15, bytes)
+                    }
+                }
+            } catch (_: Throwable) {
             }
         }
         val fields = args["extraFields"] as? List<*> ?: return
@@ -190,9 +224,9 @@ object ContactFields {
             ?.sorted()
             ?.joinToString(";") ?: ""
         val raw = listOf(
-            norm(args["displayName"]), norm(args["givenName"]), norm(args["familyName"]),
-            norm(args["nickname"]), norm(args["company"]), norm(args["department"]),
-            norm(args["title"]), norm(args["address"]), norm(args["note"]),
+            norm(args["displayName"]), norm(args["givenName"]), norm(args["middleName"]),
+            norm(args["familyName"]), norm(args["nickname"]), norm(args["company"]),
+            norm(args["department"]), norm(args["title"]), norm(args["avatar"]), norm(args["note"]),
             args["birthday"]?.toString()?.trim() ?: "", fields,
         ).joinToString("|")
         return sha256(raw)

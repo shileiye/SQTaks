@@ -76,6 +76,7 @@ class SystemContactRow {
   final String providerId; // ContactsContract 联系人 ID
   final String displayName;
   final String givenName;
+  final String middleName;
   final String familyName;
   final String nickname;
   final List<ContactValue> phones;
@@ -84,6 +85,7 @@ class SystemContactRow {
   final String department;
   final String title;
   final List<ContactField> extraFields;
+  final String avatar;
   final String note;
   final ContactDate? birthday;
   final int? updatedAt;
@@ -93,6 +95,7 @@ class SystemContactRow {
     required this.providerId,
     required this.displayName,
     this.givenName = '',
+    this.middleName = '',
     this.familyName = '',
     this.nickname = '',
     this.phones = const [],
@@ -101,6 +104,7 @@ class SystemContactRow {
     this.department = '',
     this.title = '',
     this.extraFields = const [],
+    this.avatar = '',
     this.note = '',
     this.birthday,
     this.updatedAt,
@@ -114,6 +118,7 @@ class SystemContactRow {
           .map((e) => ContactValue(
                 e['value']?.toString() ?? '',
                 type: e['type']?.toString() ?? defaultType,
+                label: e['label']?.toString(),
               ))
           .where((e) => e.value.trim().isNotEmpty)
           .toList();
@@ -142,6 +147,7 @@ class SystemContactRow {
       providerId: m['providerId']?.toString() ?? '',
       displayName: m['displayName']?.toString() ?? '',
       givenName: m['givenName']?.toString() ?? '',
+      middleName: m['middleName']?.toString() ?? '',
       familyName: m['familyName']?.toString() ?? '',
       nickname: m['nickname']?.toString() ?? '',
       phones: values(m['phones'], 'cell'),
@@ -150,6 +156,7 @@ class SystemContactRow {
       department: m['department']?.toString() ?? '',
       title: m['title']?.toString() ?? '',
       extraFields: extra,
+      avatar: m['avatar']?.toString() ?? '',
       note: m['note']?.toString() ?? '',
       birthday: ContactDate.parseVCard(m['birthday']?.toString()),
       updatedAt: (m['updatedAt'] as num?)?.toInt(),

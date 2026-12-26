@@ -1,6 +1,10 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:convert';
+
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/address_book.dart';
 import '../../core/models/contact.dart';
@@ -17,11 +21,28 @@ Future<bool?> showContactEditorDialog(BuildContext context, {Contact? contact}) 
   );
 }
 
+const _kPhoneTypeOptions = ['cell', 'work', 'home', 'custom'];
+const _kEmailTypeOptions = ['home', 'work', 'other', 'custom'];
+const _kSocialPresets = ['qq', 'skype', 'wechat', 'telegram', 'whatsapp', 'other'];
+
 class _ValueRow {
   final TextEditingController value;
+  final TextEditingController custom;
   String type;
-  _ValueRow(String initial, this.type) : value = TextEditingController(text: initial);
-  void dispose() => value.dispose();
+  _ValueRow(String initial, this.type, {String? label})
+      : value = TextEditingController(text: initial),
+        custom = TextEditingController(text: label ?? '');
+  void dispose() {
+    value.dispose();
+    custom.dispose();
+  }
+}
+
+_ValueRow _valueRowFrom(ContactValue e, List<String> options) {
+  final t = e.type.trim();
+  if (options.contains(t)) return _ValueRow(e.value, t, label: e.label);
+  final label = (e.label ?? '').trim();
+  return _ValueRow(e.value, 'custom', label: label.isNotEmpty ? label : t);
 }
 
 class _EventRow {
@@ -38,6 +59,7 @@ class _DynamicRow {
   final TextEditingController keyCtrl;
   final TextEditingController label;
   final TextEditingController value;
+  final TextEditingController customType;
   final List<TextEditingController>? parts;
   final String originalType;
 
@@ -48,7 +70,15 @@ class _DynamicRow {
         keyCtrl = TextEditingController(text: f.key),
         label = TextEditingController(text: f.label ?? ''),
         value = TextEditingController(text: f.components == null ? f.value : f.displayValue),
-        parts = f.isAddress ? _adrParts(f) : null;
+        parts = f.isAddress ? _adrParts(f) : null,
+        customType = TextEditingController(
+          text: (f.category == 'social' &&
+                  !_kSocialPresets.contains((f.type ?? '').trim().toLowerCase()))
+              ? ((f.type ?? '').trim().isNotEmpty
+                  ? f.type!.trim()
+                  : (f.key.startsWith('X-') ? f.key.substring(2).toLowerCase() : ''))
+              : '',
+        );
 
   static List<TextEditingController> _adrParts(ContactField f) {
     final src = f.components ?? (f.value.contains(';') ? f.value.split(';') : ['', '', f.value]);
@@ -61,6 +91,7 @@ class _DynamicRow {
         keyCtrl = TextEditingController(text: key),
         label = TextEditingController(),
         value = TextEditingController(),
+        customType = TextEditingController(),
         parts = key == 'ADR' ? List.generate(7, (_) => TextEditingController()) : null;
 
   String get category => base.category;
@@ -81,12 +112,17 @@ class _DynamicRow {
     final v = value.text.trim();
     if (v.isEmpty) return null;
     var key = base.key;
+    var outType = type.trim();
     if (category == 'other') {
       key = ContactField.normalizeKey(keyCtrl.text);
       if (key.isEmpty) return null;
     }
-    if (category == 'social' && type != originalType) {
-      key = 'IMPP';
+    if (category == 'social') {
+      if (outType == 'custom') outType = customType.text.trim().toLowerCase();
+      if (type != originalType) {
+        key = 'IMPP';
+        if (outType.isEmpty || outType == 'custom') outType = 'other';
+      }
     }
     if (key == 'N') {
       final segs = v.split(';').map((s) => s.trim()).toList();
@@ -96,7 +132,7 @@ class _DynamicRow {
       return base.copyWith(
         components: segs.sublist(0, 5),
         value: segs.sublist(0, 5).join(';'),
-        type: type.trim().isEmpty ? null : type.trim(),
+        type: outType.isEmpty ? null : outType,
         label: labelText,
       );
     }
@@ -104,7 +140,7 @@ class _DynamicRow {
       key: key,
       value: v,
       components: null,
-      type: type.trim().isEmpty ? null : type.trim(),
+      type: outType.isEmpty ? null : outType,
       label: labelText,
     );
   }
@@ -113,6 +149,7 @@ class _DynamicRow {
     keyCtrl.dispose();
     label.dispose();
     value.dispose();
+    customType.dispose();
     if (parts != null) {
       for (final c in parts!) {
         c.dispose();
@@ -131,12 +168,15 @@ class ContactEditorDialog extends ConsumerStatefulWidget {
 
 class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
   late final TextEditingController _name;
+  late final TextEditingController _family;
+  late final TextEditingController _middle;
+  late final TextEditingController _given;
   late final TextEditingController _nickname;
   late final TextEditingController _company;
   late final TextEditingController _department;
   late final TextEditingController _title;
-  late final TextEditingController _address;
   late final TextEditingController _note;
+  String _avatar = '';
   late final List<_ValueRow> _phones;
   late final List<_ValueRow> _emails;
   late final List<_EventRow> _events;
@@ -154,20 +194,26 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
     super.initState();
     final c = widget.contact;
     _name = TextEditingController(text: c?.displayName ?? '');
+    _family = TextEditingController(text: c?.familyName ?? '');
+    _middle = TextEditingController(text: c?.middleName ?? '');
+    _given = TextEditingController(text: c?.givenName ?? '');
     _nickname = TextEditingController(text: c?.nickname ?? '');
     _company = TextEditingController(text: c?.company ?? '');
     _department = TextEditingController(text: c?.department ?? '');
     _title = TextEditingController(text: c?.title ?? '');
-    _address = TextEditingController(text: c?.address ?? '');
     _note = TextEditingController(text: c?.note ?? '');
+    _avatar = c?.avatar ?? '';
     _phones = (c?.phones ?? const <ContactValue>[])
-        .map((e) => _ValueRow(e.value, e.type))
+        .map((e) => _valueRowFrom(e, _kPhoneTypeOptions))
         .toList();
     _emails = (c?.emails ?? const <ContactValue>[])
-        .map((e) => _ValueRow(e.value, e.type))
+        .map((e) => _valueRowFrom(e, _kEmailTypeOptions))
         .toList();
     if (_phones.isEmpty) _phones.add(_ValueRow('', 'cell'));
     if (_emails.isEmpty) _emails.add(_ValueRow('', 'home'));
+    _family.addListener(_autoComposeName);
+    _middle.addListener(_autoComposeName);
+    _given.addListener(_autoComposeName);
     _events = (c?.events ?? const <ContactEvent>[])
         .map((e) => _EventRow(label: e.label, date: e.date))
         .toList();
@@ -181,12 +227,17 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
 
   @override
   void dispose() {
+    _family.removeListener(_autoComposeName);
+    _middle.removeListener(_autoComposeName);
+    _given.removeListener(_autoComposeName);
     _name.dispose();
+    _family.dispose();
+    _middle.dispose();
+    _given.dispose();
     _nickname.dispose();
     _company.dispose();
     _department.dispose();
     _title.dispose();
-    _address.dispose();
     _note.dispose();
     for (final p in _phones) {
       p.dispose();
@@ -203,6 +254,45 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
     super.dispose();
   }
 
+  /// 填写姓氏/中间名/名字时自动拼出全名；只改全名时不反向联动。
+  void _autoComposeName() {
+    final parts = [_family.text.trim(), _middle.text.trim(), _given.text.trim()]
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return;
+    _name.text = parts.join(' ');
+  }
+
+  Future<void> _pickAvatar() async {
+    try {
+      final group = XTypeGroup(label: '图片', extensions: const ['jpg', 'jpeg', 'png', 'webp', 'gif']);
+      final file = await openFile(acceptedTypeGroups: [group]);
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      final decoded = img.decodeImage(bytes);
+      if (decoded == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('无法解析所选图片')));
+        }
+        return;
+      }
+      var out = decoded;
+      const maxSide = 512;
+      if (decoded.width > maxSide || decoded.height > maxSide) {
+        out = decoded.width >= decoded.height
+            ? img.copyResize(decoded, width: maxSide)
+            : img.copyResize(decoded, height: maxSide);
+      }
+      final jpg = img.encodeJpg(out, quality: 82);
+      if (!mounted) return;
+      setState(() => _avatar = 'data:image/jpeg;base64,${base64Encode(jpg)}');
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('选择头像失败：$e')));
+      }
+    }
+  }
+
   Future<void> _save() async {
     final name = _name.text.trim();
     if (name.isEmpty) {
@@ -215,11 +305,17 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
     });
     final phones = _phones
         .where((e) => e.value.text.trim().isNotEmpty)
-        .map((e) => ContactValue(e.value.text.trim(), type: e.type))
+        .map((e) {
+          final label = e.custom.text.trim();
+          return ContactValue(e.value.text.trim(), type: e.type, label: label.isEmpty ? null : label);
+        })
         .toList();
     final emails = _emails
         .where((e) => e.value.text.trim().isNotEmpty)
-        .map((e) => ContactValue(e.value.text.trim(), type: e.type))
+        .map((e) {
+          final label = e.custom.text.trim();
+          return ContactValue(e.value.text.trim(), type: e.type, label: label.isEmpty ? null : label);
+        })
         .toList();
     final extraFields = _dynamicRows
         .map((r) => r.build())
@@ -236,13 +332,16 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
     final contact = existing == null
         ? Contact.create(
             displayName: name,
+            givenName: _given.text.trim(),
+            middleName: _middle.text.trim(),
+            familyName: _family.text.trim(),
             nickname: _nickname.text.trim(),
             phones: phones,
             emails: emails,
             company: _company.text.trim(),
             department: _department.text.trim(),
             title: _title.text.trim(),
-            address: _address.text.trim(),
+            avatar: _avatar,
             note: _note.text.trim(),
             birthday: _birthday,
             events: events,
@@ -252,13 +351,16 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
           )
         : existing.copyWith(
             displayName: name,
+            givenName: _given.text.trim(),
+            middleName: _middle.text.trim(),
+            familyName: _family.text.trim(),
             nickname: _nickname.text.trim(),
             phones: phones,
             emails: emails,
             company: _company.text.trim(),
             department: _department.text.trim(),
             title: _title.text.trim(),
-            address: _address.text.trim(),
+            avatar: _avatar,
             note: _note.text.trim(),
             birthday: _birthday,
             clearBirthday: _birthday == null,
@@ -380,12 +482,86 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _field('姓名 *',
+                    Row(
+                      children: [
+                        _EditorAvatar(avatar: _avatar, size: 64),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('头像',
+                                  style: TextStyle(
+                                      fontSize: 11, fontWeight: FontWeight.w600, color: c.textSub)),
+                              const SizedBox(height: 3),
+                              Row(
+                                children: [
+                                  OutlinedButton.icon(
+                                    key: const Key('contact-avatar-pick'),
+                                    onPressed: _saving ? null : _pickAvatar,
+                                    icon: const Icon(Icons.image_outlined, size: 15),
+                                    label: Text(_avatar.isEmpty ? '选择头像' : '更换头像',
+                                        style: const TextStyle(fontSize: 12)),
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(0, 32),
+                                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                                    ),
+                                  ),
+                                  if (_avatar.isNotEmpty) ...[
+                                    const SizedBox(width: 6),
+                                    TextButton(
+                                      key: const Key('contact-avatar-remove'),
+                                      onPressed: _saving
+                                          ? null
+                                          : () => setState(() => _avatar = ''),
+                                      child: const Text('移除', style: TextStyle(fontSize: 12)),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              Text('同步到 CardDAV 与系统通讯录（自动缩放压缩）',
+                                  style: TextStyle(fontSize: 10, color: c.textSub)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                            child: _field(
+                                '姓氏',
+                                _input(_family,
+                                    hint: '可选',
+                                    key: const Key('contact-family-name-field')),
+                                c)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                            child: _field(
+                                '中间名',
+                                _input(_middle,
+                                    hint: '可选',
+                                    key: const Key('contact-middle-name-field')),
+                                c)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                            child: _field(
+                                '名字',
+                                _input(_given,
+                                    hint: '可选',
+                                    key: const Key('contact-given-name-field')),
+                                c)),
+                      ],
+                    ),
+                    _field('全名 *',
                         TextField(
+                          key: const Key('contact-display-name-field'),
                           controller: _name,
                           autofocus: true,
                           style: TextStyle(fontSize: 14, color: c.text),
-                          decoration: const InputDecoration(hintText: '如：林蔚'),
+                          decoration: const InputDecoration(
+                              hintText: '填写姓氏/中间名/名字会自动拼接；也可直接输入'),
                         ),
                         c),
                     Row(
@@ -410,7 +586,6 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
                         Expanded(child: _field('职位', _input(_title, hint: '可选'), c)),
                       ],
                     ),
-                    _field('旧版单地址（兼容字段）', _input(_address, hint: '可选；下方「地址」支持多条结构化地址'), c),
                     _field('生日', _DateSelector(
                       value: _birthday,
                       c: c,
@@ -666,7 +841,8 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
     );
   }
 
-  Widget _input(TextEditingController ctrl, {String? hint}) => TextField(
+  Widget _input(TextEditingController ctrl, {String? hint, Key? key}) => TextField(
+        key: key,
         controller: ctrl,
         style: TextStyle(fontSize: 13, color: colorsOf(context).text),
         decoration: InputDecoration(hintText: hint),
@@ -694,8 +870,15 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
   Widget _valueRow(List<_ValueRow> rows, int index, {required bool isPhone}) {
     final c = colorsOf(context);
     final row = rows[index];
-    final types = isPhone ? const ['cell', 'work', 'home'] : const ['home', 'work', 'other'];
-    const labels = {'cell': '手机', 'work': '工作', 'home': '个人', 'other': '其他'};
+    final types = isPhone ? _kPhoneTypeOptions : _kEmailTypeOptions;
+    const labels = {
+      'cell': '手机',
+      'work': '工作',
+      'home': '个人',
+      'other': '其他',
+      'custom': '自定义',
+    };
+    final selected = types.contains(row.type) ? row.type : 'custom';
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(
@@ -703,19 +886,43 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
           SizedBox(
             width: 88,
             child: DropdownButtonFormField<String>(
-              initialValue: types.contains(row.type) ? row.type : types.first,
+              key: Key('contact-${isPhone ? 'phone' : 'email'}-type-$index'),
+              initialValue: selected,
               isExpanded: true,
               style: TextStyle(fontSize: 12, color: c.text),
-              decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 10)),
+              decoration: const InputDecoration(
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 10)),
               items: [
-                for (final t in types) DropdownMenuItem(value: t, child: Text(labels[t] ?? t)),
+                for (final t in types)
+                  DropdownMenuItem(value: t, child: Text(labels[t] ?? t)),
               ],
-              onChanged: (v) => setState(() => row.type = v ?? types.first),
+              onChanged: (v) => setState(() {
+                row.type = v ?? types.first;
+                if (row.type != 'custom') row.custom.clear();
+              }),
             ),
           ),
+          if (selected == 'custom') ...[
+            const SizedBox(width: 6),
+            SizedBox(
+              width: 76,
+              child: TextField(
+                key: Key('contact-${isPhone ? 'phone' : 'email'}-custom-$index'),
+                controller: row.custom,
+                style: TextStyle(fontSize: 11, color: c.text),
+                decoration: const InputDecoration(
+                  isDense: true,
+                  hintText: '自定义',
+                  contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                ),
+              ),
+            ),
+          ],
           const SizedBox(width: 8),
           Expanded(
             child: TextField(
+              key: Key('contact-${isPhone ? 'phone' : 'email'}-value-$index'),
               controller: row.value,
               keyboardType: isPhone ? TextInputType.phone : TextInputType.emailAddress,
               style: TextStyle(fontSize: 13, color: c.text),
@@ -853,8 +1060,10 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
 
   Widget _socialRow(_DynamicRow row, int index) {
     final c = colorsOf(context);
-    const protocols = ['qq', 'skype', 'wechat', 'telegram', 'whatsapp', 'other'];
-    final current = row.type.isEmpty ? 'other' : row.type.toLowerCase();
+    const protocols = [..._kSocialPresets, 'custom'];
+    final current = row.type.trim().toLowerCase();
+    final isPreset = _kSocialPresets.contains(current);
+    final selected = isPreset ? current : 'custom';
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(
@@ -862,16 +1071,43 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
           SizedBox(
             width: 96,
             child: DropdownButtonFormField<String>(
-              initialValue: protocols.contains(current) ? current : 'other',
+              key: Key('contact-social-type-$index'),
+              initialValue: selected,
               isExpanded: true,
               style: TextStyle(fontSize: 11, color: c.text),
-              decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
+              decoration: const InputDecoration(
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
               items: [
-                for (final t in protocols) DropdownMenuItem(value: t, child: Text(t)),
+                for (final t in protocols)
+                  DropdownMenuItem(value: t, child: Text(t == 'custom' ? '自定义' : t)),
               ],
-              onChanged: (v) => setState(() => row.type = v ?? 'other'),
+              onChanged: (v) => setState(() {
+                final next = v ?? 'other';
+                row.type = next;
+                if (next != 'custom') row.customType.clear();
+              }),
             ),
           ),
+          if (selected == 'custom') ...[
+            const SizedBox(width: 6),
+            SizedBox(
+              width: 80,
+              child: TextField(
+                key: Key('contact-social-custom-$index'),
+                controller: row.customType,
+                style: TextStyle(fontSize: 11, color: c.text),
+                decoration: const InputDecoration(
+                  isDense: true,
+                  hintText: '协议名',
+                  contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                ),
+                onChanged: (_) {
+                  if (row.type != 'custom') setState(() => row.type = 'custom');
+                },
+              ),
+            ),
+          ],
           const SizedBox(width: 8),
           Expanded(
             child: TextField(
@@ -1096,4 +1332,43 @@ class _SyncSwitch extends StatelessWidget {
           ],
         ),
       );
+}
+
+class _EditorAvatar extends StatelessWidget {
+  final String avatar;
+  final double size;
+  const _EditorAvatar({required this.avatar, required this.size});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colorsOf(context);
+    final bytes = decodeAvatarBytes(avatar);
+    Widget fallback() => Container(
+          width: size,
+          height: size,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: c.surfaceAlt,
+            borderRadius: BorderRadius.circular(size * 0.28),
+          ),
+          child: Icon(Icons.person_outline, size: size * 0.5, color: c.textSub),
+        );
+    if (bytes != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.28),
+        child: Image.memory(bytes,
+            width: size, height: size, fit: BoxFit.cover, gaplessPlayback: true,
+            errorBuilder: (_, __, ___) => fallback()),
+      );
+    }
+    if (avatar.trim().startsWith('http')) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.28),
+        child: Image.network(avatar.trim(),
+            width: size, height: size, fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => fallback()),
+      );
+    }
+    return fallback();
+  }
 }

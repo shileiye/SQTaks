@@ -178,8 +178,7 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
               ct.company.toLowerCase().contains(q) ||
               ct.department.toLowerCase().contains(q) ||
               ct.title.toLowerCase().contains(q) ||
-              ct.address.toLowerCase().contains(q) ||
-              ct.note.toLowerCase().contains(q) ||
+                  ct.note.toLowerCase().contains(q) ||
               ct.phones.any((p) => p.value.contains(q)) ||
               ct.emails.any((e) => e.value.toLowerCase().contains(q)) ||
               ct.extraFields.any((f) =>
@@ -783,7 +782,7 @@ class _ContactTile extends ConsumerWidget {
                   onChanged: (_) => onToggleSelect(),
                   visualDensity: VisualDensity.compact,
                 ),
-              _Avatar(uid: contact.uid, initials: contact.initials, size: 40),
+              _Avatar(uid: contact.uid, initials: contact.initials, avatar: contact.avatar, size: 40),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -926,11 +925,16 @@ class _OverflowTag extends StatelessWidget {
 class _Avatar extends StatelessWidget {
   final String uid;
   final String initials;
+  final String avatar;
   final double size;
-  const _Avatar({required this.uid, required this.initials, required this.size});
+  const _Avatar({
+    required this.uid,
+    required this.initials,
+    this.avatar = '',
+    required this.size,
+  });
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _fallback() {
     final color = _avatarColor(uid);
     return Container(
       width: size,
@@ -946,6 +950,39 @@ class _Avatar extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final src = avatar.trim();
+    if (src.isEmpty) return _fallback();
+    final bytes = decodeAvatarBytes(src);
+    if (bytes != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.28),
+        child: Image.memory(
+          bytes,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => _fallback(),
+        ),
+      );
+    }
+    if (src.startsWith('http://') || src.startsWith('https://')) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.28),
+        child: Image.network(
+          src,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => _fallback(),
+        ),
+      );
+    }
+    return _fallback();
   }
 }
 
@@ -984,6 +1021,7 @@ class ContactDetailPanel extends ConsumerWidget {
         .where((s) => s.isNotEmpty)
         .join(' · ');
     final now = DateTime.now();
+    final age = contact.ageAt(now);
     final nextBirthday = contact.birthday?.nextOccurrence(now);
     final activeEvents = contact.events.where((e) => e.date.isValid).toList();
     final books = ref.watch(visibleAddressBooksProvider);
@@ -995,14 +1033,30 @@ class ContactDetailPanel extends ConsumerWidget {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _Avatar(uid: contact.uid, initials: contact.initials, size: 56),
+            _Avatar(uid: contact.uid, initials: contact.initials, avatar: contact.avatar, size: 56),
             const SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(contact.displayName,
-                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: c.text)),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Flexible(
+                        child: Text(contact.displayName,
+                            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: c.text)),
+                      ),
+                      if (age != null) ...[
+                        const SizedBox(width: 6),
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 2),
+                          child: Text('$age岁',
+                              key: const Key('contact-age'),
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: c.textSub)),
+                        ),
+                      ],
+                    ],
+                  ),
                   if (contact.nickname.isNotEmpty)
                     Text('昵称：${contact.nickname}', style: TextStyle(fontSize: 11, color: c.textSub)),
                   if (sub.isNotEmpty) ...[
@@ -1238,7 +1292,7 @@ class ContactDetailPanel extends ConsumerWidget {
       for (final p in contact.phones)
         _InfoRow(
           icon: Icons.phone_outlined,
-          label: _withSubLabel(_typeLabel(p.type), p.label),
+          label: _valueLabel(p),
           value: p.value,
           c: c,
         ),
@@ -1247,13 +1301,12 @@ class ContactDetailPanel extends ConsumerWidget {
       for (final e in contact.emails)
         _InfoRow(
           icon: Icons.mail_outline,
-          label: _withSubLabel(_typeLabel(e.type), e.label),
+          label: _valueLabel(e),
           value: e.value,
           c: c,
         ),
     ]);
-    // 地址：优先动态 ADR 列表，兼容历史单地址字段
-    final adrRows = <Widget>[
+    section('地址', Icons.location_on_outlined, [
       for (final f in contact.addresses)
         _InfoRow(
           icon: Icons.location_on_outlined,
@@ -1261,12 +1314,7 @@ class ContactDetailPanel extends ConsumerWidget {
           value: f.displayValue,
           c: c,
         ),
-    ];
-    if (adrRows.isEmpty && contact.address.isNotEmpty) {
-      adrRows.add(_InfoRow(
-          icon: Icons.location_on_outlined, label: '地址', value: contact.address, c: c));
-    }
-    section('地址', Icons.location_on_outlined, adrRows);
+    ]);
     section('网址', Icons.link_outlined, [
       for (final f in contact.urls)
         _InfoRow(icon: Icons.link_outlined, label: _fieldTag('网址', f), value: f.displayValue, c: c),
@@ -1306,6 +1354,13 @@ class ContactDetailPanel extends ConsumerWidget {
     return s.isEmpty ? base : '$base·$s';
   }
 
+  static String _valueLabel(ContactValue v) {
+    final t = v.type.trim();
+    final l = (v.label ?? '').trim();
+    if (t == 'custom' || t.isEmpty) return l.isEmpty ? '自定义' : l;
+    return _withSubLabel(_typeLabel(t), l.isEmpty ? null : l);
+  }
+
   static String _fieldTag(String base, ContactField f) {
     var tag = (f.label ?? f.type ?? '').trim();
     if (tag.isEmpty && f.key.startsWith('X-')) tag = f.key.substring(2).toLowerCase();
@@ -1329,6 +1384,7 @@ class ContactDetailPanel extends ConsumerWidget {
         'work' => '工作',
         'home' => '个人',
         'fax' => '传真',
+        'custom' => '自定义',
         _ => '其他',
       };
 }

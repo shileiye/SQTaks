@@ -64,6 +64,7 @@ class SystemContactSyncService {
       final merged = local.copyWith(
         displayName: n.displayName.trim().isEmpty ? local.displayName : n.displayName.trim(),
         givenName: n.givenName.trim().isEmpty ? local.givenName : n.givenName.trim(),
+        middleName: n.middleName.trim().isEmpty ? local.middleName : n.middleName.trim(),
         nickname: n.nickname,
         familyName: n.familyName.trim().isEmpty ? local.familyName : n.familyName.trim(),
         phones: n.phones,
@@ -71,7 +72,7 @@ class SystemContactSyncService {
         company: n.company,
         department: n.department,
         title: n.title,
-        address: n.extraFields.where((f) => f.isAddress).firstOrNull?.displayValue ?? '',
+        avatar: n.avatar,
         note: n.note,
         birthday: n.birthday,
         clearBirthday: n.birthday == null,
@@ -120,6 +121,7 @@ class SystemContactSyncService {
         final created = Contact.create(
           displayName: n.displayName.trim().isEmpty ? '未命名联系人' : n.displayName.trim(),
           givenName: n.givenName,
+          middleName: n.middleName,
           familyName: n.familyName,
           nickname: n.nickname,
           phones: n.phones,
@@ -127,7 +129,7 @@ class SystemContactSyncService {
           company: n.company,
           department: n.department,
           title: n.title,
-          address: n.extraFields.where((f) => f.isAddress).firstOrNull?.displayValue ?? '',
+          avatar: n.avatar,
           note: n.note,
           birthday: birthday,
           extraFields: n.extraFields,
@@ -223,6 +225,7 @@ class SystemContactSyncService {
   String _localHash(Contact c) => _hashFields(
         displayName: c.displayName,
         givenName: c.givenName,
+        middleName: c.middleName,
         familyName: c.familyName,
         nickname: c.nickname,
         phones: c.phones,
@@ -230,7 +233,7 @@ class SystemContactSyncService {
         company: c.company,
         department: c.department,
         title: c.title,
-        address: c.address,
+        avatar: c.avatar,
         note: c.note,
         birthday: c.birthday,
         extraFields: c.extraFields,
@@ -239,6 +242,7 @@ class SystemContactSyncService {
   String _payloadHash(NativeContactPayload n) => _hashFields(
         displayName: n.displayName,
         givenName: n.givenName,
+        middleName: n.middleName,
         familyName: n.familyName,
         nickname: n.nickname,
         phones: n.phones,
@@ -246,7 +250,7 @@ class SystemContactSyncService {
         company: n.company,
         department: n.department,
         title: n.title,
-        address: n.extraFields.where((f) => f.isAddress).firstOrNull?.displayValue ?? '',
+        avatar: n.avatar,
         note: n.note,
         birthday: n.birthday,
         extraFields: n.extraFields,
@@ -255,6 +259,7 @@ class SystemContactSyncService {
   String _hashFields({
     required String displayName,
     required String givenName,
+    required String middleName,
     required String familyName,
     required String nickname,
     required List<ContactValue> phones,
@@ -262,7 +267,7 @@ class SystemContactSyncService {
     required String company,
     required String department,
     required String title,
-    required String address,
+    required String avatar,
     required String note,
     required ContactDate? birthday,
     required List<ContactField> extraFields,
@@ -270,24 +275,25 @@ class SystemContactSyncService {
     String norm(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');
     final p = phones
         .where((e) => e.value.trim().isNotEmpty)
-        .map((e) => '${e.type}:${e.value.trim()}')
+        .map((e) => '${e.type}:${e.label ?? ''}:${e.value.trim()}')
         .toList()
       ..sort();
     final em = emails
         .where((e) => e.value.trim().isNotEmpty)
-        .map((e) => '${e.type}:${e.value.trim().toLowerCase()}')
+        .map((e) => '${e.type}:${e.label ?? ''}:${e.value.trim().toLowerCase()}')
         .toList()
       ..sort();
     final extra = extraFields.map((f) => f.fingerprint).toList()..sort();
     final raw = [
       norm(displayName),
       norm(givenName),
+      norm(middleName),
       norm(familyName),
       norm(nickname),
       norm(company),
       norm(department),
       norm(title),
-      norm(address),
+      norm(avatar),
       norm(note),
       birthday?.toVCard4Date() ?? '',
       p.join(','),

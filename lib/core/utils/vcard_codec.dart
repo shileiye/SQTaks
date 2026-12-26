@@ -20,7 +20,7 @@ class VCardCodec {
   static const _handled = <String>{
     'BEGIN', 'END', 'VERSION', 'UID', 'FN', 'N', 'NICKNAME', 'BDAY', 'NOTE', 'REV',
     'ORG', 'TITLE', 'TEL', 'EMAIL', 'ADR', 'ANNIVERSARY', 'X-ANNIVERSARY', 'X-ABDATE',
-    'X-ABLABEL', 'PRODID',
+    'X-ABLABEL', 'PRODID', 'PHOTO',
   };
 
   static String encode(Contact c, {DateTime? rev}) {
@@ -29,11 +29,31 @@ class VCardCodec {
       ..writeln('VERSION:3.0')
       ..writeln('UID:${_escape(c.uid)}')
       ..writeln('FN:${_escape(c.displayName)}');
-    final nField = c.extraFields.where((f) => f.key == 'N').firstOrNull;
-    if (nField != null && nField.components != null && nField.components!.length >= 5) {
-      buf.writeln('N:${nField.components!.map(_escape).join(';')}');
-    } else {
-      buf.writeln('N:${_escape(c.familyName)};${_escape(c.givenName)};;;');
+    final nExtra = c.extraFields
+        .where((f) => f.key == 'N' && f.components != null && f.components!.length >= 5)
+        .firstOrNull;
+    final nParts = <String>['', '', '', '', ''];
+    nParts[0] = c.familyName;
+    nParts[1] = c.givenName;
+    nParts[2] = c.middleName;
+    if (nExtra != null) {
+      nParts[3] = nExtra.components![3];
+      nParts[4] = nExtra.components![4];
+    }
+    buf.writeln('N:${nParts.map(_escape).join(';')}');
+    // 头像：data URL 写为 base64 PHOTO（vCard 3.0），http(s) 写为 URI
+    final avatar = c.avatar.trim();
+    if (avatar.isNotEmpty) {
+      final m = RegExp(r'^data:([^;]+);base64,(.*)$', dotAll: true).firstMatch(avatar);
+      if (m != null) {
+        final mime = m.group(1)!.toLowerCase();
+        final type = mime.contains('png')
+            ? 'PNG'
+            : (mime.contains('webp') ? 'WEBP' : (mime.contains('gif') ? 'GIF' : 'JPEG'));
+        buf.writeln('PHOTO;ENCODING=b;TYPE=$type:${m.group(2)!.replaceAll(RegExp(r'\s+'), '')}');
+      } else {
+        buf.writeln('PHOTO;VALUE=uri:${_escape(avatar)}');
+      }
     }
     buf.writeln('REV:${_utcStamp(rev ?? c.updatedAt)}');
     if (c.nickname.isNotEmpty) buf.writeln('NICKNAME:${_escape(c.nickname)}');
@@ -83,10 +103,6 @@ class VCardCodec {
       }
     }
 
-    // 兼容历史数据：只有旧 address 而无 ADR 动态字段时写出家庭地址
-    if (!c.extraFields.any((f) => f.isAddress) && c.address.isNotEmpty) {
-      buf.writeln('ADR;TYPE=home:;;${_escape(c.address)};;;;');
-    }
     if (c.note.isNotEmpty) buf.writeln('NOTE:${_escape(c.note)}');
     if (c.birthday != null) {
       if (c.birthday!.hasYear) {
@@ -150,13 +166,14 @@ class VCardCodec {
 
       final fn = first('FN') ?? first('NICKNAME') ?? '';
       final nRaw = first('N') ?? '';
-      var family = '', given = '';
+      var family = '', given = '', middle = '';
       final extraFields = <ContactField>[];
       if (nRaw.isNotEmpty) {
         final parts = ContactField.splitStructured(nRaw);
         if (parts.isNotEmpty) family = parts[0];
         if (parts.length > 1) given = parts[1];
-        if (parts.length > 2 && parts.sublist(2).any((s) => s.trim().isNotEmpty)) {
+        if (parts.length > 2) middle = parts[2];
+        if (parts.length > 3 && parts.sublist(3).any((s) => s.trim().isNotEmpty)) {
           extraFields.add(ContactField(
             key: 'N',
             components: parts.length >= 5
@@ -198,11 +215,39 @@ class VCardCodec {
         }
       }
 
+      // 头像：兼容 base64 内联（vCard 3.0）与 URI/URL 引用
+      var avatar = '';
+      final photo = entries.where((e) => e.name == 'PHOTO').firstOrNull;
+      if (photo != null) {
+        final raw = _unescape(photo.rawValue).trim();
+        final valueParam = (photo.params['VALUE'] ?? '').toUpperCase();
+        if (raw.isNotEmpty) {
+          if (raw.startsWith('data:')) {
+            avatar = raw;
+          } else if (raw.startsWith('http://') ||
+              raw.startsWith('https://') ||
+              valueParam == 'URI' ||
+              valueParam == 'URL') {
+            avatar = raw;
+          } else {
+            final typeRaw = (photo.params['TYPE'] ?? '').toUpperCase();
+            var mime = 'image/jpeg';
+            if (typeRaw.contains('PNG')) {
+              mime = 'image/png';
+            } else if (typeRaw.contains('WEBP')) {
+              mime = 'image/webp';
+            } else if (typeRaw.contains('GIF')) {
+              mime = 'image/gif';
+            }
+            avatar = 'data:$mime;base64,${raw.replaceAll(RegExp(r'\s+'), '')}';
+          }
+        }
+      }
+
       // ADR：多条结构化地址全部保留为动态字段
-      String address = '';
       for (final e in entries.where((x) => x.name == 'ADR')) {
         final components = ContactField.splitStructured(_unescape(e.rawValue));
-        final f = ContactField(
+        extraFields.add(ContactField(
           key: 'ADR',
           value: components.join(' '),
           components: components,
@@ -210,9 +255,7 @@ class VCardCodec {
           label: e.params['LABEL'] ?? (e.group != null ? groupLabels[e.group!] : null),
           group: e.group,
           params: _extraParams(e.params),
-        );
-        extraFields.add(f);
-        if (address.isEmpty) address = f.displayValue;
+        ));
       }
 
       final orgRaw = first('ORG');
@@ -229,7 +272,7 @@ class VCardCodec {
       for (final e in entries) {
         if (_handled.contains(e.name)) continue;
         final val = _unescape(e.rawValue);
-        if (val.trim().isEmpty && e.name != 'PHOTO') continue;
+        if (val.trim().isEmpty) continue;
         final label = e.params['LABEL'] ??
             (e.group != null ? groupLabels[e.group!] : null);
         String? type = _typeFrom(e.params, fallback: null) ?? e.params['X-SERVICE-TYPE'];
@@ -272,6 +315,7 @@ class VCardCodec {
         uid: uid,
         displayName: name.isEmpty ? '未命名联系人' : name,
         givenName: given,
+        middleName: middle,
         familyName: family,
         nickname: _unescape(first('NICKNAME') ?? ''),
         phones: phones,
@@ -279,7 +323,7 @@ class VCardCodec {
         company: company,
         department: department,
         title: _unescape(first('TITLE') ?? ''),
-        address: address,
+        avatar: avatar,
         note: _unescape(first('NOTE') ?? ''),
         birthday: birthday,
         events: events,

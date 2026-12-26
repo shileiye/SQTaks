@@ -10,6 +10,7 @@ class NativeContactPayload {
   final String id;
   final String displayName;
   final String givenName;
+  final String middleName;
   final String familyName;
   final String nickname;
   final List<ContactValue> phones;
@@ -20,6 +21,7 @@ class NativeContactPayload {
   final String title;
   /// 地址 / 网址 / 社交工具 / 其它本机联系人动态字段
   final List<ContactField> extraFields;
+  final String avatar;
   final String note;
   final ContactDate? birthday;
   final int? updatedAt;
@@ -28,6 +30,7 @@ class NativeContactPayload {
     required this.id,
     required this.displayName,
     this.givenName = '',
+    this.middleName = '',
     this.familyName = '',
     this.nickname = '',
     this.phones = const [],
@@ -36,6 +39,7 @@ class NativeContactPayload {
     this.department = '',
     this.title = '',
     this.extraFields = const [],
+    this.avatar = '',
     this.note = '',
     this.birthday,
     this.updatedAt,
@@ -49,6 +53,7 @@ class NativeContactPayload {
           .map((e) => ContactValue(
                 e['value']?.toString() ?? '',
                 type: e['type']?.toString() ?? defaultType,
+                label: e['label']?.toString(),
               ))
           .where((e) => e.value.trim().isNotEmpty)
           .toList();
@@ -77,6 +82,7 @@ class NativeContactPayload {
       id: raw['id']?.toString() ?? '',
       displayName: raw['displayName']?.toString() ?? '',
       givenName: raw['givenName']?.toString() ?? '',
+      middleName: raw['middleName']?.toString() ?? '',
       familyName: raw['familyName']?.toString() ?? '',
       nickname: raw['nickname']?.toString() ?? '',
       phones: values(raw['phones'], 'cell'),
@@ -85,6 +91,7 @@ class NativeContactPayload {
       department: raw['department']?.toString() ?? '',
       title: raw['title']?.toString() ?? '',
       extraFields: extra,
+      avatar: raw['avatar']?.toString() ?? '',
       note: raw['note']?.toString() ?? '',
       birthday: ContactDate.parseVCard(birthdayRaw),
       updatedAt: (raw['updatedAt'] as num?)?.toInt(),
@@ -96,6 +103,7 @@ class NativeContactPayload {
         uid: 'native_$id',
         displayName: displayName,
         givenName: givenName,
+        middleName: middleName,
         familyName: familyName,
         nickname: nickname,
         phones: phones,
@@ -103,7 +111,7 @@ class NativeContactPayload {
         company: company,
         department: department,
         title: title,
-        address: extraFields.where((f) => f.isAddress).firstOrNull?.displayValue ?? '',
+        avatar: avatar,
         note: note,
         birthday: birthday,
         extraFields: extraFields,
@@ -162,18 +170,29 @@ class NativeContactsBridge implements ContactsBridge {
         'nativeId': contact.nativeId,
         'displayName': contact.displayName,
         'givenName': contact.givenName,
+        'middleName': contact.middleName,
         'familyName': contact.familyName,
         'nickname': contact.nickname,
         'phones': [
-          for (final p in contact.phones) {'value': p.value, 'type': p.type},
+          for (final p in contact.phones)
+            {
+              'value': p.value,
+              'type': p.type,
+              if (p.label != null && p.label!.isNotEmpty) 'label': p.label,
+            },
         ],
         'emails': [
-          for (final e in contact.emails) {'value': e.value, 'type': e.type},
+          for (final e in contact.emails)
+            {
+              'value': e.value,
+              'type': e.type,
+              if (e.label != null && e.label!.isNotEmpty) 'label': e.label,
+            },
         ],
         'company': contact.company,
         'department': contact.department,
         'title': contact.title,
-        'address': contact.address,
+        'avatar': contact.avatar,
         'extraFields': [
           for (final f in contact.extraFields)
             {

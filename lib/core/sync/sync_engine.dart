@@ -1238,6 +1238,7 @@ class SyncEngine {
     return local.copyWith(
       displayName: pick(remote.displayName, local.displayName),
       givenName: pick(remote.givenName, local.givenName),
+      middleName: pick(remote.middleName, local.middleName),
       familyName: pick(remote.familyName, local.familyName),
       nickname: pick(remote.nickname, local.nickname),
       phones: mergeValues(remote.phones, local.phones),
@@ -1245,7 +1246,7 @@ class SyncEngine {
       company: pick(remote.company, local.company),
       department: pick(remote.department, local.department),
       title: pick(remote.title, local.title),
-      address: pick(remote.address, local.address),
+      avatar: pick(remote.avatar, local.avatar),
       note: pick(remote.note, local.note),
       birthday: remote.birthday ?? local.birthday,
       events: remote.events.isNotEmpty ? remote.events : local.events,

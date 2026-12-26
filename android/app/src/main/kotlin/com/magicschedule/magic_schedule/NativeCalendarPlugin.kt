@@ -174,10 +174,22 @@ class NativeCalendarPlugin(private val activity: FlutterActivity, messenger: Bin
                         val data3 = d.getString(3) ?: ""
                         when (mime) {
                             Phone.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
-                                phones.add(mapOf("value" to data1, "type" to contactTypeLabel(data2.toIntOrNull() ?: Phone.TYPE_MOBILE, true)))
+                                val pt = data2.toIntOrNull() ?: Phone.TYPE_MOBILE
+                                val pType = if (pt == Phone.TYPE_CUSTOM) "custom" else contactTypeLabel(pt, true)
+                                phones.add(mapOf(
+                                    "value" to data1,
+                                    "type" to pType,
+                                    "label" to data3.takeIf { it.isNotBlank() },
+                                ))
                             }
                             Email.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
-                                emails.add(mapOf("value" to data1, "type" to contactTypeLabel(data2.toIntOrNull() ?: Email.TYPE_HOME, false)))
+                                val et = data2.toIntOrNull() ?: Email.TYPE_HOME
+                                val eType = if (et == Email.TYPE_CUSTOM) "custom" else contactTypeLabel(et, false)
+                                emails.add(mapOf(
+                                    "value" to data1,
+                                    "type" to eType,
+                                    "label" to data3.takeIf { it.isNotBlank() },
+                                ))
                             }
                             StructuredName.CONTENT_ITEM_TYPE -> {
                                 if (given.isEmpty()) given = data2
@@ -200,6 +212,7 @@ class NativeCalendarPlugin(private val activity: FlutterActivity, messenger: Bin
                     "id" to id.toString(),
                     "displayName" to (displayName.ifEmpty { listOf(family, given).filter { it.isNotEmpty() }.joinToString("") }),
                     "givenName" to given,
+                    "middleName" to dyn.middleName,
                     "familyName" to family,
                     "nickname" to dyn.nickname,
                     "phones" to phones,
@@ -207,6 +220,7 @@ class NativeCalendarPlugin(private val activity: FlutterActivity, messenger: Bin
                     "company" to company,
                     "department" to dyn.department,
                     "title" to title,
+                    "avatar" to dyn.avatar,
                     "extraFields" to dyn.extraFields,
                     "note" to note,
                     "birthday" to birthday,
@@ -286,11 +300,13 @@ class NativeCalendarPlugin(private val activity: FlutterActivity, messenger: Bin
         }
         val displayName = args["displayName"]?.toString()?.trim() ?: ""
         val givenName = args["givenName"]?.toString()?.trim() ?: ""
+        val middleName = args["middleName"]?.toString()?.trim() ?: ""
         val familyName = args["familyName"]?.toString()?.trim() ?: ""
-        if (displayName.isNotEmpty() || givenName.isNotEmpty() || familyName.isNotEmpty()) {
+        if (displayName.isNotEmpty() || givenName.isNotEmpty() || middleName.isNotEmpty() || familyName.isNotEmpty()) {
             insert(StructuredName.CONTENT_ITEM_TYPE) {
                 put(StructuredName.DISPLAY_NAME, displayName)
                 if (givenName.isNotEmpty()) put(StructuredName.GIVEN_NAME, givenName)
+                if (middleName.isNotEmpty()) put(StructuredName.MIDDLE_NAME, middleName)
                 if (familyName.isNotEmpty()) put(StructuredName.FAMILY_NAME, familyName)
             }
         }
@@ -298,28 +314,40 @@ class NativeCalendarPlugin(private val activity: FlutterActivity, messenger: Bin
             val map = raw as? Map<*, *> ?: return@forEach
             val number = map["value"]?.toString()?.trim() ?: ""
             if (number.isEmpty()) return@forEach
-            val type = when (map["type"]?.toString()) {
-                "work" -> Phone.TYPE_WORK
-                "home" -> Phone.TYPE_HOME
-                else -> Phone.TYPE_MOBILE
-            }
+            val typeText = map["type"]?.toString() ?: "cell"
+            val label = map["label"]?.toString()?.trim() ?: ""
             insert(Phone.CONTENT_ITEM_TYPE) {
                 put(Phone.NUMBER, number)
-                put(Phone.TYPE, type)
+                if (typeText == "custom" || label.isNotEmpty()) {
+                    put(Phone.TYPE, Phone.TYPE_CUSTOM)
+                    if (label.isNotEmpty()) put(Phone.LABEL, label)
+                } else {
+                    put(Phone.TYPE, when (typeText) {
+                        "work" -> Phone.TYPE_WORK
+                        "home" -> Phone.TYPE_HOME
+                        else -> Phone.TYPE_MOBILE
+                    })
+                }
             }
         }
         (args["emails"] as? List<*>)?.forEach { raw ->
             val map = raw as? Map<*, *> ?: return@forEach
             val address = map["value"]?.toString()?.trim() ?: ""
             if (address.isEmpty()) return@forEach
-            val type = when (map["type"]?.toString()) {
-                "work" -> Email.TYPE_WORK
-                "home" -> Email.TYPE_HOME
-                else -> Email.TYPE_OTHER
-            }
+            val typeText = map["type"]?.toString() ?: "home"
+            val label = map["label"]?.toString()?.trim() ?: ""
             insert(Email.CONTENT_ITEM_TYPE) {
                 put(Email.ADDRESS, address)
-                put(Email.TYPE, type)
+                if (typeText == "custom" || label.isNotEmpty()) {
+                    put(Email.TYPE, Email.TYPE_CUSTOM)
+                    if (label.isNotEmpty()) put(Email.LABEL, label)
+                } else {
+                    put(Email.TYPE, when (typeText) {
+                        "work" -> Email.TYPE_WORK
+                        "home" -> Email.TYPE_HOME
+                        else -> Email.TYPE_OTHER
+                    })
+                }
             }
         }
         val company = args["company"]?.toString()?.trim() ?: ""
