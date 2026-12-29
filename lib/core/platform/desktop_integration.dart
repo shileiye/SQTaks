@@ -128,14 +128,18 @@ class DesktopIntegration {
   }
 
   // ---------- 后台同步服务（Windows 任务计划程序） ----------
-  List<String> buildTaskCreateArgs(String exe) => [
+  /// v0.2.0：Windows 定时后台同步任务——每 15 分钟以无界面模式运行一次三方同步，
+  /// 无需打开应用即可拉取远端变动并写回系统日历 / 任务 / 联系人。
+  List<String> buildTaskCreateArgs(String exe, {int minutes = 15}) => [
         '/Create',
         '/TN',
         taskName,
         '/TR',
-        '"$exe" --autostart',
+        '"$exe" --background-sync',
         '/SC',
-        'ONLOGON',
+        'MINUTE',
+        '/MO',
+        '$minutes',
         '/RL',
         'LIMITED',
         '/F',

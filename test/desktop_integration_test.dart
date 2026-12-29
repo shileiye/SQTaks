@@ -49,8 +49,8 @@ void main() {
     expect(r1.ok, isTrue);
     expect(calls.last.first, 'schtasks');
     expect(calls.last, containsAllInOrder(['/Create', '/TN', 'SQTaksBackgroundSync']));
-    expect(calls.last, contains('"C:\\Apps\\SQTaks.exe" --autostart'));
-    expect(calls.last, containsAllInOrder(['/SC', 'ONLOGON']));
+    expect(calls.last, contains('"C:\\Apps\\SQTaks.exe" --background-sync'));
+    expect(calls.last, containsAllInOrder(['/SC', 'MINUTE', '/MO', '15']));
 
     final r2 = await di.setBackgroundService(false);
     expect(r2.ok, isTrue);

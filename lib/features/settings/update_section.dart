@@ -39,7 +39,6 @@ class _UpdateSectionState extends ConsumerState<UpdateSection> {
         );
     final state = ref.watch(updateControllerProvider);
     final controller = ref.read(updateControllerProvider.notifier);
-    final actions = ref.read(itemActionsProvider);
     final autoCheck = (settings['auto_update_check'] ?? '1') != '0';
     final preferMirrors = (settings['update_prefer_mirrors'] ?? '1') != '0';
 
@@ -145,7 +144,7 @@ class _UpdateSectionState extends ConsumerState<UpdateSection> {
             subtitle: '静默检查新版本并在上方展示，不会自动下载或安装',
             value: autoCheck,
             c: c,
-            onChanged: (v) => actions.updateSetting('auto_update_check', v ? '1' : '0'),
+            onChanged: (v) => updateAppSetting(ref, 'auto_update_check', v ? '1' : '0'),
           ),
           _OptionSwitch(
             key: const Key('update-mirror-switch'),
@@ -153,7 +152,7 @@ class _UpdateSectionState extends ConsumerState<UpdateSection> {
             subtitle: '开启后先尝试国内加速线路再直连 GitHub；关闭后直连优先，失败仍自动切换备用线路',
             value: preferMirrors,
             c: c,
-            onChanged: (v) => actions.updateSetting('update_prefer_mirrors', v ? '1' : '0'),
+            onChanged: (v) => updateAppSetting(ref, 'update_prefer_mirrors', v ? '1' : '0'),
           ),
           const SizedBox(height: 6),
           Text(

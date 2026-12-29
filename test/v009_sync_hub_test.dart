@@ -6,7 +6,6 @@ import 'package:magic_schedule/core/database/app_database.dart';
 import 'package:magic_schedule/core/models/contact.dart';
 import 'package:magic_schedule/core/models/schedule_item.dart';
 import 'package:magic_schedule/core/platform/system_account.dart';
-import 'package:magic_schedule/core/sync/contact_schedule_sync.dart';
 import 'package:magic_schedule/core/sync/sync_engine.dart';
 import 'package:magic_schedule/core/sync/sync_hub.dart';
 import 'package:magic_schedule/core/sync/system_account_sync.dart';
@@ -306,26 +305,6 @@ void main() {
       reason: '远端变更落到本地后必须回写到系统日历',
     );
     expect(report.localChanged, isTrue);
-  });
-
-  test('联系人「生日同步到日程」生成的事件镜像到系统日历', () async {
-    final log = <String>[];
-    final bridge = _LoggingSystemBridge(log);
-    final engine = _RecordingEngine(log);
-    final contact = Contact.create(
-      displayName: '生日镜像测试',
-      birthday: const ContactDate(year: 1990, month: 5, day: 20),
-    );
-    await AppDatabase.instance.saveContact(contact);
-    await ContactScheduleSync.reconcile();
-
-    final hub = buildHub(log, bridge, engine);
-    await hub.run(includeRemote: false, importOther: false);
-    expect(
-      bridge.pushedEvents.any((e) => (e['title'] as String?) == '生日镜像测试的生日'),
-      isTrue,
-      reason: '联系人生成的生日事件应出现在系统日历镜像中',
-    );
   });
 
   test('跨 isolate 并发：文件锁串行化三方同步，不交叉执行', () async {

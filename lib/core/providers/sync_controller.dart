@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../database/app_database.dart';
 import '../notifications/notification_service.dart';
+import '../platform/desktop_integration.dart';
 import '../platform/system_account.dart';
 import '../sync/auto_sync_scheduler.dart';
 import '../sync/sync_engine.dart';
@@ -12,7 +13,7 @@ import '../sync/sync_hub.dart';
 import '../sync/sync_status.dart';
 import '../sync/sync_status_store.dart';
 import '../sync/system_account_sync.dart';
-import '../sync/system_contact_sync.dart';
+import '../sync/conflict_resolver.dart';
 import 'data_providers.dart';
 import 'sync_providers.dart';
 
@@ -23,10 +24,10 @@ final syncHubProvider = Provider<SyncHub>((ref) => SyncHub(
       engine: ref.read(syncEngineProvider),
       systemService: ref.read(systemAccountSyncProvider),
     ));
-final systemContactSyncProvider =
-    Provider<SystemContactSyncService>((ref) => SystemContactSyncService());
 final systemAccountSyncProvider =
     Provider<SystemAccountSyncService>((ref) => SystemAccountSyncService());
+final conflictResolverProvider =
+    Provider<ConflictResolver>((ref) => ConflictResolver());
 
 /// 定时自动同步调度器：应用级单例，按配置周期拉取远端变更并同步本地。
 final autoSyncSchedulerProvider = Provider<AutoSyncScheduler>((ref) {
@@ -52,7 +53,6 @@ class SyncState {
 
 class SyncController extends Notifier<SyncState> {
   Timer? _timer;
-  final List<Future<void> Function()> _preTasks = [];
   bool _realtimeBusy = false;
   bool _realtimeAgain = false;
   bool _syncing = false;
@@ -92,6 +92,8 @@ class SyncController extends Notifier<SyncState> {
     ref.invalidate(syncAccountsProvider);
     ref.invalidate(calendarsProvider);
     ref.invalidate(addressBooksProvider);
+    ref.invalidate(pendingConflictsProvider);
+    ref.invalidate(cacheStatsProvider);
     if (localDataChanged) {
       ref.read(syncRevisionProvider.notifier).state++;
     }
@@ -103,9 +105,7 @@ class SyncController extends Notifier<SyncState> {
   /// 增删改实时同步：本地落库并刷新界面后排队。
   /// - 实时同步模式：防抖 300ms 推送全部远端同步源；
   /// - 定时同步模式：仅入队，等到下一个定时周期或手动同步时执行。
-  /// [beforeSync] 用于远端元数据操作（如 MKCALENDAR / PROPPATCH / DELETE）。
-  void triggerRealtime({Future<void> Function()? beforeSync}) {
-    if (beforeSync != null) _preTasks.add(beforeSync);
+  void triggerRealtime() {
     unawaited(_scheduleRealtimeIfAllowed());
   }
 
@@ -121,17 +121,6 @@ class SyncController extends Notifier<SyncState> {
     });
   }
 
-  Future<void> _drainPreTasks(List<String> messages) async {
-    while (_preTasks.isNotEmpty) {
-      final task = _preTasks.removeAt(0);
-      try {
-        await task();
-      } catch (e) {
-        messages.add('$e');
-      }
-    }
-  }
-
   Future<void> _runRealtime() async {
     if (_realtimeBusy) {
       _realtimeAgain = true;
@@ -144,7 +133,6 @@ class SyncController extends Notifier<SyncState> {
     var localChanged = false;
     String? fatalError;
     try {
-      await _drainPreTasks(messages);
       // v0.1.0：统一走三方同步总线，阶段与逐源状态实时广播
       final report = await ref.read(syncHubProvider).run(
             includeSystem: true,
@@ -208,7 +196,6 @@ class SyncController extends Notifier<SyncState> {
     final messages = <String>[];
     var localChanged = false;
     try {
-      await _drainPreTasks(messages);
       // v0.1.0：全量同步 = 三方同步总线，阶段/逐源进度实时广播
       final report = await ref.read(syncHubProvider).run(
             includeSystem: true,
@@ -241,28 +228,6 @@ class SyncController extends Notifier<SyncState> {
     }
   }
 
-  /// 同步手机系统通讯录：系统 ↔ 软件（随后触发 CardDAV 实时同步，使系统联系人进入云端）。
-  Future<SystemContactSyncResult> syncSystemContacts() async {
-    _status.begin(phase: SyncPhase.system, message: '正在同步系统通讯录…', totalSources: 1);
-    _status.sourceRunning('system_contacts', name: '系统通讯录');
-    SystemContactSyncResult result;
-    try {
-      result = await ref.read(systemContactSyncProvider).sync();
-    } catch (e) {
-      result = SystemContactSyncResult(error: '$e');
-    }
-    _status.sourceDone('system_contacts', name: '系统通讯录', error: result.error);
-    _status.finish(
-      message: result.ok ? '系统通讯录同步完成' : '系统通讯录同步失败：${result.error}',
-      error: result.error,
-    );
-    if (result.ok) {
-      ref.read(syncRevisionProvider.notifier).state++;
-      triggerRealtime();
-    }
-    return result;
-  }
-
   // ---------------- Android 系统账号（v0.0.8） ----------------
 
   /// 启动系统账号监听：系统侧联系人/日历变化 → 去抖 300ms 拉取合并；并消费离线待同步标记。
@@ -282,7 +247,25 @@ class SyncController extends Notifier<SyncState> {
       }
       final pending = await bridge.consumePending();
       if (pending) await _runSystemAccountSync();
+      final settings = await AppDatabase.instance.allSettings();
+      await setResidentBackgroundSyncEnabled(
+        enabled: (settings['background_service_enabled'] ?? '1') != '0',
+        minutes: await _syncIntervalMinutes(),
+      );
     } catch (_) {}
+  }
+
+  /// v0.2.0：配置完成后不开应用也自动双向同步。
+  /// Android 启用常驻前台服务 + ContentObserver + WorkManager 周期兜底；
+  /// Windows 启用每 15 分钟的无界面计划任务。
+  Future<void> setBackgroundServiceEnabled(bool enabled) async {
+    await AppDatabase.instance.setSetting(
+      'background_service_enabled', enabled ? '1' : '0');
+    final minutes = await _syncIntervalMinutes();
+    await setResidentBackgroundSyncEnabled(enabled: enabled, minutes: minutes);
+    if (DesktopIntegration.isDesktop) {
+      await DesktopIntegration.instance.setBackgroundService(enabled);
+    }
   }
 
   Future<int> _syncIntervalMinutes() async {
@@ -410,7 +393,9 @@ class SyncController extends Notifier<SyncState> {
     if (r.ok) {
       await db.markSyncAccountSuccess(id, at: DateTime.now().millisecondsSinceEpoch);
       try {
-        await SystemAccountBridge.instance.updatePeriodicSync(await _syncIntervalMinutes());
+        final minutes = await _syncIntervalMinutes();
+        await SystemAccountBridge.instance.updatePeriodicSync(minutes);
+        await setResidentBackgroundSyncEnabled(enabled: true, minutes: minutes);
       } catch (_) {}
     } else {
       await db.setSyncAccountError(id, r.error);
@@ -488,6 +473,19 @@ class SyncController extends Notifier<SyncState> {
 
   Future<void> openSystemAccountSettings() async {
     await SystemAccountBridge.instance.openAppSettings();
+  }
+
+  /// 应用差异审阅裁决，并把裁决结果同步到系统 ↔ 远端。
+  Future<ConflictResolutionResult> resolveConflicts(ConflictChoice choice, {int? id}) async {
+    final resolver = ref.read(conflictResolverProvider);
+    final result = id == null
+        ? await resolver.applyAll(choice)
+        : await resolver.apply(id, choice).then((_) => const ConflictResolutionResult(applied: 1));
+    ref.invalidate(pendingConflictsProvider);
+    ref.invalidate(cacheStatsProvider);
+    ref.read(syncRevisionProvider.notifier).state++;
+    await syncAll();
+    return result;
   }
 
   Future<void> syncOne(Map<String, Object?> account) async {

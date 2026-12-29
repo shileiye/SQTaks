@@ -282,7 +282,7 @@ class DesktopShellService with TrayListener, WindowListener {
         _onNavigate?.call(AppView.settings);
       case menuSync:
         unawaited(showWindow());
-        _onNavigate?.call(AppView.sync);
+        _onNavigate?.call(AppView.console);
       case menuQuit:
         unawaited(quit());
       default:

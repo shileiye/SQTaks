@@ -14,6 +14,7 @@ import 'core/platform/desktop_shell_service.dart';
 
 Future<bool> _detectStartHidden(List<String> args) async {
   if (args.any((a) => a == '--autostart' || a == '--hidden')) return true;
+  if (args.contains('--background-sync')) return true;
   if (!Platform.isWindows && !Platform.isMacOS && !Platform.isLinux) return false;
   // 兜底：部分平台未向 Dart main 注入参数时，通过原生桥接读取启动命令行
   try {
@@ -43,6 +44,17 @@ Future<void> main(List<String> args) async {
     debugPrint('[MagicSchedule] Platform error: $error\n$stack');
     return true;
   };
+
+  // v0.2.0：Windows 计划任务 / 命令行 --background-sync 无界面入口，执行三方同步后退出
+  if (args.contains('--background-sync')) {
+    try {
+      await AppDatabase.instance.database;
+      await runBackgroundSyncMain();
+    } catch (e, st) {
+      debugPrint('[MagicSchedule] background sync failed: $e\n$st');
+    }
+    exit(0);
+  }
 
   final startHidden = await _detectStartHidden(args);
   DesktopShellService.instance.startHiddenRequested = startHidden;

@@ -377,4 +377,20 @@ class MethodChannelSystemAccountBridge implements SystemAccountBridge {
   Future<void> openAppSettings() async {
     await _call<Object>('openAppSettings');
   }
+
+  /// v0.2.0：开启/关闭 Android 后台常驻服务（不开应用也监听本地变动并自动同步）。
+  Future<void> setResidentEnabled({required bool enabled, required int minutes}) async {
+    await _call<Object>('setResidentEnabled', {'enabled': enabled, 'minutes': minutes});
+  }
+}
+
+/// 后台常驻开关入口；仅在 Android 真实通道上生效，测试桩安全忽略。
+Future<void> setResidentBackgroundSyncEnabled({
+  required bool enabled,
+  required int minutes,
+}) async {
+  final bridge = SystemAccountBridge.instance;
+  if (bridge is MethodChannelSystemAccountBridge) {
+    await bridge.setResidentEnabled(enabled: enabled, minutes: minutes);
+  }
 }

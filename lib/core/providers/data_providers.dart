@@ -9,6 +9,14 @@ final syncRevisionProvider = StateProvider<int>((ref) => 0);
 
 final settingsProvider = AsyncNotifierProvider<SettingsNotifier, Map<String, String>>(SettingsNotifier.new);
 
+/// v0.2.0：统一设置写入入口（取代旧 itemActionsProvider.updateSetting）。
+Future<void> updateAppSetting(WidgetRef ref, String key, String value) async {
+  await AppDatabase.instance.setSetting(key, value);
+  ref.invalidate(settingsProvider);
+  ref.invalidate(themeIdProvider);
+  ref.invalidate(themeModeProvider);
+}
+
 class SettingsNotifier extends AsyncNotifier<Map<String, String>> {
   @override
   Future<Map<String, String>> build() => AppDatabase.instance.allSettings();
@@ -78,5 +86,25 @@ final visibleContactsProvider = Provider<List<Contact>>((ref) {
 
 final syncAccountsProvider = FutureProvider<List<Map<String, Object?>>>((ref) async {
   return AppDatabase.instance.getSyncAccounts();
+});
+
+/// 待裁决差异队列（系统与远端同时修改同一条时由控制台逐条审阅）。
+final pendingConflictsProvider = FutureProvider<List<Map<String, Object?>>>((ref) async {
+  ref.watch(syncRevisionProvider);
+  return AppDatabase.instance.getPendingConflicts();
+});
+
+/// 缓存统计（只读索引，供同步控制台展示）。
+final cacheStatsProvider = FutureProvider<Map<String, int>>((ref) async {
+  ref.watch(syncRevisionProvider);
+  final items = await AppDatabase.instance.getItems();
+  final contacts = await AppDatabase.instance.getContacts();
+  final conflicts = await AppDatabase.instance.getPendingConflicts();
+  return {
+    'events': items.where((i) => i.kind == ItemKind.event && !i.deleted).length,
+    'tasks': items.where((i) => i.kind == ItemKind.task && !i.deleted).length,
+    'contacts': contacts.where((c) => !c.deleted).length,
+    'conflicts': conflicts.length,
+  };
 });
 

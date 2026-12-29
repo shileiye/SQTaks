@@ -1,7 +1,7 @@
 name: magic_schedule
-description: "神奇日程管理 — 本地优先、跨端日程与任务管理器，支持 WebDAV/CalDAV 与系统原生日历双向同步。"
+description: "SQTaks — 系统通讯录/日程与远程 DAV 的中介同步工具，本地 SQLite 仅作缓存与对账，支持免打开后台自动双向同步。"
 publish_to: 'none'
-version: 0.1.1+2
+version: 0.2.0+1
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -14,9 +14,8 @@ dependencies:
   cupertino_icons: ^1.0.8
   material_ui: ^1.14.0
 
-  # 状态管理与路由
+  # 状态管理
   flutter_riverpod: ^2.6.1
-  go_router: ^14.6.2
 
   # 本地统一存储（SQLite）
   sqflite: ^2.4.2

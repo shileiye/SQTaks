@@ -192,7 +192,7 @@ class _UpdateRouteSelectorState extends ConsumerState<UpdateRouteSelector> {
   }
 
   Future<void> _selectMode(String mode) async {
-    await ref.read(itemActionsProvider).updateSetting('update_route_mode', mode);
+    await updateAppSetting(ref, 'update_route_mode', mode);
   }
 
   Future<void> _saveCustom() async {
@@ -207,9 +207,8 @@ class _UpdateRouteSelectorState extends ConsumerState<UpdateRouteSelector> {
       _customError = null;
     });
     try {
-      final actions = ref.read(itemActionsProvider);
-      await actions.updateSetting('update_custom_route', normalized);
-      await actions.updateSetting('update_route_mode', 'custom');
+      await updateAppSetting(ref, 'update_custom_route', normalized);
+      await updateAppSetting(ref, 'update_route_mode', 'custom');
       _customCtrl.text = normalized;
     } finally {
       if (mounted) setState(() => _saving = false);

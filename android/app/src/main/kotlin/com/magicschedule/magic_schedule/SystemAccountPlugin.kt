@@ -211,6 +211,20 @@ class SystemAccountPlugin(
                     null
                 }
             }
+            "setResidentEnabled" -> {
+                val args = call.arguments as? Map<*, *>
+                val enabled = args?.get("enabled") == true
+                val minutes = (args?.get("minutes") as? Number)?.toInt() ?: 15
+                respond(result) {
+                    if (enabled) {
+                        SqtaksResidentService.start(ctx)
+                        SystemAccountBridge.scheduleBackgroundSync(ctx, minutes, true)
+                    } else {
+                        SqtaksResidentService.stop(ctx)
+                    }
+                    null
+                }
+            }
             else -> result.notImplemented()
         }
     }

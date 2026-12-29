@@ -170,50 +170,6 @@ void main() {
     expect(tomb?.deleted, isTrue);
   });
 
-  test('CalDAV 日历清单远程 CRUD：MKCALENDAR / PROPPATCH / DELETE', () async {
-    await AppDatabase.instance.database;
-    final methods = <String>[];
-    final bodies = <String, String>{};
-    final client = _FakeClient((req) {
-      methods.add(req.method);
-      if (req is http.Request) bodies[req.method] = req.body;
-      if (req.method == 'PROPFIND') {
-        return http.Response(
-          '<?xml version="1.0"?><D:multistatus xmlns:D="DAV:" '
-          'xmlns:C="urn:ietf:params:xml:ns:caldav"><D:response>'
-          '<D:href>/caldav/u/</D:href><D:propstat><D:prop>'
-          '<C:calendar-home-set><D:href>/caldav/u/</D:href></C:calendar-home-set>'
-          '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>',
-          207,
-        );
-      }
-      if (req.method == 'MKCALENDAR') return http.Response('', 201);
-      if (req.method == 'PROPPATCH') return http.Response('<D:multistatus/>', 207);
-      if (req.method == 'DELETE') return http.Response('', 200);
-      return http.Response('', 404);
-    });
-    final engine = SyncEngine(client: client, secretReader: (_) async => 'pw');
-    final account = {
-      'id': 'cal_test',
-      'base_url': 'https://nas.example.com:50443/caldav/',
-      'username': 'u',
-    };
-
-    final url = await engine.createRemoteCalendar(account, 'cid1', '测试清单', '#B45309');
-    expect(url, startsWith('https://nas.example.com:50443/caldav/u/ms-cid1-'));
-    expect(methods, containsAllInOrder(['PROPFIND', 'MKCALENDAR', 'PROPPATCH']));
-    expect(bodies['MKCALENDAR'], contains('测试清单'));
-    expect(bodies['PROPPATCH'], contains('#B45309'));
-
-    await engine.updateRemoteCalendar(account, url!, name: '改名清单', colorHex: '#16806A');
-    expect(bodies['PROPPATCH'], contains('改名清单'));
-    expect(bodies['PROPPATCH'], contains('#16806A'));
-
-    final deleted = await engine.deleteRemoteCalendar(account, url);
-    expect(deleted, isTrue);
-    expect(methods.last, 'DELETE');
-  });
-
   test('CalDAV 首次同步去重：本地更新时覆盖远端，不产生重复', () async {
     await AppDatabase.instance.database;
     await AppDatabase.instance.clearAllItems();

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -15,7 +16,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
 
-  static const int schemaVersion = 8;
+  static const int schemaVersion = 9;
 
   /// 内置日历清单（首装仅保留必要结构；ID 被代码兜底引用，不可更改）。
   static const List<Map<String, Object?>> builtinCalendars = [
@@ -159,6 +160,7 @@ class AppDatabase {
         // v0.1.0：同步状态单一真相源（前台、后台 isolate、SyncAdapter 共享）
         await _createSyncStatusTable(db);
         await _createContactTables(db);
+        await _createConflictReviewTable(db);
         await _seedDefaults(db);
       },
       onUpgrade: (db, oldV, newV) async {
@@ -212,6 +214,10 @@ class AppDatabase {
         if (oldV < 8) {
           // v0.1.0：统一同步状态表（跨进程共享最近阶段、进度与逐源结果）
           await _createSyncStatusTable(db);
+        }
+        if (oldV < 9) {
+          // v0.2.0：双向对等冲突审阅队列（系统与远端同时修改时交用户裁决，不自动覆盖）
+          await _createConflictReviewTable(db);
         }
       },
     );
@@ -764,6 +770,75 @@ class AppDatabase {
   Future<void> deleteSyncState(String accountId, String itemUid) async {
     final db = await database;
     await db.delete('sync_state', where: 'account_id = ? AND item_uid = ?', whereArgs: [accountId, itemUid]);
+  }
+
+  // ---------- 冲突审阅队列（v0.2.0） ----------
+  static Future<void> _createConflictReviewTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS conflict_reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        uid TEXT NOT NULL,
+        entity TEXT NOT NULL CHECK(entity IN ('item','contact')),
+        account_id TEXT NOT NULL,
+        remote_href TEXT,
+        remote_etag TEXT,
+        local_json TEXT NOT NULL,
+        remote_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        resolved INTEGER NOT NULL DEFAULT 0,
+        resolution TEXT
+      )
+    ''');
+    await db.execute('CREATE INDEX idx_conflict_pending ON conflict_reviews(resolved, created_at)');
+  }
+
+  /// 入队一条待裁决差异。同一 (uid, remote_etag) 不重复入队。
+  Future<bool> enqueueConflict({
+    required String uid,
+    required String entity,
+    required String accountId,
+    required Object local,
+    required Object remote,
+    String? remoteHref,
+    String? remoteEtag,
+  }) async {
+    final db = await database;
+    final existing = await db.query(
+      'conflict_reviews',
+      where: 'uid = ? AND entity = ? AND remote_etag = ? AND resolved = 0',
+      whereArgs: [uid, entity, remoteEtag ?? ''],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) return false;
+    await db.insert('conflict_reviews', {
+      'uid': uid,
+      'entity': entity,
+      'account_id': accountId,
+      'remote_href': remoteHref,
+      'remote_etag': remoteEtag,
+      'local_json': jsonEncode(local),
+      'remote_json': jsonEncode(remote),
+      'created_at': DateTime.now().millisecondsSinceEpoch,
+      'resolved': 0,
+    });
+    return true;
+  }
+
+  Future<List<Map<String, Object?>>> getPendingConflicts() async {
+    final db = await database;
+    return db.query('conflict_reviews', where: 'resolved = 0', orderBy: 'created_at ASC');
+  }
+
+  Future<void> resolveConflict(int id, String resolution) async {
+    final db = await database;
+    await db.update('conflict_reviews', {'resolved': 1, 'resolution': resolution},
+        where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> resolveAllConflicts(String resolution) async {
+    final db = await database;
+    await db.update('conflict_reviews', {'resolved': 1, 'resolution': resolution},
+        where: 'resolved = 0');
   }
 
   // ---------- 统一同步状态（v0.1.0） ----------

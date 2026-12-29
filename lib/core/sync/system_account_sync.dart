@@ -8,7 +8,6 @@ import '../models/contact.dart';
 import '../models/schedule_item.dart';
 import '../platform/system_account.dart';
 import '../utils/date_utils.dart';
-import 'contact_schedule_sync.dart';
 import 'dedupe.dart';
 
 class SystemAccountSyncResult {
@@ -22,7 +21,6 @@ class SystemAccountSyncResult {
   final int eventsDeleted;
   final int imported;
   final int skipped;
-  final int derivedChanged;
   final String? error;
 
   const SystemAccountSyncResult({
@@ -36,13 +34,12 @@ class SystemAccountSyncResult {
     this.eventsDeleted = 0,
     this.imported = 0,
     this.skipped = 0,
-    this.derivedChanged = 0,
     this.error,
   });
 
   bool get ok => error == null;
 
-  /// v0.1.0：本次系统账号同步是否让本地数据发生变化（拉取/更新/删除/导入/派生生日）。
+  /// v0.2.0：本次系统账号同步是否让本地缓存发生变化（拉取/更新/删除/导入）。
   bool get localChanged =>
       contactsPulled > 0 ||
       contactsUpdated > 0 ||
@@ -50,8 +47,7 @@ class SystemAccountSyncResult {
       eventsPulled > 0 ||
       eventsUpdated > 0 ||
       eventsDeleted > 0 ||
-      imported > 0 ||
-      derivedChanged > 0;
+      imported > 0;
 
   @override
   String toString() {
@@ -150,7 +146,6 @@ class SystemAccountSyncService {
         error: '$err',
       );
     }
-    final derivedChanged = await ContactScheduleSync.reconcile();
     return SystemAccountSyncResult(
       contactsPulled: c.pulled,
       contactsUpdated: c.updated,
@@ -161,7 +156,6 @@ class SystemAccountSyncService {
       eventsPushed: e.pushed,
       eventsDeleted: e.deleted,
       imported: imported,
-      derivedChanged: derivedChanged,
     );
   }
 
@@ -195,7 +189,6 @@ class SystemAccountSyncService {
     }
     if (created > 0) {
       await _syncContacts();
-      await ContactScheduleSync.reconcile();
     }
     return created;
   }
@@ -444,52 +437,75 @@ class SystemAccountSyncService {
 
   // ---------------- 日程 ----------------
 
+  /// v0.2.0：VTODO 任务映射到系统日历事件时使用确定性前缀 UID。
+  static const String kTaskProjectionUidPrefix = 'sqtaks_task_';
+  static const String kTaskProjectionMarker = '[SQTaks任务]';
+
+  String _projectedUid(String uid) =>
+      uid.startsWith(kTaskProjectionUidPrefix) ? uid : '$kTaskProjectionUidPrefix$uid';
+
+  String _cacheUidFromProjected(String uid) => uid.startsWith(kTaskProjectionUidPrefix)
+      ? uid.substring(kTaskProjectionUidPrefix.length)
+      : uid;
+
+  String _taskDescription(ScheduleItem i) =>
+      '$kTaskProjectionMarker uid=${i.uid};status=${i.status.value};priority=${i.priority}\n${i.description}';
+
+  String _stripTaskDescription(String desc) {
+    final idx = desc.indexOf('\n');
+    if (!desc.startsWith(kTaskProjectionMarker)) return desc;
+    return idx < 0 ? '' : desc.substring(idx + 1);
+  }
+
   bool _isLocalEventToMirror(ScheduleItem i) {
-    if (i.kind != ItemKind.event) return false;
+    if (i.kind != ItemKind.event && i.kind != ItemKind.task) return false;
     if (i.deleted) return false;
-    // v0.0.9：联系人生成的生日/纪念日事件也镜像到系统日历（仅本地与系统，不推送到 CalDAV）
-    if (i.uid.startsWith(kNativeImportUidPrefix)) return false;
+    if (i.uid.startsWith(kNativeImportUidPrefix) || i.uid.startsWith(kTaskProjectionUidPrefix)) {
+      return false;
+    }
     if (i.calendarId == kNativeImportCalendarId) return false;
-    if ((i.startAt ?? i.effectiveStart) == null) return false;
-    return true;
+    if (i.kind == ItemKind.task) {
+      return (i.startAt ?? i.effectiveStart ?? i.dueAt) != null;
+    }
+    return (i.startAt ?? i.effectiveStart) != null;
   }
 
   Map<String, Object?> _eventPayload(ScheduleItem i) {
+    final isTask = i.kind == ItemKind.task;
+    final uid = isTask ? _projectedUid(i.uid) : i.uid;
+    final title = isTask ? '【任务】${i.title}' : i.title;
+    final description = isTask ? _taskDescription(i) : i.description;
     final allDay = i.allDay;
-    final derived = ContactScheduleSync.isGeneratedUid(i.uid);
+    final effectiveStart = isTask
+        ? (i.startAt ?? i.effectiveStart ?? i.dueAt)
+        : (i.startAt ?? i.effectiveStart);
     int? s;
     int? e;
     if (allDay) {
-      final sd = DateUtilsX.allDayDate((i.startAt ?? i.effectiveStart)!);
+      final sd = DateUtilsX.allDayDate(effectiveStart!);
       s = DateTime.utc(sd.year, sd.month, sd.day).millisecondsSinceEpoch;
       final ed = DateUtilsX.allDayEndExclusive(i);
       e = DateTime.utc(ed.year, ed.month, ed.day).millisecondsSinceEpoch;
     } else {
-      final st = (i.startAt ?? i.effectiveStart)!.toUtc();
+      final st = effectiveStart!.toUtc();
       s = st.millisecondsSinceEpoch;
       final rawEnd = i.endAt?.toUtc().millisecondsSinceEpoch;
       e = (rawEnd == null || rawEnd <= s) ? s + 3600000 : rawEnd;
     }
-    // 派生生日/纪念日：显式月日锚定，避免 ROM 对 2/29、31 号的 RRULE 漂移
-    final rrule = derived && allDay && (i.rrule ?? '').toUpperCase().contains('YEARLY')
-        ? ContactScheduleSync.systemCalendarRRule(ContactDate(
-            month: DateTime.fromMillisecondsSinceEpoch(s, isUtc: true).month,
-            day: DateTime.fromMillisecondsSinceEpoch(s, isUtc: true).day,
-          ))
-        : (i.rrule ?? '');
+    final rrule = i.rrule ?? '';
     return {
-      'uid': i.uid,
-      'title': i.title,
-      'description': i.description,
+      'uid': uid,
+      'title': title,
+      'description': description,
       'location': i.location,
       'startMs': s,
       'endMs': e,
       'allDay': allDay,
       'rrule': rrule,
       'hash': _eventHash(
-        uid: i.uid,
-        title: i.title,
-        description: i.description,
+        uid: uid,
+        title: title,
+        description: description,
         location: i.location,
         startMs: s,
         endMs: e,
@@ -525,13 +541,6 @@ class SystemAccountSyncService {
         .where((s) => s.isNotEmpty)
         .toList()
       ..sort();
-    if (ContactScheduleSync.isGeneratedUid(uid) &&
-        normalized.contains('FREQ=YEARLY')) {
-      final d = DateTime.fromMillisecondsSinceEpoch(startMs, isUtc: true);
-      return ContactScheduleSync.systemCalendarRRule(
-        ContactDate(month: d.month, day: d.day),
-      );
-    }
     return normalized.join(';');
   }
 
@@ -557,19 +566,28 @@ class SystemAccountSyncService {
     return sha256.convert(utf8.encode(raw)).toString();
   }
 
-  ScheduleItem _itemFromRow(SystemEventRow r, {required String uid, required String calendarId}) {
+  ScheduleItem _itemFromRow(SystemEventRow r,
+      {required String uid, required String calendarId, ItemKind kind = ItemKind.event}) {
     final now = DateTime.now().toUtc();
     final startMs = r.startMs!;
     final endMs = r.endMs ?? startMs + 3600000;
+    final isTask = kind == ItemKind.task;
+    var title = r.title.trim().isEmpty ? '未命名日程' : r.title.trim();
+    if (isTask && title.startsWith('【任务】')) title = title.substring(4).trim();
     return ScheduleItem(
       uid: uid,
-      kind: ItemKind.event,
-      title: r.title.trim().isEmpty ? '未命名日程' : r.title.trim(),
-      description: r.description,
+      kind: kind,
+      title: title,
+      description: isTask ? _stripTaskDescription(r.description) : r.description,
       location: r.location,
       calendarId: calendarId,
       startAt: DateTime.fromMillisecondsSinceEpoch(startMs, isUtc: true),
       endAt: DateTime.fromMillisecondsSinceEpoch(endMs <= startMs ? startMs + 86400000 : endMs, isUtc: true),
+      dueAt: isTask
+          ? DateTime.fromMillisecondsSinceEpoch(
+              endMs <= startMs ? startMs + 86400000 : endMs,
+              isUtc: true)
+          : null,
       allDay: r.allDay,
       rrule: r.rrule.trim().isEmpty ? null : r.rrule.trim(),
       createdAt: now,
@@ -595,13 +613,9 @@ class SystemAccountSyncService {
       if (r.startMs == null) continue;
       final uid = r.uid.trim().isNotEmpty ? r.uid.trim() : 'sysacc_event_${r.providerId}';
       seen.add(uid);
-      // 派生生日/纪念日由 ContactScheduleSync 单向管理，系统侧不可反向改写
-      if (ContactScheduleSync.isGeneratedUid(uid)) {
-        skipped++;
-        continue;
-      }
+      final cacheUid = _cacheUidFromProjected(uid);
       final nativeHash = _eventRowHash(r, uid);
-      final local = await db.getItemByUid(uid);
+      final local = await db.getItemByUid(cacheUid);
       final state = stateMap[uid];
       final lastHash = state?['local_hash'] as String?;
 
@@ -611,8 +625,8 @@ class SystemAccountSyncService {
           skipped++;
           continue;
         }
-        if (state != null) {
-          // 曾经同步但本地已硬删除：以本地删除为准，推送阶段会删除系统侧
+        if (state != null || uid.startsWith(kTaskProjectionUidPrefix)) {
+          // 曾经同步但本地已硬删除，或任务投影没有对应缓存任务：不复活
           skipped++;
           continue;
         }
@@ -658,7 +672,14 @@ class SystemAccountSyncService {
         applyNative = false;
       }
       if (applyNative) {
-        final merged = _itemFromRow(r, uid: uid, calendarId: local.calendarId).copyWith(
+        final merged = _itemFromRow(
+          r,
+          uid: cacheUid,
+          calendarId: local.calendarId,
+          kind: local.kind,
+        ).copyWith(
+          status: local.status,
+          priority: local.priority,
           createdAt: local.createdAt,
           alarmMinutes: local.alarmMinutes,
         );
@@ -680,15 +701,15 @@ class SystemAccountSyncService {
       for (final s in latestStates) {
         final uid = s['item_uid'] as String? ?? '';
         if (uid.isEmpty || seen.contains(uid)) continue;
-        final local = await db.getItemByUid(uid);
+        final cacheUid = _cacheUidFromProjected(uid);
+        final local = await db.getItemByUid(cacheUid);
         if (local == null) {
           await db.deleteSyncState(accountId, uid);
           continue;
         }
         if (local.deleted) continue;
         if (!_isLocalEventToMirror(local)) continue;
-        if (ContactScheduleSync.isGeneratedUid(uid)) continue;
-        await db.deleteItem(uid);
+        await db.deleteItem(cacheUid);
         await db.deleteSyncState(accountId, uid);
         deleted++;
       }
@@ -704,11 +725,12 @@ class SystemAccountSyncService {
     };
     for (final i in toMirror) {
       final h = _itemHash(i);
-      final prev = stateAfter[i.uid];
+      final projectedUid = i.kind == ItemKind.task ? _projectedUid(i.uid) : i.uid;
+      final prev = stateAfter[projectedUid];
       if (prev == null || prev['local_hash'] != h) {
         await db.upsertSyncState({
           'account_id': accountId,
-          'item_uid': i.uid,
+          'item_uid': projectedUid,
           'remote_href': 'system',
           'local_hash': h,
           'last_synced_at': nowMs,
@@ -755,19 +777,6 @@ class SystemAccountSyncService {
         if (i.calendarId != kNativeImportCalendarId && !i.uid.startsWith(kNativeImportUidPrefix))
           itemFingerprint(i),
     };
-    // v0.1.0：按「标题 + 月日 + YEARLY」识别与本地派生生日/纪念日重复的系统事件，
-    // 不比较 DTSTART 年份，避免联系人生日从系统日历/通讯录同步后重复导入、逐年堆叠。
-    final derivedFingerprints = <String>{
-      for (final i in all)
-        if (ContactScheduleSync.isGeneratedUid(i.uid) && i.startAt != null)
-          ContactScheduleSync.derivedFingerprint(
-                i.title,
-                DateUtilsX.allDayDate(i.startAt!),
-                allDay: i.allDay,
-                rrule: i.rrule,
-              ) ??
-              '',
-    }..remove('');
     final seen = <String>{};
     var changed = 0;
     for (final r in rows) {
@@ -775,13 +784,6 @@ class SystemAccountSyncService {
       final uid = '$kNativeImportUidPrefix${r.providerId}';
       seen.add(uid);
       final item = _itemFromRow(r, uid: uid, calendarId: kNativeImportCalendarId);
-      final derivedKey = ContactScheduleSync.derivedFingerprint(
-        item.title,
-        DateUtilsX.allDayDate(item.startAt!),
-        allDay: item.allDay,
-        rrule: item.rrule,
-      );
-      if (derivedKey != null && derivedFingerprints.contains(derivedKey)) continue;
       if (otherFingerprints.contains(itemFingerprint(item))) continue;
       final existing = byUid[uid];
       if (existing == null) {

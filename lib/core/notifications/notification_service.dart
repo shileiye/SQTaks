@@ -10,11 +10,8 @@ import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:workmanager/workmanager.dart';
 
 import '../database/app_database.dart';
-import '../models/schedule_item.dart';
 import '../platform/system_account.dart';
 import '../sync/sync_hub.dart';
-import '../utils/date_utils.dart';
-import '../utils/rrule.dart';
 
 const String backgroundSyncTask = 'magic_schedule_periodic_sync';
 
@@ -203,103 +200,26 @@ class NotificationService {
     }
   }
 
-  bool _alarmsRunning = false;
-  bool _alarmsQueued = false;
-  Timer? _alarmsDebounce;
-  final List<Completer<void>> _alarmsWaiters = [];
-
-  /// v0.0.9：合并通知重排。保存/删除/同步等路径可能在短时间内多次触发，
-  /// 这里用 20ms 合并窗口 + 单飞队列，把多轮「cancelAll + 逐条 zonedSchedule」合并为一次，
-  /// 避免主线程被平台调用阻塞造成保存/删除卡顿。
-  Future<void> scheduleUpcomingAlarms() {
-    final waiter = Completer<void>();
-    _alarmsWaiters.add(waiter);
-    _alarmsDebounce?.cancel();
-    _alarmsDebounce = Timer(const Duration(milliseconds: 20), _drainAlarmQueue);
-    return waiter.future;
-  }
-
-  Future<void> _drainAlarmQueue() async {
-    if (_alarmsRunning) {
-      _alarmsQueued = true;
-      return;
-    }
-    _alarmsRunning = true;
+  /// v0.2.0：中介模式下不再维护独立闹钟；仅在出现待裁决差异时提示用户进入审阅。
+  Future<void> scheduleUpcomingAlarms() async {
     try {
-      do {
-        _alarmsQueued = false;
-        final waiters = List<Completer<void>>.of(_alarmsWaiters);
-        _alarmsWaiters.clear();
-        try {
-          await _rescheduleAlarms();
-        } catch (e) {
-          debugPrint('scheduleUpcomingAlarms failed: $e');
-        }
-        for (final w in waiters) {
-          if (!w.isCompleted) w.complete();
-        }
-      } while (_alarmsQueued || _alarmsWaiters.isNotEmpty);
-    } finally {
-      _alarmsRunning = false;
-    }
-  }
-
-  Future<void> _rescheduleAlarms() async {
-    // 任意调用路径（含后台 isolate）都先确保时区与插件已就绪
-    await initForBackground();
-    final enabled = await AppDatabase.instance.getSetting('notifications_enabled', '1');
-    if (enabled != '1') return;
-    try {
-      await _plugin.cancelAll();
+      final enabled = await AppDatabase.instance.getSetting('notifications_enabled', '1');
+      if (enabled != '1') return;
+      final conflicts = await AppDatabase.instance.getPendingConflicts();
+      if (conflicts.isEmpty) return;
+      await initForBackground();
+      await _plugin.show(
+        20202,
+        'SQTaks · 待裁决差异',
+        '有 ${conflicts.length} 条系统与远端同时修改的内容，请在差异审阅中确认保留来源',
+        _notificationDetails(highPriority: false),
+        payload: 'conflicts',
+      );
     } catch (e) {
-      debugPrint('Notification plugin unavailable: $e');
-      return;
-    }
-    final now = DateTime.now();
-    final items = await AppDatabase.instance.getItems(from: now, to: now.add(const Duration(days: 14)));
-    final privacy = await AppDatabase.instance.getSetting('lockscreen_detail', 'full');
-    var scheduled = 0;
-    for (final item in items) {
-      final base = item.kind == ItemKind.event ? item.startAt : (item.startAt ?? item.dueAt);
-      if (base == null) continue;
-      final baseLocal = base.toLocal();
-      final occurrences = item.rrule != null && item.rrule!.isNotEmpty
-          ? RRule.parse(item.rrule!)
-              .occurrences(DateTime(baseLocal.year, baseLocal.month, baseLocal.day), now,
-                  now.add(const Duration(days: 14)), max: 40)
-              .map((d) => item.allDay
-                  ? d
-                  : DateTime(d.year, d.month, d.day, baseLocal.hour, baseLocal.minute,
-                      baseLocal.second))
-              .toList()
-          : [baseLocal];
-      for (final m in item.alarmMinutes) {
-        for (final occ in occurrences) {
-          final fireAt = occ.subtract(Duration(minutes: m));
-          if (!fireAt.isAfter(now) || scheduled >= 180) continue;
-          final body = privacy == 'private'
-              ? '您有一条新的日程提醒'
-              : '${DateUtilsX.hm(occ)} · ${item.location.isEmpty ? item.title : '${item.title} · ${item.location}'}';
-          try {
-            await _showAt(
-              id: _stableId(item.uid, m, occ),
-              title: m == 0 ? item.title : '${item.title} · 提前 $m 分钟',
-              body: body,
-              payload: item.uid,
-              at: tz.TZDateTime.from(fireAt, tz.local),
-              highPriority: true,
-            );
-            scheduled++;
-          } catch (e) {
-            debugPrint('Schedule notification skipped: $e');
-            continue;
-          }
-        }
-      }
+      debugPrint('conflict notification skipped: $e');
     }
   }
 
-  /// 发送立即通知用于验证系统权限与锁屏展示；返回错误信息（成功返回 null）。
   Future<String?> showTestNotification() async {
     try {
       await init();
@@ -329,26 +249,6 @@ class NotificationService {
     }
   }
 
-  Future<void> _showAt({
-    required int id,
-    required String title,
-    required String body,
-    required String payload,
-    required tz.TZDateTime at,
-    bool highPriority = false,
-  }) async {
-    await _plugin.zonedSchedule(
-      id,
-      title,
-      body,
-      at,
-      _notificationDetails(highPriority: highPriority),
-      payload: payload,
-      androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-      matchDateTimeComponents: null,
-    );
-  }
-
   NotificationDetails _notificationDetails({required bool highPriority}) {
     const darwin = DarwinNotificationDetails(
       presentAlert: true, presentBadge: true, presentSound: true,
@@ -375,12 +275,4 @@ class NotificationService {
     );
   }
 
-  int _stableId(String uid, int minute, DateTime occ) {
-    var h = 0;
-    final s = '$uid-$minute-${DateUtilsX.ymd(occ)}-${occ.hour}';
-    for (final c in s.codeUnits) {
-      h = ((h << 5) - h + c) & 0x3fffffff;
-    }
-    return h == 0 ? 1 : h;
-  }
 }
