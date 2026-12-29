@@ -544,11 +544,13 @@ object SystemAccountBridge {
         }
         val displayName = c["displayName"]?.toString()?.trim() ?: ""
         val givenName = c["givenName"]?.toString()?.trim() ?: ""
+        val middleName = c["middleName"]?.toString()?.trim() ?: ""
         val familyName = c["familyName"]?.toString()?.trim() ?: ""
-        if (displayName.isNotEmpty() || givenName.isNotEmpty() || familyName.isNotEmpty()) {
+        if (displayName.isNotEmpty() || givenName.isNotEmpty() || middleName.isNotEmpty() || familyName.isNotEmpty()) {
             insert(StructuredName.CONTENT_ITEM_TYPE) {
                 put(StructuredName.DISPLAY_NAME, displayName)
                 if (givenName.isNotEmpty()) put(StructuredName.GIVEN_NAME, givenName)
+                if (middleName.isNotEmpty()) put(StructuredName.MIDDLE_NAME, middleName)
                 if (familyName.isNotEmpty()) put(StructuredName.FAMILY_NAME, familyName)
             }
         }
@@ -556,38 +558,53 @@ object SystemAccountBridge {
             val map = raw as? Map<*, *> ?: return@forEach
             val number = map["value"]?.toString()?.trim() ?: return@forEach
             if (number.isEmpty()) return@forEach
-            val type = when (map["type"]?.toString()) {
-                "work" -> Phone.TYPE_WORK
-                "home" -> Phone.TYPE_HOME
-                else -> Phone.TYPE_MOBILE
-            }
+            val typeText = map["type"]?.toString() ?: "cell"
+            val label = map["label"]?.toString()?.trim() ?: ""
             insert(Phone.CONTENT_ITEM_TYPE) {
                 put(Phone.NUMBER, number)
-                put(Phone.TYPE, type)
+                if (typeText == "custom" || label.isNotEmpty()) {
+                    put(Phone.TYPE, Phone.TYPE_CUSTOM)
+                    if (label.isNotEmpty()) put(Phone.LABEL, label)
+                } else {
+                    put(Phone.TYPE, when (typeText) {
+                        "work" -> Phone.TYPE_WORK
+                        "home" -> Phone.TYPE_HOME
+                        else -> Phone.TYPE_MOBILE
+                    })
+                }
             }
         }
         (c["emails"] as? List<*>)?.forEach { raw ->
             val map = raw as? Map<*, *> ?: return@forEach
             val address = map["value"]?.toString()?.trim() ?: return@forEach
             if (address.isEmpty()) return@forEach
-            val type = when (map["type"]?.toString()) {
-                "work" -> Email.TYPE_WORK
-                "home" -> Email.TYPE_HOME
-                else -> Email.TYPE_OTHER
-            }
+            val typeText = map["type"]?.toString() ?: "home"
+            val label = map["label"]?.toString()?.trim() ?: ""
             insert(Email.CONTENT_ITEM_TYPE) {
                 put(Email.ADDRESS, address)
-                put(Email.TYPE, type)
+                if (typeText == "custom" || label.isNotEmpty()) {
+                    put(Email.TYPE, Email.TYPE_CUSTOM)
+                    if (label.isNotEmpty()) put(Email.LABEL, label)
+                } else {
+                    put(Email.TYPE, when (typeText) {
+                        "work" -> Email.TYPE_WORK
+                        "home" -> Email.TYPE_HOME
+                        else -> Email.TYPE_OTHER
+                    })
+                }
             }
         }
         val company = c["company"]?.toString()?.trim() ?: ""
+        val department = c["department"]?.toString()?.trim() ?: ""
         val title = c["title"]?.toString()?.trim() ?: ""
-        if (company.isNotEmpty() || title.isNotEmpty()) {
+        if (company.isNotEmpty() || department.isNotEmpty() || title.isNotEmpty()) {
             insert(Organization.CONTENT_ITEM_TYPE) {
                 if (company.isNotEmpty()) put(Organization.COMPANY, company)
+                if (department.isNotEmpty()) put(Organization.DEPARTMENT, department)
                 if (title.isNotEmpty()) put(Organization.TITLE, title)
             }
         }
+        ContactFields.write(c) { mime, block -> insert(mime, block) }
         val note = c["note"]?.toString()?.trim() ?: ""
         if (note.isNotEmpty()) {
             insert(Note.CONTENT_ITEM_TYPE) { put(Note.NOTE, note) }
@@ -601,25 +618,7 @@ object SystemAccountBridge {
         }
     }
 
-    private fun contactHash(c: Map<String, Any?>): String {
-        fun norm(v: Any?): String = (v?.toString() ?: "").trim().replace(Regex("\\s+"), " ")
-        val phones = (c["phones"] as? List<*>)?.mapNotNull { raw ->
-            val m = raw as? Map<*, *> ?: return@mapNotNull null
-            val v = m["value"]?.toString()?.trim() ?: ""
-            if (v.isEmpty()) null else "${m["type"]}:$v"
-        }?.sorted()?.joinToString(",") ?: ""
-        val emails = (c["emails"] as? List<*>)?.mapNotNull { raw ->
-            val m = raw as? Map<*, *> ?: return@mapNotNull null
-            val v = m["value"]?.toString()?.trim()?.lowercase() ?: ""
-            if (v.isEmpty()) null else "${m["type"]}:$v"
-        }?.sorted()?.joinToString(",") ?: ""
-        val raw = listOf(
-            norm(c["displayName"]), norm(c["givenName"]), norm(c["familyName"]),
-            norm(c["company"]), norm(c["title"]), norm(c["note"]),
-            c["birthday"]?.toString()?.trim() ?: "", phones, emails
-        ).joinToString("|")
-        return sha256(raw)
-    }
+    private fun contactHash(c: Map<String, Any?>): String = ContactFields.hash(c)
 
     fun pullContacts(ctx: Context, excludeOwnAccount: Boolean): List<Map<String, Any?>> {
         val out = ArrayList<Map<String, Any?>>()
@@ -740,10 +739,22 @@ object SystemAccountBridge {
                     val data3 = d.getString(3) ?: ""
                     when (mime) {
                         Phone.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
-                            phones.add(mapOf("value" to data1, "type" to contactTypeLabel(data2.toIntOrNull() ?: Phone.TYPE_MOBILE, true)))
+                            val pt = data2.toIntOrNull() ?: Phone.TYPE_MOBILE
+                            val pType = if (pt == Phone.TYPE_CUSTOM) "custom" else contactTypeLabel(pt, true)
+                            phones.add(mapOf(
+                                "value" to data1,
+                                "type" to pType,
+                                "label" to data3.takeIf { it.isNotBlank() },
+                            ))
                         }
                         Email.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
-                            emails.add(mapOf("value" to data1, "type" to contactTypeLabel(data2.toIntOrNull() ?: Email.TYPE_HOME, false)))
+                            val et = data2.toIntOrNull() ?: Email.TYPE_HOME
+                            val eType = if (et == Email.TYPE_CUSTOM) "custom" else contactTypeLabel(et, false)
+                            emails.add(mapOf(
+                                "value" to data1,
+                                "type" to eType,
+                                "label" to data3.takeIf { it.isNotBlank() },
+                            ))
                         }
                         StructuredName.CONTENT_ITEM_TYPE -> {
                             if (given.isEmpty()) given = data2
@@ -763,16 +774,22 @@ object SystemAccountBridge {
             }
         } catch (_: Throwable) {
         }
+        val dyn = ContactFields.read(resolver, "${ContactsContract.Data.CONTACT_ID} = ?", arrayOf(contactId.toString()))
         return mapOf(
             "sourceId" to "",
             "providerId" to contactId.toString(),
             "displayName" to displayName.ifEmpty { listOf(family, given).filter { it.isNotEmpty() }.joinToString("") },
             "givenName" to given,
+            "middleName" to dyn.middleName,
             "familyName" to family,
+            "nickname" to dyn.nickname,
             "phones" to phones,
             "emails" to emails,
             "company" to company,
+            "department" to dyn.department,
             "title" to title,
+            "avatar" to dyn.avatar,
+            "extraFields" to dyn.extraFields,
             "note" to note,
             "birthday" to birthday,
             "updatedAt" to updatedAt
@@ -808,10 +825,22 @@ object SystemAccountBridge {
                     val data3 = d.getString(3) ?: ""
                     when (mime) {
                         Phone.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
-                            phones.add(mapOf("value" to data1, "type" to contactTypeLabel(data2.toIntOrNull() ?: Phone.TYPE_MOBILE, true)))
+                            val pt = data2.toIntOrNull() ?: Phone.TYPE_MOBILE
+                            val pType = if (pt == Phone.TYPE_CUSTOM) "custom" else contactTypeLabel(pt, true)
+                            phones.add(mapOf(
+                                "value" to data1,
+                                "type" to pType,
+                                "label" to data3.takeIf { it.isNotBlank() },
+                            ))
                         }
                         Email.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
-                            emails.add(mapOf("value" to data1, "type" to contactTypeLabel(data2.toIntOrNull() ?: Email.TYPE_HOME, false)))
+                            val et = data2.toIntOrNull() ?: Email.TYPE_HOME
+                            val eType = if (et == Email.TYPE_CUSTOM) "custom" else contactTypeLabel(et, false)
+                            emails.add(mapOf(
+                                "value" to data1,
+                                "type" to eType,
+                                "label" to data3.takeIf { it.isNotBlank() },
+                            ))
                         }
                         StructuredName.CONTENT_ITEM_TYPE -> {
                             if (given.isEmpty()) given = data2
@@ -831,16 +860,22 @@ object SystemAccountBridge {
             }
         } catch (_: Throwable) {
         }
+        val dyn = ContactFields.read(resolver, "${ContactsContract.Data.RAW_CONTACT_ID} = ?", arrayOf(rawId.toString()))
         return mutableMapOf(
             "sourceId" to "",
             "providerId" to contactId.toString(),
             "displayName" to displayName,
             "givenName" to given,
+            "middleName" to dyn.middleName,
             "familyName" to family,
+            "nickname" to dyn.nickname,
             "phones" to phones,
             "emails" to emails,
             "company" to company,
+            "department" to dyn.department,
             "title" to title,
+            "avatar" to dyn.avatar,
+            "extraFields" to dyn.extraFields,
             "note" to note,
             "birthday" to birthday,
             "updatedAt" to updatedAt

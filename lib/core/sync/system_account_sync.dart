@@ -172,11 +172,16 @@ class SystemAccountSyncService {
       final contact = Contact.create(
         displayName: n.displayName.trim().isEmpty ? '未命名联系人' : n.displayName.trim(),
         givenName: n.givenName,
+        middleName: n.middleName,
         familyName: n.familyName,
+        nickname: n.nickname,
         phones: n.phones,
         emails: n.emails,
         company: n.company,
+        department: n.department,
         title: n.title,
+        avatar: n.avatar,
+        extraFields: n.extraFields,
         note: n.note,
         birthday: n.birthday,
         syncBirthday: true,
@@ -226,11 +231,16 @@ class SystemAccountSyncService {
         final created = Contact.create(
           displayName: n.displayName.trim().isEmpty ? '未命名联系人' : n.displayName.trim(),
           givenName: n.givenName,
+          middleName: n.middleName,
           familyName: n.familyName,
+          nickname: n.nickname,
           phones: n.phones,
           emails: n.emails,
           company: n.company,
+          department: n.department,
           title: n.title,
+          avatar: n.avatar,
+          extraFields: n.extraFields,
           note: n.note,
           birthday: n.birthday,
           syncBirthday: true,
@@ -279,11 +289,16 @@ class SystemAccountSyncService {
           displayName:
               n.displayName.trim().isEmpty ? local.displayName : n.displayName.trim(),
           givenName: n.givenName.trim().isEmpty ? local.givenName : n.givenName.trim(),
+          middleName: n.middleName.trim().isEmpty ? local.middleName : n.middleName.trim(),
           familyName: n.familyName.trim().isEmpty ? local.familyName : n.familyName.trim(),
+          nickname: n.nickname,
           phones: n.phones,
           emails: n.emails,
           company: n.company,
+          department: n.department,
           title: n.title,
+          avatar: n.avatar,
+          extraFields: n.extraFields,
           note: n.note,
           birthday: n.birthday,
           clearBirthday: n.birthday == null,
@@ -321,15 +336,39 @@ class SystemAccountSyncService {
           'uid': c.uid,
           'displayName': c.displayName,
           'givenName': c.givenName,
+          'middleName': c.middleName,
           'familyName': c.familyName,
+          'nickname': c.nickname,
           'phones': [
-            for (final p in c.phones) {'value': p.value, 'type': p.type},
+            for (final p in c.phones)
+              {
+                'value': p.value,
+                'type': p.type,
+                if (p.label != null && p.label!.isNotEmpty) 'label': p.label,
+              },
           ],
           'emails': [
-            for (final e in c.emails) {'value': e.value, 'type': e.type},
+            for (final e in c.emails)
+              {
+                'value': e.value,
+                'type': e.type,
+                if (e.label != null && e.label!.isNotEmpty) 'label': e.label,
+              },
           ],
           'company': c.company,
+          'department': c.department,
           'title': c.title,
+          'avatar': c.avatar,
+          'extraFields': [
+            for (final f in c.extraFields)
+              {
+                'key': f.key,
+                'value': f.rawValue,
+                if (f.components != null) 'components': f.components,
+                if (f.type != null && f.type!.isNotEmpty) 'type': f.type,
+                if (f.label != null && f.label!.isNotEmpty) 'label': f.label,
+              },
+          ],
           'note': c.note,
           'birthday': c.birthday?.toVCard4Date(),
         },
@@ -364,11 +403,16 @@ class SystemAccountSyncService {
         uid: 'sysacc_probe_${n.providerId}',
         displayName: n.displayName,
         givenName: n.givenName,
+        middleName: n.middleName,
         familyName: n.familyName,
+        nickname: n.nickname,
         phones: n.phones,
         emails: n.emails,
         company: n.company,
+        department: n.department,
         title: n.title,
+        avatar: n.avatar,
+        extraFields: n.extraFields,
         note: n.note,
         birthday: n.birthday,
         createdAt: DateTime.now().toUtc(),
@@ -378,59 +422,80 @@ class SystemAccountSyncService {
   String _localHash(Contact c) => _hashContactFields(
         displayName: c.displayName,
         givenName: c.givenName,
+        middleName: c.middleName,
         familyName: c.familyName,
+        nickname: c.nickname,
         phones: c.phones,
         emails: c.emails,
         company: c.company,
+        department: c.department,
         title: c.title,
+        avatar: c.avatar,
         note: c.note,
         birthday: c.birthday,
+        extraFields: c.extraFields,
       );
 
   String _payloadHash(SystemContactRow n) => _hashContactFields(
         displayName: n.displayName,
         givenName: n.givenName,
+        middleName: n.middleName,
         familyName: n.familyName,
+        nickname: n.nickname,
         phones: n.phones,
         emails: n.emails,
         company: n.company,
+        department: n.department,
         title: n.title,
+        avatar: n.avatar,
         note: n.note,
         birthday: n.birthday,
+        extraFields: n.extraFields,
       );
 
   String _hashContactFields({
     required String displayName,
     required String givenName,
+    required String middleName,
     required String familyName,
+    required String nickname,
     required List<ContactValue> phones,
     required List<ContactValue> emails,
     required String company,
+    required String department,
     required String title,
+    required String avatar,
     required String note,
     required ContactDate? birthday,
+    required List<ContactField> extraFields,
   }) {
     String norm(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');
     final p = phones
         .where((e) => e.value.trim().isNotEmpty)
-        .map((e) => '${e.type}:${e.value.trim()}')
+        .map((e) => '${e.type}:${e.label ?? ''}:${e.value.trim()}')
         .toList()
       ..sort();
     final em = emails
         .where((e) => e.value.trim().isNotEmpty)
-        .map((e) => '${e.type}:${e.value.trim().toLowerCase()}')
+        .map((e) => '${e.type}:${e.label ?? ''}:${e.value.trim().toLowerCase()}')
         .toList()
       ..sort();
+    final extra = extraFields.map((f) => f.fingerprint).toList()..sort();
     final raw = [
       norm(displayName),
       norm(givenName),
+      norm(middleName),
       norm(familyName),
+      norm(nickname),
       norm(company),
+      norm(department),
       norm(title),
+      norm(avatar),
       norm(note),
       birthday?.toVCard4Date() ?? '',
       p.join(','),
       em.join(','),
+      extra.join(';'),
     ].join('|');
     return sha256.convert(utf8.encode(raw)).toString();
   }

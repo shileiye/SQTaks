@@ -16,7 +16,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
 
-  static const int schemaVersion = 9;
+  static const int schemaVersion = 11;
 
   /// 内置日历清单（首装仅保留必要结构；ID 被代码兜底引用，不可更改）。
   static const List<Map<String, Object?>> builtinCalendars = [
@@ -216,6 +216,25 @@ class AppDatabase {
           await _createSyncStatusTable(db);
         }
         if (oldV < 9) {
+          // v0.1.2：联系人动态字段扩展（部门 + 地址/网址/社交工具/任意自定义字段）
+          if (!await _hasColumn(db, 'contacts', 'department')) {
+            await db.execute("ALTER TABLE contacts ADD COLUMN department TEXT DEFAULT ''");
+          }
+          if (!await _hasColumn(db, 'contacts', 'extra_fields')) {
+            await db.execute("ALTER TABLE contacts ADD COLUMN extra_fields TEXT DEFAULT '[]'");
+          }
+        }
+        if (oldV < 10) {
+          // v0.1.3：中间名、头像；移除旧版单地址字段（迁移为结构化 ADR 动态字段）
+          if (!await _hasColumn(db, 'contacts', 'middle_name')) {
+            await db.execute("ALTER TABLE contacts ADD COLUMN middle_name TEXT DEFAULT ''");
+          }
+          if (!await _hasColumn(db, 'contacts', 'avatar')) {
+            await db.execute("ALTER TABLE contacts ADD COLUMN avatar TEXT DEFAULT ''");
+          }
+          await _migrateLegacyAddressToAdr(db);
+        }
+        if (oldV < 11) {
           // v0.2.0：双向对等冲突审阅队列（系统与远端同时修改时交用户裁决，不自动覆盖）
           await _createConflictReviewTable(db);
         }
@@ -364,6 +383,46 @@ class AppDatabase {
     }
   }
 
+  /// v0.1.3：旧版单地址兼容字段迁移到结构化 ADR 动态字段，保留历史地址数据。
+  static Future<void> _migrateLegacyAddressToAdr(Database db) async {
+    final hasAddr = await _hasColumn(db, 'contacts', 'address');
+    if (!hasAddr) return;
+    final hasExtra = await _hasColumn(db, 'contacts', 'extra_fields');
+    final rows = await db.query('contacts', columns: [
+      'id',
+      'address',
+      if (hasExtra) 'extra_fields',
+    ]);
+    for (final r in rows) {
+      final addr = (r['address'] as String? ?? '').trim();
+      if (addr.isEmpty) continue;
+      final rawExtra = (r['extra_fields'] as String? ?? '[]');
+      List<dynamic> list;
+      try {
+        final decoded = jsonDecode(rawExtra);
+        list = decoded is List ? List<dynamic>.from(decoded) : <dynamic>[];
+      } catch (_) {
+        list = <dynamic>[];
+      }
+      final hasAdr = list.any((e) =>
+          e is Map && (e['k'] ?? e['key'] ?? '').toString().trim().toUpperCase() == 'ADR');
+      if (!hasAdr) {
+        list.add({
+          'k': 'ADR',
+          'v': addr,
+          'c': ['', '', addr, '', '', '', ''],
+          't': 'home',
+        });
+      }
+      await db.update(
+        'contacts',
+        {'extra_fields': jsonEncode(list), 'address': ''},
+        where: 'id = ?',
+        whereArgs: [r['id']],
+      );
+    }
+  }
+
   static Future<bool> _hasColumn(Database db, String table, String column) async {
     final rows = await db.rawQuery('PRAGMA table_info($table)');
     return rows.any((r) => r['name'] == column);
@@ -391,16 +450,20 @@ class AppDatabase {
         uid TEXT NOT NULL UNIQUE,
         display_name TEXT NOT NULL,
         given_name TEXT DEFAULT '',
+        middle_name TEXT DEFAULT '',
         family_name TEXT DEFAULT '',
         nickname TEXT DEFAULT '',
         phones TEXT DEFAULT '[]',
         emails TEXT DEFAULT '[]',
         company TEXT DEFAULT '',
+        department TEXT DEFAULT '',
         title TEXT DEFAULT '',
         address TEXT DEFAULT '',
+        avatar TEXT DEFAULT '',
         note TEXT DEFAULT '',
         birthday TEXT,
         events TEXT DEFAULT '[]',
+        extra_fields TEXT DEFAULT '[]',
         sync_birthday INTEGER NOT NULL DEFAULT 1,
         sync_events INTEGER NOT NULL DEFAULT 1,
         version INTEGER NOT NULL DEFAULT 1,

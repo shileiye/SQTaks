@@ -17,6 +17,7 @@
 - **任务落地系统**：CalDAV VTODO 映射为系统日历事件（确定性 `sqtaks_task_` UID、`【任务】` 标题与元数据标记），系统侧编辑回写为缓存任务并同步远端；Windows 通过 WinRT `AppointmentStore` 落地。
 - **免打开后台同步**：Android 常驻前台服务持有 ContentObserver 实时监听系统通讯录/日历变动，配合 SyncAdapter / WorkManager 周期轮询远端、开机自启；Windows 每 15 分钟无界面计划任务（`--background-sync`）。
 - **完整索引缓存**：缓存正文、UID/ETag/系统 ID 映射、内容哈希与同步状态，支持快速三方对账、去重、冲突审阅与只读检索；账户密码仅存系统安全存储引用键。
+- **联系人动态字段**：保留 v0.1.2–v0.1.4 的部门、地址、网址、社交工具、自定义字段、姓名拆分与头像在 vCard / 系统 / 缓存间的三方同步。
 - **协议与兼容**：CalDAV（群晖 Calendar 5000/5001、通用 DAV）、CardDAV（vCard 3.0 写出、3.0/4.0 读取）、WebDAV；首次同步按内容指纹与联系人特征去重；保留多线路应用内更新，v0.1.1 用户可平滑升级（schema v9 兼容升级，既有账户与缓存保留）。
 
 ## 界面
@@ -54,7 +55,7 @@ Android 构建需 JDK 17 与 Android SDK；Windows 构建需 Visual Studio C++ �
 
 `.github/workflows/release.yml`：
 
-1. **Analyze & Test**：静态分析与 110 项单元 / Widget / 同步测试
+1. **Analyze & Test**：静态分析与 119 项单元 / Widget / 同步测试
 2. **Build Windows Desktop**：`windows-latest` 上 `flutter build windows --release` 并打包 zip
 3. **Build Android APK**：`ubuntu-latest` + JDK 17 + Android SDK 构建通用 APK
 4. **Publish GitHub Release**：推送 `v*` 标签时自动创建 Release 并附带 Windows / Android 产物与 `SHA256SUMS.txt`
@@ -76,7 +77,7 @@ lib/
 └── main.dart      # 常规入口 + --background-sync 无界面入口 + backgroundSyncMain
 android/ ios/ macos/ windows/   # 各端工程与原生桥接（Android SyncAdapter + 常驻服务）
 docs/                           # 历史产品规划、UI 规范与阶段交付记录
-test/                           # 110 项单元与 Widget 测试
+test/                           # 119 项单元与 Widget 测试
 sqtaks-020-refactor-decisions.md # v0.2.0 重构决策记录
 ```
 

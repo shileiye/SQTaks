@@ -1,6 +1,11 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:uuid/uuid.dart';
+
+import 'contact_field.dart';
+
+export 'contact_field.dart';
 
 const _uuid = Uuid();
 
@@ -122,11 +127,29 @@ class ContactDate {
 class ContactValue {
   final String value;
   final String type;
-  const ContactValue(this.value, {this.type = 'cell'});
+  /// 可选自定义标签（Apple/Synology itemN.X-ABLabel / vCard 4.0 LABEL 参数）
+  final String? label;
+  /// 可选保留参数（避免未知 TYPE/PREF 等在往返中丢失）
+  final Map<String, String> params;
+  const ContactValue(
+    this.value, {
+    this.type = 'cell',
+    this.label,
+    this.params = const {},
+  });
 
-  Map<String, Object?> toJson() => {'v': value, 't': type};
-  factory ContactValue.fromJson(Map<String, dynamic> j) =>
-      ContactValue(j['v'] as String? ?? '', type: j['t'] as String? ?? 'cell');
+  Map<String, Object?> toJson() => {
+        'v': value,
+        't': type,
+        if (label != null && label!.isNotEmpty) 'l': label,
+        if (params.isNotEmpty) 'p': params,
+      };
+  factory ContactValue.fromJson(Map<String, dynamic> j) => ContactValue(
+        j['v'] as String? ?? '',
+        type: j['t'] as String? ?? 'cell',
+        label: j['l'] as String?,
+        params: (j['p'] as Map?)?.map((k, v) => MapEntry(k.toString(), v.toString())) ?? const {},
+      );
 }
 
 class ContactEvent {
@@ -148,16 +171,23 @@ class Contact {
   final String uid;
   final String displayName;
   final String givenName;
+  /// 中间名（vCard N 的第 3 段 / Android StructuredName.MIDDLE_NAME）
+  final String middleName;
   final String familyName;
   final String nickname;
   final List<ContactValue> phones;
   final List<ContactValue> emails;
   final String company;
+  /// 部门（ORG 第 2 段起，支持 ';' 分隔的多级部门）
+  final String department;
   final String title;
-  final String address;
+  /// 头像：data:image/...;base64,... 或 http(s) URL（同步自 CardDAV PHOTO / 系统通讯录）
+  final String avatar;
   final String note;
   final ContactDate? birthday;
   final List<ContactEvent> events;
+  /// 动态字段：地址（ADR）、网址（URL）、社交工具（IMPP / X-SKYPE 等）以及一切未知扩展。
+  final List<ContactField> extraFields;
   final bool syncBirthday;
   final bool syncEvents;
   final int version;
@@ -174,16 +204,19 @@ class Contact {
     required this.uid,
     required this.displayName,
     this.givenName = '',
+    this.middleName = '',
     this.familyName = '',
     this.nickname = '',
     this.phones = const [],
     this.emails = const [],
     this.company = '',
+    this.department = '',
     this.title = '',
-    this.address = '',
+    this.avatar = '',
     this.note = '',
     this.birthday,
     this.events = const [],
+    this.extraFields = const [],
     this.syncBirthday = true,
     this.syncEvents = true,
     this.version = 1,
@@ -198,16 +231,19 @@ class Contact {
   factory Contact.create({
     required String displayName,
     String givenName = '',
+    String middleName = '',
     String familyName = '',
     String nickname = '',
     List<ContactValue> phones = const [],
     List<ContactValue> emails = const [],
     String company = '',
+    String department = '',
     String title = '',
-    String address = '',
+    String avatar = '',
     String note = '',
     ContactDate? birthday,
     List<ContactEvent> events = const [],
+    List<ContactField> extraFields = const [],
     bool syncBirthday = true,
     bool syncEvents = true,
   }) {
@@ -216,16 +252,19 @@ class Contact {
       uid: _uuid.v4(),
       displayName: displayName,
       givenName: givenName,
+      middleName: middleName,
       familyName: familyName,
       nickname: nickname,
       phones: phones,
       emails: emails,
       company: company,
+      department: department,
       title: title,
-      address: address,
+      avatar: avatar,
       note: note,
       birthday: birthday,
       events: events,
+      extraFields: extraFields,
       syncBirthday: syncBirthday,
       syncEvents: syncEvents,
       createdAt: now,
@@ -240,24 +279,46 @@ class Contact {
   }
 
   String get primaryPhone => phones.isEmpty ? '' : phones.first.value;
+
+  /// 按生日计算周岁；生日为空、非法、无年份或晚于当前日期时返回 null（界面不显示年龄）。
+  int? ageAt(DateTime now) {
+    final b = birthday;
+    if (b == null || !b.isValid || b.year == null) return null;
+    final birth = DateTime(b.year!, b.month, b.day);
+    final today = DateTime(now.year, now.month, now.day);
+    if (birth.isAfter(today)) return null;
+    var age = now.year - b.year!;
+    if (now.month < b.month || (now.month == b.month && now.day < b.day)) age--;
+    return age < 0 ? null : age;
+  }
   String get primaryEmail => emails.isEmpty ? '' : emails.first.value;
+
+  List<ContactField> fieldsOf(String category) =>
+      extraFields.where((f) => f.category == category).toList();
+  List<ContactField> get addresses => fieldsOf('address');
+  List<ContactField> get urls => fieldsOf('url');
+  List<ContactField> get socials => fieldsOf('social');
+  List<ContactField> get customFields => fieldsOf('other');
 
   Contact copyWith({
     int? id,
     String? uid,
     String? displayName,
     String? givenName,
+    String? middleName,
     String? familyName,
     String? nickname,
     List<ContactValue>? phones,
     List<ContactValue>? emails,
     String? company,
+    String? department,
     String? title,
-    String? address,
+    String? avatar,
     String? note,
     ContactDate? birthday,
     bool clearBirthday = false,
     List<ContactEvent>? events,
+    List<ContactField>? extraFields,
     bool? syncBirthday,
     bool? syncEvents,
     int? version,
@@ -275,16 +336,19 @@ class Contact {
       uid: uid ?? this.uid,
       displayName: displayName ?? this.displayName,
       givenName: givenName ?? this.givenName,
+      middleName: middleName ?? this.middleName,
       familyName: familyName ?? this.familyName,
       nickname: nickname ?? this.nickname,
       phones: phones ?? this.phones,
       emails: emails ?? this.emails,
       company: company ?? this.company,
+      department: department ?? this.department,
       title: title ?? this.title,
-      address: address ?? this.address,
+      avatar: avatar ?? this.avatar,
       note: note ?? this.note,
       birthday: clearBirthday ? null : (birthday ?? this.birthday),
       events: events ?? this.events,
+      extraFields: extraFields ?? this.extraFields,
       syncBirthday: syncBirthday ?? this.syncBirthday,
       syncEvents: syncEvents ?? this.syncEvents,
       version: version ?? this.version,
@@ -302,16 +366,19 @@ class Contact {
         'uid': uid,
         'display_name': displayName,
         'given_name': givenName,
+        'middle_name': middleName,
         'family_name': familyName,
         'nickname': nickname,
         'phones': jsonEncode(phones.map((e) => e.toJson()).toList()),
         'emails': jsonEncode(emails.map((e) => e.toJson()).toList()),
         'company': company,
+        'department': department,
         'title': title,
-        'address': address,
+        'avatar': avatar,
         'note': note,
         'birthday': birthday == null ? null : jsonEncode(birthday!.toJson()),
         'events': jsonEncode(events.map((e) => e.toJson()).toList()),
+        'extra_fields': ContactField.encodeList(extraFields),
         'sync_birthday': syncBirthday ? 1 : 0,
         'sync_events': syncEvents ? 1 : 0,
         'version': version,
@@ -348,16 +415,19 @@ class Contact {
       uid: m['uid'] as String,
       displayName: m['display_name'] as String? ?? '',
       givenName: m['given_name'] as String? ?? '',
+      middleName: m['middle_name'] as String? ?? '',
       familyName: m['family_name'] as String? ?? '',
       nickname: m['nickname'] as String? ?? '',
       phones: decodeList(m['phones'], ContactValue.fromJson),
       emails: decodeList(m['emails'], ContactValue.fromJson),
       company: m['company'] as String? ?? '',
+      department: m['department'] as String? ?? '',
       title: m['title'] as String? ?? '',
-      address: m['address'] as String? ?? '',
+      avatar: m['avatar'] as String? ?? '',
       note: m['note'] as String? ?? '',
       birthday: birthday,
       events: decodeList(m['events'], ContactEvent.fromJson),
+      extraFields: ContactField.decodeList(m['extra_fields']),
       syncBirthday: (m['sync_birthday'] as int? ?? 1) == 1,
       syncEvents: (m['sync_events'] as int? ?? 1) == 1,
       version: m['version'] as int? ?? 1,
@@ -376,4 +446,37 @@ extension on String {
     final list = runes.toList();
     return String.fromCharCodes(list.take(n));
   }
+}
+
+/// 解析头像 data URL 的 base64 字节；URL 或非法值返回 null。
+Uint8List? decodeAvatarBytes(String avatar) {
+  final s = avatar.trim();
+  final m = RegExp(r'^data:[^;]+;base64,(.*)$', dotAll: true).firstMatch(s);
+  if (m == null) return null;
+  try {
+    return base64Decode(m.group(1)!.replaceAll(RegExp(r'\s+'), ''));
+  } catch (_) {
+    return null;
+  }
+}
+
+final _cjkNamePart = RegExp(r'^[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF·•]+$');
+
+/// 根据姓氏 / 中间名 / 名字拼出全名：中文姓名不加空格，英文或其他语言保留空格。
+String composeContactFullName(String family, String middle, String given) {
+  final parts = [family.trim(), middle.trim(), given.trim()]
+      .where((s) => s.isNotEmpty)
+      .toList();
+  if (parts.isEmpty) return '';
+  if (parts.every(_cjkNamePart.hasMatch)) return parts.join('');
+  return parts.join(' ');
+}
+
+final _cjkDisplayName = RegExp(r'^[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF·•\s]+$');
+
+/// 中文全名展示/保存时去除空格，英文或其他语言保留原有空格。
+String displayContactName(String name) {
+  final s = name.trim();
+  if (s.isEmpty || !_cjkDisplayName.hasMatch(s)) return s;
+  return s.replaceAll(RegExp(r'\s+'), '');
 }

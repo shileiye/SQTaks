@@ -11,7 +11,14 @@ void main() {
       emails: const [ContactValue('linwei@example.com', type: 'home')],
       company: '神奇工作室',
       title: '产品经理',
-      address: '成都市高新区 1 号',
+      extraFields: const [
+        ContactField(
+          key: 'ADR',
+          value: '成都市高新区 1 号',
+          components: ['', '', '成都市高新区 1 号', '', '', '', ''],
+          type: 'home',
+        ),
+      ],
       note: '喜欢徒步\n与手冲咖啡',
       birthday: const ContactDate(year: 1992, month: 3, day: 18),
       events: const [
@@ -40,7 +47,7 @@ void main() {
     expect(d.emails.first.type, 'home');
     expect(d.company, '神奇工作室');
     expect(d.title, '产品经理');
-    expect(d.address, '成都市高新区 1 号');
+    expect(d.addresses.single.displayValue, '成都市高新区 1 号');
     expect(d.note, '喜欢徒步\n与手冲咖啡');
     expect(d.birthday, const ContactDate(year: 1992, month: 3, day: 18));
     expect(d.events.length, 2);
