@@ -28,7 +28,7 @@ Future<bool?> showContactEditorDialog(BuildContext context, {Contact? contact}) 
 
 const _kPhoneTypeOptions = ['cell', 'work', 'home', 'custom'];
 const _kEmailTypeOptions = ['home', 'work', 'other', 'custom'];
-const _kSocialPresets = ['qq', 'skype', 'wechat', 'telegram', 'whatsapp', 'other'];
+const _kSocialPresets = ContactTypeMappings.socialProtocolRaws;
 const _kUrlPresets = ['profile', 'blog', 'home', 'work', 'other'];
 
 class _ValueRow {
@@ -124,7 +124,8 @@ class _DynamicRow {
       if (key.isEmpty) return null;
     }
     if (category == 'social') {
-      if (outType == 'custom') outType = customType.text.trim().toLowerCase();
+      if (outType == 'custom') outType = customType.text.trim();
+      outType = ContactTypeMappings.canonicalProtocol(outType);
       if (type != originalType) {
         key = 'IMPP';
         if (outType.isEmpty || outType == 'custom') outType = 'other';
@@ -1379,7 +1380,10 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
     final c = colorsOf(context);
     final mappings = ref.watch(contactTypeMappingsProvider).value ?? ContactTypeMappings.defaults;
     const protocols = [..._kSocialPresets, 'custom'];
-    final current = row.type.trim().toLowerCase();
+    final current = row.type.trim().isNotEmpty
+        ? ContactTypeMappings.canonicalProtocol(row.type)
+        : ContactTypeMappings.canonicalProtocol(
+            row.base.key.startsWith('X-') ? row.base.key.substring(2) : '');
     final isPreset = _kSocialPresets.contains(current);
     final selected = isPreset ? current : 'custom';
     return Padding(

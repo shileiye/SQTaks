@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 
 import '../database/app_database.dart';
 import '../models/contact.dart';
+import '../models/contact_type_mapping.dart';
 import '../models/schedule_item.dart';
 import '../platform/system_account.dart';
 import '../utils/date_utils.dart';
@@ -628,7 +629,7 @@ class SystemAccountSyncService {
         .map((e) => '${e.type}:${e.label ?? ''}:${e.value.trim().toLowerCase()}')
         .toList()
       ..sort();
-    final extra = extraFields.map((f) => f.fingerprint).toList()..sort();
+    final extra = extraFields.map(_extraFieldFingerprint).toList()..sort();
     final raw = [
       norm(displayName),
       norm(givenName),
@@ -646,6 +647,29 @@ class SystemAccountSyncService {
       extra.join(';'),
     ].join('|');
     return sha256.convert(utf8.encode(raw)).toString();
+  }
+
+  /// v0.3.7：社交字段参与系统侧内容哈希时做协议/键名归一：
+  /// vCard 的 X-QQ / X-SKYPE 与 Android 读回的 IMPP+协议名视为同一字段，
+  /// 协议大小写/别名（QQ / google_talk 等）以及 `qq:123` 这类 URI 前缀不影响比对，
+  /// 避免仅因系统通讯录存储形态不同而误判「系统侧修改」造成三端漂移。
+  String _extraFieldFingerprint(ContactField f) {
+    if (!f.isSocial) return f.fingerprint;
+    var proto = (f.type ?? '').trim();
+    final tl = proto.toLowerCase();
+    if (proto.isEmpty || tl == 'custom') {
+      if (f.key.startsWith('X-')) {
+        proto = f.key.substring(2);
+      } else if ((f.label ?? '').trim().isNotEmpty) {
+        proto = f.label!.trim();
+      }
+    }
+    proto = ContactTypeMappings.canonicalProtocol(proto);
+    if (proto.isEmpty) proto = 'other';
+    var value = f.value.trim();
+    final idx = value.lastIndexOf(':');
+    if (idx >= 0 && idx < value.length - 1) value = value.substring(idx + 1).trim();
+    return 'IMPP|$value|$proto';
   }
 
   // ---------------- 日程 ----------------

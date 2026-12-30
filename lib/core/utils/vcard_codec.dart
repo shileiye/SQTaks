@@ -1,4 +1,5 @@
 import '../models/contact.dart';
+import '../models/contact_type_mapping.dart';
 
 class _VProp {
   final String name;
@@ -276,9 +277,20 @@ class VCardCodec {
         final label = e.params['LABEL'] ??
             (e.group != null ? groupLabels[e.group!] : null);
         String? type = _typeFrom(e.params, fallback: null) ?? e.params['X-SERVICE-TYPE'];
-        if (e.name == 'IMPP' && type == null) {
-          final scheme = val.split(':').firstOrNull?.trim().toLowerCase() ?? '';
-          if (scheme.isNotEmpty && scheme.length <= 20 && !scheme.contains(' ')) type = scheme;
+        if (e.name == 'IMPP') {
+          if (type == null) {
+            final scheme = val.split(':').firstOrNull?.trim().toLowerCase() ?? '';
+            if (scheme.isNotEmpty && scheme.length <= 20 && !scheme.contains(' ')) type = scheme;
+          }
+          // v0.3.7：IMPP 协议统一小写并归一别名（TYPE=QQ / X-SERVICE-TYPE=QQ → qq），
+          // 与 Android 系统通讯录协议名保持一致，避免大小写或别名造成同步漂移。
+          final canonical = ContactTypeMappings.canonicalProtocol(type);
+          type = canonical.isEmpty ? 'other' : canonical;
+          final service = e.params['X-SERVICE-TYPE'];
+          if (service != null) {
+            final cs = ContactTypeMappings.canonicalProtocol(service);
+            if (cs.isNotEmpty) e.params['X-SERVICE-TYPE'] = cs;
+          }
         }
         extraFields.add(ContactField(
           key: e.name,

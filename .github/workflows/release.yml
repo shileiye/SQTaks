@@ -15,7 +15,7 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.3.6'
+  APP_VERSION: '0.3.7'
   APP_BUILD: '1'
 
 jobs:
@@ -104,6 +104,9 @@ jobs:
           grep -q 'android.provider.CONTACTS_STRUCTURE' android/app/src/main/AndroidManifest.xml
           grep -q 'pullDeletedContactSourceIds' android/app/src/main/kotlin/com/magicschedule/magic_schedule/SystemAccountBridge.kt
           grep -q 'RAW_CONTACT_IS_READ_ONLY' android/app/src/main/kotlin/com/magicschedule/magic_schedule/SystemAccountBridge.kt
+          grep -q 'open-contact-type-mapping' lib/features/settings/settings_view.dart
+          grep -q 'imProtocolName(data5.toIntOrNull(), data6)' android/app/src/main/kotlin/com/magicschedule/magic_schedule/ContactFields.kt
+          grep -q 'ContactsContract.Data.DATA10' android/app/src/main/kotlin/com/magicschedule/magic_schedule/ContactFields.kt
           test -f android/app/src/main/kotlin/com/magicschedule/magic_schedule/CameraPermissionPlugin.kt
           grep -q 'com.magicschedule/camera_permission' android/app/src/main/kotlin/com/magicschedule/magic_schedule/CameraPermissionPlugin.kt
       - name: Build Android release APK
@@ -176,26 +179,26 @@ jobs:
           draft: false
           prerelease: false
           body: |
-            ## SQTaks v${{ env.APP_VERSION }} — 神奇通讯录可编辑双向同步、分账号数量排除禁用通讯录
+            ## SQTaks v${{ env.APP_VERSION }} — 联系人字段类型映射恢复与系统通讯录协议统一
 
-            「神奇通讯录」账号联系人开放系统通讯录增删改权限：系统侧新建/编辑/删除（含删光与批量删）同步到应用缓存与远端 CardDAV，远端增删改也同步回缓存与系统通讯录；推送到小米「神奇通讯录」的联系人排除仅属于已禁用远程通讯录的联系人。
+            在设置页恢复「联系人字段类型映射管理」入口；修复远程 QQ 同步到系统通讯录被读回为 Skype 的原生列映射错误，并统一 vCard / 应用 / Android 系统通讯录的类型映射。
 
             ### 下载
             - **Windows 桌面版（x64）**：`SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip`，解压后运行 `SQTaks.exe`
             - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装
             - 校验文件：`SHA256SUMS.txt`（应用内更新同时核对 GitHub API 资产摘要）
 
-            ### v0.3.6 核心变更
-            - **分账号数量排除禁用通讯录**：仅属于已禁用远程通讯录（无任何启用通讯录归属）的联系人不再推送到「神奇通讯录」，小米联系人分账号显示数量随之排除；联系人共享于启用通讯录或暂无归属时仍正常推送
-            - **系统通讯录开放增删改**：恢复 `res/xml/contacts.xml` 的 `<EditSchema>` 与 `CONTACTS_STRUCTURE` 声明（不恢复 Settings/Groups 主动写入），并显式写入 `RAW_CONTACT_IS_READ_ONLY=0` / `Data.IS_READ_ONLY=0`，让系统通讯录允许对「神奇通讯录」联系人新建、编辑、删除
-            - **系统 → 缓存 → 远端**：系统侧编辑按字段覆盖（支持清空字段），系统侧新建联系人写入默认远程 CardDAV 通讯录（无可用远程时仅缓存+系统），原生推送按 providerId 认领系统新建的无 SOURCE_ID raw contact 并补写 SOURCE_ID
-            - **系统删除传播**：原生新增 `pullDeletedContactSourceIds` 读取 `DELETED=1` 的 SOURCE_ID，真实删光/批量删也能传播到缓存与远端；读取失败、账号重建等异常仍保留误删熔断
-            - **远端 → 缓存 → 系统**：远端删除最后一个通讯录归属时同步软删除本地并移除系统「神奇通讯录」镜像，避免远端已删联系人残留；系统改动通知不再被「完成后 5 秒」窗口静默丢弃
-            - **兼容性**：数据库 schema 仍为 v13，无需迁移；既有账户、缓存与冲突队列保留
+            ### v0.3.7 核心变更
+            - **字段类型映射管理恢复**：设置页新增「联系人 → 管理映射」，可增删改 / 恢复默认（home→住宅、blog→博客、qq→QQ 等），保存后下拉选项与联系人详情即时生效
+            - **QQ 变 Skype 根因修复**：原生 `ContactFields.read` 读取即时通讯时误把 `DATA2`（Im.TYPE=3 OTHER）当作协议列，而 3 恰好等于 `PROTOCOL_SKYPE`；改为读取 `DATA5`(PROTOCOL) / `DATA6`(CUSTOM_PROTOCOL)
+            - **系统通讯录映射统一**：扩展社交协议默认映射与编辑器预设（AIM/MSN/Yahoo/Google Talk/ICQ/Jabber/LINE 等），协议名统一小写与别名归一；未知协议以 `PROTOCOL_CUSTOM + CUSTOM_PROTOCOL` 原样保留，不再折叠成其它协议
+            - **同步哈希归一**：系统侧内容哈希将 X-QQ / X-SKYPE 与 Android 读回的 IMPP+协议名、URI 前缀差异视为同一字段，避免仅因存储形态不同误判系统修改导致三端漂移
+            - **同时修复原生列映射**：地址 ADR 按 Android 列别名（含 DATA10 国家）还原七段；组织职位读取 DATA4、部门读取 DATA5，避免系统通讯录读回时字段错位
+            - **兼容性**：数据库 schema 仍为 v13，无需迁移；既有账户、缓存、映射配置与冲突队列保留
 
             ### 测试与设计
-            - `flutter analyze` 无问题，`flutter test` 全量通过（新增 v0.3.6 联系人可编辑与双向同步用例）
-            - 设计规范：`docs/30-v0.3.6-神奇通讯录可编辑与双向同步.md`
+            - `flutter analyze` 无问题，`flutter test` 167 项全部通过（新增 v0.3.7 映射/协议归一/设置入口/原生列映射约束 5 项）
+            - 设计规范：`docs/31-v0.3.7-字段类型映射恢复与系统通讯录协议统一.md`
           files: |
             dist/SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip
             dist/SQTaks-v${{ env.APP_VERSION }}-android.apk

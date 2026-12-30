@@ -25,6 +25,47 @@ class ContactTypeMappings {
   final List<ContactTypeMapping> items;
   const ContactTypeMappings(this.items);
 
+  /// 社交工具 / 即时通讯协议的规范原始值（与 vCard TYPE、Android Im 协议名统一）。
+  /// 这些值只作为存储与映射键，界面显示文字由映射表决定。
+  static const List<String> socialProtocolRaws = [
+    'qq', 'skype', 'wechat', 'telegram', 'whatsapp', 'signal', 'line',
+    'dingtalk', 'feishu', 'aim', 'msn', 'yahoo', 'gtalk', 'icq', 'jabber', 'other',
+  ];
+
+  /// 协议别名归一：大小写、X- 前缀、常见写法统一到 [socialProtocolRaws] 的规范值。
+  static String canonicalProtocol(String? raw) {
+    var s = (raw ?? '').trim().toLowerCase();
+    if (s.startsWith('x-')) s = s.substring(2).trim();
+    if (s.isEmpty) return '';
+    switch (s) {
+      case 'weixin':
+      case 'wx':
+        return 'wechat';
+      case 'google_talk':
+      case 'googletalk':
+      case 'google talk':
+      case 'gtalk':
+        return 'gtalk';
+      case 'windows live':
+      case 'windows_live':
+      case 'window live':
+      case 'live':
+      case 'msn':
+        return 'msn';
+      case 'sky':
+        return 'skype';
+      case 'qq':
+        return 'qq';
+      default:
+        return s;
+    }
+  }
+
+  static bool isPresetSocial(String? raw) {
+    final c = canonicalProtocol(raw);
+    return c == 'other' || socialProtocolRaws.contains(c);
+  }
+
   static const List<ContactTypeMapping> defaultItems = [
     ContactTypeMapping(raw: 'home', display: '住宅'),
     ContactTypeMapping(raw: 'work', display: '工作'),
@@ -43,8 +84,15 @@ class ContactTypeMappings {
     ContactTypeMapping(raw: 'telegram', display: 'Telegram'),
     ContactTypeMapping(raw: 'whatsapp', display: 'WhatsApp'),
     ContactTypeMapping(raw: 'signal', display: 'Signal'),
+    ContactTypeMapping(raw: 'line', display: 'LINE'),
     ContactTypeMapping(raw: 'dingtalk', display: '钉钉'),
     ContactTypeMapping(raw: 'feishu', display: '飞书'),
+    ContactTypeMapping(raw: 'aim', display: 'AIM'),
+    ContactTypeMapping(raw: 'msn', display: 'MSN'),
+    ContactTypeMapping(raw: 'yahoo', display: 'Yahoo'),
+    ContactTypeMapping(raw: 'gtalk', display: 'Google Talk'),
+    ContactTypeMapping(raw: 'icq', display: 'ICQ'),
+    ContactTypeMapping(raw: 'jabber', display: 'Jabber'),
   ];
 
   static const ContactTypeMappings defaults = ContactTypeMappings(defaultItems);
@@ -103,9 +151,9 @@ class ContactTypeMappings {
     final t = (f.type ?? '').trim();
     final tl = t.toLowerCase();
     if (f.isSocial) {
-      if (tl.isNotEmpty && tl != 'custom') return tl;
-      if (l.isNotEmpty) return l;
-      if (f.key.startsWith('X-')) return f.key.substring(2).toLowerCase();
+      if (tl.isNotEmpty && tl != 'custom') return canonicalProtocol(tl);
+      if (l.isNotEmpty) return canonicalProtocol(l);
+      if (f.key.startsWith('X-')) return canonicalProtocol(f.key.substring(2));
       return tl == 'custom' ? 'custom' : '';
     }
     if (f.isUrl || f.isAddress) {

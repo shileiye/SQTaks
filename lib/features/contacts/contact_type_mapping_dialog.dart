@@ -132,8 +132,8 @@ class _ContactTypeMappingDialogState extends State<_ContactTypeMappingDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              '原始文字为 vCard / 系统通讯录的存储值（如 home、blog），显示文字用于下拉选项与联系人详情（如 住宅、博客）。'
-              '未配置的原始文字与自定义类型按原文显示。',
+              '原始文字为 vCard / 系统通讯录的统一存储值（如 home、blog、qq、wechat），显示文字用于下拉选项与联系人详情（如 住宅、博客、QQ、微信）。'
+              '仅影响显示，不改变写入 vCard / 系统通讯录的原始值；未配置的原始文字与自定义类型按原文显示。',
               style: TextStyle(fontSize: 11, color: c.textSub, height: 1.45),
             ),
             const SizedBox(height: 10),

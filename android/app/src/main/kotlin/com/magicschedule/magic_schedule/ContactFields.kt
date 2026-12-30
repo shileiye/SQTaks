@@ -39,6 +39,7 @@ object ContactFields {
         ContactsContract.Data.DATA7,
         ContactsContract.Data.DATA8,
         ContactsContract.Data.DATA9,
+        ContactsContract.Data.DATA10,
         ContactsContract.Data.DATA15,
     )
 
@@ -61,13 +62,15 @@ object ContactFields {
                     val data7 = d.getString(7) ?: ""
                     val data8 = d.getString(8) ?: ""
                     val data9 = d.getString(9) ?: ""
+                    val data10 = d.getString(10) ?: ""
                     when (mime) {
-                        Organization.CONTENT_ITEM_TYPE -> if (data4.isNotBlank()) department = data4
+                        // v0.3.7：Organization.DEPARTMENT = DATA5（此前误读 DATA4 标题列）
+                        Organization.CONTENT_ITEM_TYPE -> if (data5.isNotBlank()) department = data5
                         Nickname.CONTENT_ITEM_TYPE -> if (data1.isNotBlank() && nickname.isEmpty()) nickname = data1
                         StructuredName.CONTENT_ITEM_TYPE -> if (data5.isNotBlank() && middleName.isEmpty()) middleName = data5
                         Photo.CONTENT_ITEM_TYPE -> if (avatar.isEmpty()) {
                             try {
-                                val blob = d.getBlob(10)
+                                val blob = d.getBlob(11)
                                 if (blob != null && blob.isNotEmpty()) {
                                     val isPng = blob.size >= 4 && blob[0] == 0x89.toByte() &&
                                         blob[1] == 0x50.toByte() && blob[2] == 0x4E.toByte() && blob[3] == 0x47.toByte()
@@ -78,13 +81,17 @@ object ContactFields {
                             }
                         }
                         StructuredPostal.CONTENT_ITEM_TYPE -> {
-                            val parts = listOf(data4, data5, data3, data6, data7, data8, data9)
+                            // v0.3.7：按 Android 列别名还原 ADR 七段：
+                            // POBOX=DATA5、NEIGHBORHOOD(地址2)=DATA6、STREET=DATA4、
+                            // CITY=DATA7、REGION=DATA8、POSTCODE=DATA9、COUNTRY=DATA10。
+                            val parts = listOf(data5, data6, data4, data7, data8, data9, data10)
                             if (parts.any { it.isNotBlank() }) {
                                 extra.add(mapOf(
                                     "key" to "ADR",
-                                    "value" to (data1.ifBlank { parts.filter { it.isNotBlank() }.joinToString(" ") }),
+                                    "value" to parts.filter { it.isNotBlank() }.joinToString(" "),
                                     "components" to parts,
                                     "type" to postalTypeLabel(data2.toIntOrNull()),
+                                    "label" to data3.ifBlank { null },
                                 ))
                             }
                         }
@@ -97,11 +104,13 @@ object ContactFields {
                             ))
                         }
                         Im.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
+                            // v0.3.7：协议列是 DATA5(PROTOCOL) 与 DATA6(CUSTOM_PROTOCOL)；
+                            // 此前误把 DATA2(Im.TYPE，值 3=OTHER) 当协议，恰好等于 PROTOCOL_SKYPE(3)，
+                            // 导致 QQ 等所有社交工具被读回为 skype。
                             extra.add(mapOf(
                                 "key" to "IMPP",
                                 "value" to data1,
-                                "type" to imProtocolName(data2.toIntOrNull(), data3),
-                                "label" to imTypeLabel(data4.toIntOrNull()),
+                                "type" to imProtocolName(data5.toIntOrNull(), data6),
                             ))
                         }
                         Event.CONTENT_ITEM_TYPE -> {
@@ -172,8 +181,8 @@ object ContactFields {
                         put(StructuredPostal.FORMATTED_ADDRESS, parts.filter { it.isNotBlank() }.joinToString(" "))
                         val t = postalType(typeText)
                         put(StructuredPostal.TYPE, t)
-                        if (t == StructuredPostal.TYPE_CUSTOM && label.isNotEmpty()) {
-                            put(StructuredPostal.LABEL, label)
+                        if (t == StructuredPostal.TYPE_CUSTOM) {
+                            put(StructuredPostal.LABEL, label.ifEmpty { typeText.ifEmpty { "custom" } })
                         }
                     }
                 }
@@ -190,7 +199,9 @@ object ContactFields {
                 "IMPP", "X-SKYPE", "X-QQ", "X-WECHAT", "X-TELEGRAM", "X-WHATSAPP" -> {
                     val handle = value.substringAfterLast(':').ifEmpty { value }
                     if (handle.isBlank()) continue
-                    val proto = if (key.startsWith("X-")) key.removePrefix("X-").lowercase() else typeText
+                    // v0.3.7：统一协议名（小写 + 别名归一）；未知协议以 PROTOCOL_CUSTOM 保存原协议名，不再折叠
+                    val rawProto = if (key.startsWith("X-")) key.removePrefix("X-") else typeText
+                    val proto = canonicalProtocol(rawProto).ifEmpty { "other" }
                     insert(Im.CONTENT_ITEM_TYPE) {
                         put(Im.DATA, handle)
                         val p = imProtocol(proto)
@@ -248,6 +259,7 @@ object ContactFields {
     private fun postalType(type: String): Int = when (type) {
         "work" -> StructuredPostal.TYPE_WORK
         "other" -> StructuredPostal.TYPE_OTHER
+        "custom" -> StructuredPostal.TYPE_CUSTOM
         else -> StructuredPostal.TYPE_HOME
     }
 
@@ -269,33 +281,44 @@ object ContactFields {
         else -> Website.TYPE_OTHER
     }
 
+    /** v0.3.7：协议名归一（与 Dart ContactTypeMappings.canonicalProtocol 保持一致）。 */
+    private fun canonicalProtocol(raw: String): String {
+        val s = raw.trim().lowercase().removePrefix("x-").trim()
+        return when (s) {
+            "" -> ""
+            "weixin", "wx" -> "wechat"
+            "google_talk", "googletalk", "google talk", "gtalk" -> "gtalk"
+            "windows live", "windows_live", "window live", "live", "msn" -> "msn"
+            "sky" -> "skype"
+            else -> s
+        }
+    }
+
     private fun imProtocolName(type: Int?, custom: String): String = when (type) {
-        Im.PROTOCOL_QQ -> "qq"
-        Im.PROTOCOL_SKYPE -> "skype"
-        Im.PROTOCOL_YAHOO -> "yahoo"
+        Im.PROTOCOL_AIM -> "aim"
         Im.PROTOCOL_MSN -> "msn"
+        Im.PROTOCOL_YAHOO -> "yahoo"
+        Im.PROTOCOL_SKYPE -> "skype"
+        Im.PROTOCOL_QQ -> "qq"
         Im.PROTOCOL_GOOGLE_TALK -> "gtalk"
         Im.PROTOCOL_ICQ -> "icq"
         Im.PROTOCOL_JABBER -> "jabber"
-        Im.PROTOCOL_CUSTOM -> custom.ifBlank { "other" }
+        Im.PROTOCOL_NETMEETING -> "netmeeting"
+        Im.PROTOCOL_CUSTOM -> canonicalProtocol(custom).ifEmpty { "other" }
         else -> "other"
     }
 
-    private fun imProtocol(name: String): Int = when (name) {
-        "qq" -> Im.PROTOCOL_QQ
-        "skype" -> Im.PROTOCOL_SKYPE
-        "yahoo" -> Im.PROTOCOL_YAHOO
+    private fun imProtocol(name: String): Int = when (canonicalProtocol(name)) {
+        "aim" -> Im.PROTOCOL_AIM
         "msn" -> Im.PROTOCOL_MSN
+        "yahoo" -> Im.PROTOCOL_YAHOO
+        "skype" -> Im.PROTOCOL_SKYPE
+        "qq" -> Im.PROTOCOL_QQ
         "gtalk" -> Im.PROTOCOL_GOOGLE_TALK
         "icq" -> Im.PROTOCOL_ICQ
         "jabber" -> Im.PROTOCOL_JABBER
+        "netmeeting" -> Im.PROTOCOL_NETMEETING
         else -> Im.PROTOCOL_CUSTOM
-    }
-
-    private fun imTypeLabel(type: Int?): String = when (type) {
-        Im.TYPE_HOME -> "home"
-        Im.TYPE_WORK -> "work"
-        else -> "other"
     }
 
     private fun eventTypeLabel(type: Int): String = when (type) {

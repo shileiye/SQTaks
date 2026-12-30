@@ -4,12 +4,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/database/app_database.dart';
+import '../../core/models/contact_type_mapping.dart';
 import '../../core/notifications/notification_service.dart';
 import '../../core/platform/desktop_integration.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/update/app_version.dart';
 import '../../core/update/update_controller.dart';
+import '../contacts/contact_type_mapping_dialog.dart';
 import 'update_section.dart';
 
 class SettingsView extends ConsumerWidget {
@@ -26,6 +28,8 @@ class SettingsView extends ConsumerWidget {
     final info = ref.watch(appInfoProvider).value;
     final versionLabel = info?.versionLabel ?? 'v$kAppFallbackVersion';
     final bgOn = (settings['background_service_enabled'] ?? '1') != '0';
+    final typeMappings =
+        ref.watch(contactTypeMappingsProvider).value ?? ContactTypeMappings.defaults;
 
     Future<void> setSetting(String key, String value) async {
       await AppDatabase.instance.setSetting(key, value);
@@ -111,6 +115,34 @@ class SettingsView extends ConsumerWidget {
             icon: const Icon(Icons.notifications_active_outlined, size: 18),
             label: const Text('发送测试通知'),
           ),
+        ]),
+        _Section(title: '联系人', c: c, children: [
+          Row(children: [
+            Expanded(
+              child: Text(
+                '字段类型映射管理（如 home → 住宅、blog → 博客、qq → QQ）；'
+                '下拉选项与联系人详情统一使用显示文字，未配置或自定义类型按原文显示。',
+                style: TextStyle(fontSize: 12, color: c.textSub, height: 1.45),
+              ),
+            ),
+            const SizedBox(width: 12),
+            OutlinedButton(
+              key: const Key('open-contact-type-mapping'),
+              onPressed: () async {
+                final result =
+                    await showContactTypeMappingDialog(context, initial: typeMappings);
+                if (result == null) return;
+                await ref
+                    .read(itemActionsProvider)
+                    .updateSetting('contact_type_mappings', result.encode());
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('已保存联系人字段类型映射')));
+                }
+              },
+              child: const Text('管理映射'),
+            ),
+          ]),
         ]),
         _Section(title: '外观主题', c: c, children: [
           Wrap(

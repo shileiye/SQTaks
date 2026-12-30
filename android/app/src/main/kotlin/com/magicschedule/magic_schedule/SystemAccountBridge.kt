@@ -1010,7 +1010,8 @@ object SystemAccountBridge {
                     ContactsContract.Data.MIMETYPE,
                     ContactsContract.Data.DATA1,
                     ContactsContract.Data.DATA2,
-                    ContactsContract.Data.DATA3
+                    ContactsContract.Data.DATA3,
+                    ContactsContract.Data.DATA4
                 ),
                 "${ContactsContract.Data.CONTACT_ID} = ?", arrayOf(contactId.toString()), null
             )?.use { d ->
@@ -1019,6 +1020,7 @@ object SystemAccountBridge {
                     val data1 = d.getString(1) ?: ""
                     val data2 = d.getString(2) ?: ""
                     val data3 = d.getString(3) ?: ""
+                    val data4 = d.getString(4) ?: ""
                     when (mime) {
                         Phone.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
                             val pt = data2.toIntOrNull() ?: Phone.TYPE_MOBILE
@@ -1043,8 +1045,9 @@ object SystemAccountBridge {
                             if (family.isEmpty()) family = data3
                         }
                         Organization.CONTENT_ITEM_TYPE -> {
+                            // v0.3.7：Organization.TITLE = DATA4（DATA3 为 TYPE 列，此前误读导致职位错乱）
                             if (data1.isNotEmpty()) company = data1
-                            if (data3.isNotEmpty()) title = data3
+                            if (data4.isNotEmpty()) title = data4
                         }
                         Note.CONTENT_ITEM_TYPE -> if (data1.isNotEmpty()) note = data1
                         Event.CONTENT_ITEM_TYPE -> {
@@ -1096,7 +1099,8 @@ object SystemAccountBridge {
                     ContactsContract.Data.MIMETYPE,
                     ContactsContract.Data.DATA1,
                     ContactsContract.Data.DATA2,
-                    ContactsContract.Data.DATA3
+                    ContactsContract.Data.DATA3,
+                    ContactsContract.Data.DATA4
                 ),
                 "${ContactsContract.Data.RAW_CONTACT_ID} = ?", arrayOf(rawId.toString()), null
             )?.use { d ->
@@ -1105,6 +1109,7 @@ object SystemAccountBridge {
                     val data1 = d.getString(1) ?: ""
                     val data2 = d.getString(2) ?: ""
                     val data3 = d.getString(3) ?: ""
+                    val data4 = d.getString(4) ?: ""
                     when (mime) {
                         Phone.CONTENT_ITEM_TYPE -> if (data1.isNotBlank()) {
                             val pt = data2.toIntOrNull() ?: Phone.TYPE_MOBILE
@@ -1129,8 +1134,9 @@ object SystemAccountBridge {
                             if (family.isEmpty()) family = data3
                         }
                         Organization.CONTENT_ITEM_TYPE -> {
+                            // v0.3.7：Organization.TITLE = DATA4（DATA3 为 TYPE 列，此前误读导致职位错乱）
                             if (data1.isNotEmpty()) company = data1
-                            if (data3.isNotEmpty()) title = data3
+                            if (data4.isNotEmpty()) title = data4
                         }
                         Note.CONTENT_ITEM_TYPE -> if (data1.isNotEmpty()) note = data1
                         Event.CONTENT_ITEM_TYPE -> {
