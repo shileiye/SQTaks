@@ -616,7 +616,7 @@ object SystemAccountBridge {
                         "${RawContacts._ID} = ?", arrayOf(rawId.toString()), null
                     )?.use { q -> if (q.moveToFirst()) contactId = q.getLong(0) }
                 }
-                insertContactData(resolver, account, rawId, c)
+                insertContactData(resolver, dataSyncUri(account), rawId, c)
                 if (contactId > 0) out[uid] = contactId.toString()
             } catch (_: Throwable) {
             }
@@ -664,7 +664,7 @@ object SystemAccountBridge {
     }
 
     private fun insertContactData(
-        resolver: ContentResolver, account: Account, rawId: Long, c: Map<String, Any?>
+        resolver: ContentResolver, dataUri: Uri, rawId: Long, c: Map<String, Any?>
     ) {
         fun insert(mime: String, block: ContentValues.() -> Unit) {
             val cv = ContentValues()
@@ -672,7 +672,7 @@ object SystemAccountBridge {
             cv.put(ContactsContract.Data.MIMETYPE, mime)
             cv.block()
             try {
-                resolver.insert(dataSyncUri(account), cv)
+                resolver.insert(dataUri, cv)
             } catch (_: Throwable) {
             }
         }
@@ -758,32 +758,17 @@ object SystemAccountBridge {
         val out = ArrayList<Map<String, Any?>>()
         if (!hasContactsPermission(ctx)) return out
         val account = findContactsAccount(ctx)
-        // v0.3.1：旧版日历账号下的联系人镜像（迁移前）也视为本应用账号联系人，不计入「其他账号联系人」
-        val legacyAccount = findAccount(ctx)
-        val ownContactIds = HashSet<Long>()
         val resolver = ctx.contentResolver
-        for (acc in listOfNotNull(account, legacyAccount)) {
-            try {
-                resolver.query(
-                    rawContactsSyncUri(acc),
-                    arrayOf(RawContacts.CONTACT_ID),
-                    "${RawContacts.DELETED} = 0", null, null
-                )?.use { c ->
-                    while (c.moveToNext()) if (!c.isNull(0)) ownContactIds.add(c.getLong(0))
-                }
-            } catch (_: Throwable) {
-            }
-        }
         if (excludeOwnAccount) {
-            // 其他账号联系人：遍历全部联系人，跳过属于本应用账号的联系人
-            // v0.3.2：部分 ROM（含部分 MIUI 版本）的通讯录 provider 不支持 CONTACT_LAST_UPDATED_TIMESTAMP 列，
-            // 查询会直接抛异常导致导入结果为空——失败时退回不带时间戳的投影重试。
+            // v0.3.3：按系统分账号读取其他账号 raw contacts（严格排除「神奇通讯录」与旧「神奇日程」账号，
+            // 避免把本应用远程镜像当作系统缓存导致死循环）。即使聚合联系人同时含本应用账号的 raw contact，
+            // 也只取其他账号的那一条 raw contact 及其数据。
             try {
-                readOtherAccountContacts(resolver, ownContactIds, true, out)
+                readOtherAccountContacts(resolver, true, out)
             } catch (_: Throwable) {
                 out.clear()
                 try {
-                    readOtherAccountContacts(resolver, ownContactIds, false, out)
+                    readOtherAccountContacts(resolver, false, out)
                 } catch (_: Throwable) {
                 }
             }
@@ -819,10 +804,49 @@ object SystemAccountBridge {
         return out
     }
 
-    /** v0.3.2：读取其他账号联系人；withTimestamp=false 时使用最小投影（ROM 兼容降级）。 */
+    /** v0.3.3：其他账号联系人数据源 raw contact 信息（排除本应用两个账号）。 */
+    private data class OtherRawInfo(val rawId: Long, val accountName: String, val accountType: String)
+
+    private fun findOtherRawInfo(resolver: ContentResolver, contactId: Long): OtherRawInfo? {
+        val ownTypes = setOf(CONTACTS_ACCOUNT_TYPE, ACCOUNT_TYPE)
+        try {
+            resolver.query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                arrayOf(RawContacts._ID, RawContacts.ACCOUNT_NAME, RawContacts.ACCOUNT_TYPE),
+                "${RawContacts.CONTACT_ID} = ? AND ${RawContacts.DELETED} = 0",
+                arrayOf(contactId.toString()), null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val type = c.getString(2) ?: ""
+                    if (ownTypes.contains(type)) continue
+                    return OtherRawInfo(c.getLong(0), c.getString(1) ?: "", type)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return null
+    }
+
+    private fun isOwnRawContact(resolver: ContentResolver, rawId: Long): Boolean {
+        try {
+            resolver.query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                arrayOf(RawContacts.ACCOUNT_TYPE),
+                "${RawContacts._ID} = ?", arrayOf(rawId.toString()), null
+            )?.use { c ->
+                if (c.moveToNext()) {
+                    val type = c.getString(0) ?: ""
+                    return type == CONTACTS_ACCOUNT_TYPE || type == ACCOUNT_TYPE
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return true
+    }
+
+    /** v0.3.2/v0.3.3：读取其他账号联系人；withTimestamp=false 时使用最小投影（ROM 兼容降级）。 */
     private fun readOtherAccountContacts(
         resolver: ContentResolver,
-        ownContactIds: Set<Long>,
         withTimestamp: Boolean,
         out: MutableList<Map<String, Any?>>
     ) {
@@ -839,10 +863,115 @@ object SystemAccountBridge {
         )?.use { c ->
             while (c.moveToNext()) {
                 val id = c.getLong(0)
-                if (ownContactIds.contains(id)) continue
+                val info = findOtherRawInfo(resolver, id) ?: continue
                 val updated = if (withTimestamp && !c.isNull(2)) c.getLong(2) else null
-                out.add(readContactPayload(resolver, id, c.getString(1) ?: "", updated))
+                val payload = readContactPayloadByRaw(resolver, info.rawId, id, c.getString(1) ?: "", updated)
+                payload["rawContactId"] = info.rawId.toString()
+                payload["accountName"] = info.accountName
+                payload["accountType"] = info.accountType
+                out.add(payload)
             }
+        }
+    }
+
+    /**
+     * v0.3.3：在指定系统账号（或本机账号）新建联系人，只写系统通讯录，不推送远程。
+     * 若指定账号受 ROM 限制无法写入，降级为本机账号并返回实际账号信息。
+     */
+    fun createSystemContact(
+        ctx: Context,
+        contact: Map<String, Any?>,
+        accountName: String?,
+        accountType: String?
+    ): Map<String, Any?>? {
+        if (!hasContactsPermission(ctx)) return null
+        markSelfWrite()
+        val resolver = ctx.contentResolver
+        val name = accountName?.trim().orEmpty()
+        val type = accountType?.trim().orEmpty()
+        val local = name.isEmpty() && type.isEmpty()
+        var actualName = name
+        var actualType = type
+        var rawUri: Uri? = null
+        if (!local) {
+            try {
+                val uri = ContactsContract.RawContacts.CONTENT_URI.buildUpon()
+                    .appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true")
+                    .appendQueryParameter(ContactsContract.RawContacts.ACCOUNT_NAME, name)
+                    .appendQueryParameter(ContactsContract.RawContacts.ACCOUNT_TYPE, type)
+                    .build()
+                val values = ContentValues().apply {
+                    put(RawContacts.ACCOUNT_NAME, name)
+                    put(RawContacts.ACCOUNT_TYPE, type)
+                }
+                rawUri = resolver.insert(uri, values)
+            } catch (_: Throwable) {
+                rawUri = null
+            }
+        }
+        if (rawUri == null) {
+            try {
+                rawUri = resolver.insert(ContactsContract.RawContacts.CONTENT_URI, ContentValues())
+            } catch (_: Throwable) {
+                return null
+            }
+            actualName = ""
+            actualType = ""
+        }
+        val rawId = ContentUris.parseId(rawUri)
+        insertContactData(resolver, ContactsContract.Data.CONTENT_URI, rawId, contact)
+        var contactId = -1L
+        try {
+            resolver.query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                arrayOf(RawContacts.CONTACT_ID),
+                "${RawContacts._ID} = ?", arrayOf(rawId.toString()), null
+            )?.use { c -> if (c.moveToFirst() && !c.isNull(0)) contactId = c.getLong(0) }
+        } catch (_: Throwable) {
+        }
+        return mapOf(
+            "rawContactId" to rawId.toString(),
+            "providerId" to contactId.toString(),
+            "accountName" to actualName,
+            "accountType" to actualType
+        )
+    }
+
+    /** v0.3.3：按来源 raw contact 更新系统其他账号联系人（禁止修改本应用镜像账号）。 */
+    fun updateSystemContact(
+        ctx: Context, rawContactId: String, contact: Map<String, Any?>
+    ): Boolean {
+        if (!hasContactsPermission(ctx)) return false
+        val rawId = rawContactId.toLongOrNull() ?: return false
+        val resolver = ctx.contentResolver
+        if (isOwnRawContact(resolver, rawId)) return false
+        markSelfWrite()
+        return try {
+            resolver.delete(
+                ContactsContract.Data.CONTENT_URI,
+                "${ContactsContract.Data.RAW_CONTACT_ID} = ?", arrayOf(rawId.toString())
+            )
+            insertContactData(resolver, ContactsContract.Data.CONTENT_URI, rawId, contact)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** v0.3.3：按来源 raw contact 删除系统其他账号联系人（禁止删除本应用镜像账号）。 */
+    fun deleteSystemContact(ctx: Context, rawContactId: String): Boolean {
+        if (!hasContactsPermission(ctx)) return false
+        val rawId = rawContactId.toLongOrNull() ?: return false
+        val resolver = ctx.contentResolver
+        if (isOwnRawContact(resolver, rawId)) return false
+        markSelfWrite()
+        return try {
+            resolver.delete(
+                ContentUris.withAppendedId(ContactsContract.RawContacts.CONTENT_URI, rawId),
+                null, null
+            ) > 0
+        } catch (_: Throwable) {
+            false
         }
     }
 

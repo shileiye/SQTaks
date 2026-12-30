@@ -474,7 +474,7 @@ class SyncController extends Notifier<SyncState> {
     ref.read(syncRevisionProvider.notifier).state++;
   }
 
-  /// 显式导入系统通讯录中其他账号的联系人（写入神奇日程账号，随后推送到 CardDAV）。
+  /// v0.3.3：刷新系统通讯录其他账号的分账号缓存（排除「神奇通讯录」，仅写缓存，不推远程）。
   Future<int> importOtherAccountContacts() async {
     final service = ref.read(systemAccountSyncProvider);
     final n = await service.importOtherAccountContacts();

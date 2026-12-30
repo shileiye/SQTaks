@@ -15,7 +15,7 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.3.2'
+  APP_VERSION: '0.3.3'
   APP_BUILD: '1'
 
 jobs:
@@ -171,26 +171,26 @@ jobs:
           draft: false
           prerelease: false
           body: |
-            ## SQTaks v${{ env.APP_VERSION }} — 分账号显示修复与其他账号联系人导入
+            ## SQTaks v${{ env.APP_VERSION }} — 系统通讯录分账号缓存与「复制而非同步」
 
-            修复小米通讯录「分账号显示」看不到「神奇通讯录」账号的问题；恢复「导入其他账号联系人」入口，
-            导入的联系人同时写入系统镜像与默认远程 CardDAV 通讯录。
+            系统其他账号联系人不再同步到远程通讯录，也不再镜像到「神奇通讯录」；改为按系统分账号名称建立只读/可编辑的系统通讯录缓存，可在应用内增删改查并写回系统原账号，需上传到远程时使用「复制到远程通讯录」生成独立联系人。
 
             ### 下载
             - **Windows 桌面版（x64）**：`SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip`，解压后运行 `SQTaks.exe`
             - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装
             - 校验文件：`SHA256SUMS.txt`（应用内更新同时核对 GitHub API 资产摘要）
 
-            ### v0.3.2 核心变更
-            - **分账号显示修复**：为「神奇通讯录」写入 `ContactsContract.Settings` 行（`UNGROUPED_VISIBLE=1`、`SHOULD_SYNC=1`，以 SyncAdapter 身份先 update 后 insert），并新增 `res/xml/contacts.xml` 与 `android.provider.CONTACTS_STRUCTURE` 声明，让 Android / MIUI 通讯录把该账号识别为通讯录数据源并在「分账号显示」中列出、展示其联系人；每次账号修复、同步与联系人推送都会自动补写，缺失时同步自动自愈
-            - **导入其他账号联系人**：恢复入口（联系人页头部按钮 + 系统账号诊断页「导入其他账号联系人」），一次性导入小米账号 / 本地 / Google 等其他账号的联系人，已存在的不重复导入；原生读取对不支持 `CONTACT_LAST_UPDATED_TIMESTAMP` 列的 ROM 自动降级重试
-            - **导入落点补齐**：导入的联系人除系统镜像与缓存外，同时写入「默认写入通讯录」（设置项失效回退首个启用且可写的 CardDAV 通讯录），随三方同步推送远端
-            - **诊断增强**：系统账号诊断新增「分账号显示」项，展示是否已写入显示设置
-            - **兼容性**：数据库 schema 仍为 v11，无需迁移；既有账户、缓存与冲突队列保留
+            ### v0.3.3 核心变更
+            - **分账号缓存通讯录**：每个系统账号（小米账号 / Google / 本机等）建一个 `系统通讯录 · <账号名>` 缓存通讯录（`kind='system'`，本机固定 `sysacc_local`），严格排除「神奇通讯录」与旧「神奇日程」账号，防止「系统联系人 → 神奇通讯录 → 远程 → 系统缓存」死循环
+            - **不推远程、不镜像**：系统缓存联系人不进入 `CardDAV` 同步、不镜像到「神奇通讯录」，禁用生日/事件派生；原生读取按 `rawContactId` 过滤本应用账号，即使聚合联系人同时包含本应用镜像 raw contact 也只取其他账号那一条
+            - **应用内增删改查写回系统原账号**：原生新增 `createSystemContact` / `updateSystemContact` / `deleteSystemContact`，按 `nativeRawId` 精确写回原账号 raw contact；删除系统缓存联系人同步删除系统 raw contact；若指定系统账号受 ROM 限制，新建自动降级为本机账号并返回实际归属
+            - **复制到远程通讯录（复制不是同步）**：联系人详情与批量操作提供「复制到远程通讯录」，生成全新 UID 的独立联系人写入目标 CardDAV 通讯录，原系统缓存联系人保持不动，两边此后互不联动
+            - **既有数据保留**：v0.3.2 已导入并推送到远程的联系人保留现状，不作为缓存联系人回滚
+            - **兼容性**：数据库 schema 升至 v12，新增 `native_raw_id` / `native_account_name` / `native_account_type` 三列，既有账户、缓存与冲突队列平滑迁移
 
             ### 测试与设计
-            - `flutter analyze` 无问题，`flutter test` 142 项全部通过（新增 5 项分账号显示自愈与导入落点用例）
-            - 设计规范：`docs/26-v0.3.2-分账号显示与其他账号联系人导入.md`
+            - `flutter analyze` 无问题，`flutter test` 148 项全部通过（新增 6 项分账号缓存、写回系统与复制语义用例）
+            - 设计规范：`docs/27-v0.3.3-系统通讯录分账号缓存与复制语义.md`
           files: |
             dist/SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip
             dist/SQTaks-v${{ env.APP_VERSION }}-android.apk

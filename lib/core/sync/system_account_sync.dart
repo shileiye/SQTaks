@@ -10,6 +10,7 @@ import '../platform/system_account.dart';
 import '../utils/date_utils.dart';
 import 'dedupe.dart';
 import 'sync_targets.dart';
+import 'system_contact_cache.dart';
 
 class SystemAccountSyncResult {
   final int contactsPulled;
@@ -78,6 +79,48 @@ class SystemAccountSyncService {
 
   Future<SystemAccountStatus> status() => bridge.status();
 
+  /// 联系人 → 原生系统通讯录写入载荷（「神奇通讯录」镜像与系统其他账号写回共用）。
+  static Map<String, Object?> contactPayload(Contact c) => {
+        'uid': c.uid,
+        'displayName': c.displayName,
+        'givenName': c.givenName,
+        'middleName': c.middleName,
+        'familyName': c.familyName,
+        'nickname': c.nickname,
+        'phones': [
+          for (final p in c.phones)
+            {
+              'value': p.value,
+              'type': p.type,
+              if (p.label != null && p.label!.isNotEmpty) 'label': p.label,
+            },
+        ],
+        'emails': [
+          for (final e in c.emails)
+            {
+              'value': e.value,
+              'type': e.type,
+              if (e.label != null && e.label!.isNotEmpty) 'label': e.label,
+            },
+        ],
+        'company': c.company,
+        'department': c.department,
+        'title': c.title,
+        'avatar': c.avatar,
+        'extraFields': [
+          for (final f in c.extraFields)
+            {
+              'key': f.key,
+              'value': f.rawValue,
+              if (f.components != null) 'components': f.components,
+              if (f.type != null && f.type!.isNotEmpty) 'type': f.type,
+              if (f.label != null && f.label!.isNotEmpty) 'label': f.label,
+            },
+        ],
+        'note': c.note,
+        'birthday': c.birthday?.toVCard4Date(),
+      };
+
   /// 接入系统账号（幂等）：创建账号与系统日历，并完成首次镜像同步。
   Future<SystemAccountSyncResult> enable({
     bool contacts = true,
@@ -138,6 +181,8 @@ class SystemAccountSyncService {
     try {
       if (contacts) {
         c = await _syncContacts(freshContactsAccount: contactsAccountMissing);
+        // v0.3.3：系统通讯录其他账号分账号缓存刷新（只读系统 → 缓存，不推远程、不镜像神奇通讯录）
+        await _syncSystemCache();
       }
       if (calendar) {
         e = await _syncCalendar();
@@ -175,46 +220,105 @@ class SystemAccountSyncService {
     );
   }
 
-  /// 把系统其他账号日历中的联系人一次性导入本应用（显式操作，避免与小米账号等重复）。
-  Future<int> importOtherAccountContacts() async {
+  /// v0.3.3：刷新系统通讯录中其他账号（小米账号 / 本机 / Google 等，排除「神奇通讯录」与旧「神奇日程」）
+  /// 的分账号缓存：按系统账号名称建立系统类通讯录，仅写入缓存；不推送远程 CardDAV，
+  /// 也不镜像到「神奇通讯录」账号（防止死循环）。返回本次新增的缓存联系人数量。
+  Future<int> importOtherAccountContacts() => _syncSystemCache();
+
+  Future<int> _syncSystemCache() async {
+    final st = await bridge.status();
+    if (!st.supported || !st.contactsPermission) return 0;
     final rows = await bridge.pullOtherContacts();
+    // 读取失败或系统侧确无联系人时不删缓存，避免误清
     if (rows.isEmpty) return 0;
-    var locals = await db.getContacts();
-    // v0.3.2：导入的联系人同样落到默认写入的远程 CardDAV 通讯录，保证三端（系统 ↔ 缓存 ↔ 远程）一致
-    final targetBook = await _defaultRemoteContactBookId();
+    final now = DateTime.now().toUtc();
+    final locals = await db.getContacts();
+    final byRaw = <String, Contact>{
+      for (final c in locals.where((c) => c.isSystemCached)) c.nativeRawId!: c,
+    };
+    final seenRawIds = <String>{};
     var created = 0;
     for (final n in rows) {
-      final probe = _contactFromRow(n);
-      final matched = locals.where((c) => contactMatches(c, probe)).firstOrNull;
-      if (matched != null) continue;
-      final contact = Contact.create(
-        displayName: n.displayName.trim().isEmpty ? '未命名联系人' : n.displayName.trim(),
-        givenName: n.givenName,
-        middleName: n.middleName,
-        familyName: n.familyName,
-        nickname: n.nickname,
-        phones: n.phones,
-        emails: n.emails,
-        company: n.company,
-        department: n.department,
-        title: n.title,
-        avatar: n.avatar,
-        extraFields: n.extraFields,
-        note: n.note,
-        birthday: n.birthday,
-        syncBirthday: true,
-        syncEvents: true,
-      ).copyWith(updatedAt: DateTime.now().toUtc());
-      await db.saveContact(contact, bumpVersion: false);
-      await db.addContactToBook(contact.uid, AddressBook.systemDefaultId);
-      if (targetBook != null) {
-        await db.addContactToBook(contact.uid, targetBook);
+      final rawId = n.rawContactId;
+      if (rawId.isEmpty) continue;
+      seenRawIds.add(rawId);
+      final bookId = await SystemContactCacheBooks.ensureBook(
+        db,
+        accountType: n.accountType,
+        accountName: n.accountName,
+      );
+      final hash = _payloadHash(n);
+      final existing = byRaw[rawId];
+      if (existing == null) {
+        final contact = Contact.create(
+          displayName: n.displayName.trim().isEmpty ? '未命名联系人' : n.displayName.trim(),
+          givenName: n.givenName,
+          middleName: n.middleName,
+          familyName: n.familyName,
+          nickname: n.nickname,
+          phones: n.phones,
+          emails: n.emails,
+          company: n.company,
+          department: n.department,
+          title: n.title,
+          avatar: n.avatar,
+          extraFields: n.extraFields,
+          note: n.note,
+          birthday: n.birthday,
+          syncBirthday: false,
+          syncEvents: false,
+        ).copyWith(
+          nativeRawId: rawId,
+          nativeAccountName: n.accountName,
+          nativeAccountType: n.accountType,
+          nativeSyncHash: hash,
+          updatedAt: now,
+        );
+        await db.saveContact(contact, bumpVersion: false);
+        await db.addContactToBook(contact.uid, bookId);
+        byRaw[rawId] = contact;
+        created++;
+        continue;
       }
-      locals = await db.getContacts();
-      created++;
+      if (existing.nativeSyncHash != hash) {
+        final merged = existing.copyWith(
+          displayName: n.displayName.trim().isEmpty ? existing.displayName : n.displayName.trim(),
+          givenName: n.givenName,
+          middleName: n.middleName,
+          familyName: n.familyName,
+          nickname: n.nickname,
+          phones: n.phones,
+          emails: n.emails,
+          company: n.company,
+          department: n.department,
+          title: n.title,
+          avatar: n.avatar,
+          extraFields: n.extraFields,
+          note: n.note,
+          birthday: n.birthday,
+          clearBirthday: n.birthday == null,
+          syncBirthday: false,
+          syncEvents: false,
+          nativeSyncHash: hash,
+          updatedAt: now,
+        );
+        await db.saveContact(merged, bumpVersion: false);
+        await db.updateContactSystemCacheMeta(
+          existing.uid,
+          rawContactId: rawId,
+          accountName: n.accountName,
+          accountType: n.accountType,
+        );
+        byRaw[rawId] = merged;
+      }
+      if (!existing.bookIds.contains(bookId)) {
+        await db.addContactToBook(existing.uid, bookId);
+      }
     }
-    if (created > 0) {
-      await _syncContacts();
+    // 系统侧已删除的 raw contact → 硬删除缓存（不推远程）
+    for (final entry in byRaw.entries) {
+      if (seenRawIds.contains(entry.key)) continue;
+      await db.deleteContact(entry.value.uid, hard: true);
     }
     return created;
   }
@@ -235,8 +339,9 @@ class SystemAccountSyncService {
     if (rows == null) {
       return const _Counter(error: '读取系统通讯录失败，已跳过联系人同步');
     }
+    // v0.3.3：系统其他账号缓存联系人不镜像到「神奇通讯录」，防止把系统联系人当成远程联系人同步
     final localsSnapshot = await db.getContacts();
-    final locals = <Contact>[...localsSnapshot];
+    final locals = <Contact>[...localsSnapshot.where((c) => !c.isSystemCached)];
     final now = DateTime.now().toUtc();
     var pulled = 0, updated = 0, deleted = 0, pushed = 0, skipped = 0;
     final seen = <String>{};
@@ -374,53 +479,12 @@ class SystemAccountSyncService {
       }
     }
 
-    // 本地 → 系统：全量对账推送（按 SOURCE_ID 对齐；系统侧多余的删除，缺失的新增，变更的更新）
+    // 本地 → 系统：全量对账推送（仅远程通讯录管理的联系人；系统缓存联系人不镜像到「神奇通讯录」）
     final latest = await db.getContacts();
-    final payload = <Map<String, Object?>>[
-      for (final c in latest)
-        {
-          'uid': c.uid,
-          'displayName': c.displayName,
-          'givenName': c.givenName,
-          'middleName': c.middleName,
-          'familyName': c.familyName,
-          'nickname': c.nickname,
-          'phones': [
-            for (final p in c.phones)
-              {
-                'value': p.value,
-                'type': p.type,
-                if (p.label != null && p.label!.isNotEmpty) 'label': p.label,
-              },
-          ],
-          'emails': [
-            for (final e in c.emails)
-              {
-                'value': e.value,
-                'type': e.type,
-                if (e.label != null && e.label!.isNotEmpty) 'label': e.label,
-              },
-          ],
-          'company': c.company,
-          'department': c.department,
-          'title': c.title,
-          'avatar': c.avatar,
-          'extraFields': [
-            for (final f in c.extraFields)
-              {
-                'key': f.key,
-                'value': f.rawValue,
-                if (f.components != null) 'components': f.components,
-                if (f.type != null && f.type!.isNotEmpty) 'type': f.type,
-                if (f.label != null && f.label!.isNotEmpty) 'label': f.label,
-              },
-          ],
-          'note': c.note,
-          'birthday': c.birthday?.toVCard4Date(),
-        },
-    ];
+    final mirrorable = latest.where((c) => !c.isSystemCached).toList();
+    final payload = [for (final c in mirrorable) contactPayload(c)];
     final idMap = await bridge.pushContacts(payload);
-    for (final c in latest) {
+    for (final c in mirrorable) {
       final pid = idMap[c.uid];
       final hash = _localHash(c);
       if (c.nativeSyncHash != hash || (pid != null && pid.isNotEmpty && c.nativeId != pid)) {

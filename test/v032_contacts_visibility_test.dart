@@ -8,6 +8,7 @@ import 'package:magic_schedule/core/models/contact.dart';
 import 'package:magic_schedule/core/platform/system_account.dart';
 import 'package:magic_schedule/core/sync/sync_targets.dart';
 import 'package:magic_schedule/core/sync/system_account_sync.dart';
+import 'package:magic_schedule/core/sync/system_contact_cache.dart';
 
 /// v0.3.2：假系统账号桥——可模拟「分账号显示」设置缺失与其他账号联系人。
 class _VisibilityBridge implements SystemAccountBridge {
@@ -89,6 +90,13 @@ class _VisibilityBridge implements SystemAccountBridge {
   @override
   Future<List<SystemContactRow>> pullOtherContacts() async => otherContacts;
   @override
+  Future<Map<String, String>?> createSystemContact(
+    Map<String, Object?> contact, {String? accountName, String? accountType}) async => null;
+  @override
+  Future<bool> updateSystemContact(String rawContactId, Map<String, Object?> contact) async => false;
+  @override
+  Future<bool> deleteSystemContact(String rawContactId) async => false;
+  @override
   Future<void> ackContacts() async {}
   @override
   Future<void> pushEvents(List<Map<String, Object?>> events) async {}
@@ -128,6 +136,15 @@ void main() {
     // deleteAddressBook 仅删除本地通讯录；测试用的 CardDAV 通讯录直接清理
     await raw.delete('contact_books', where: "book_id IN ('bookA', 'bookB')");
     await raw.delete('address_books', where: "id IN ('bookA', 'bookB')");
+    await db.setSetting(SystemContactCacheBooks.accountsSettingKey, '{}');
+    final cacheBooks = (await db.getAddressBooks())
+        .where((b) => SystemContactCacheBooks.isCacheBookId(b['id'] as String))
+        .map((b) => b['id'] as String)
+        .toList();
+    for (final id in cacheBooks) {
+      await raw.delete('contact_books', where: 'book_id = ?', whereArgs: [id]);
+      await raw.delete('address_books', where: 'id = ?', whereArgs: [id]);
+    }
   });
 
   Future<void> seedBooks() async {
@@ -180,7 +197,7 @@ void main() {
     expect(fake.ensureCalls, 0);
   });
 
-  test('导入其他账号联系人：写入缓存、系统镜像与默认远程通讯录，且不重复导入', () async {
+  test('导入其他账号联系人：按系统分账号建缓存通讯录，不推远程、不镜像神奇通讯录', () async {
     await seedBooks();
     await db.setSetting(SyncTargets.defaultContactBookSettingKey, 'bookB');
     final fake = _VisibilityBridge()
@@ -190,13 +207,17 @@ void main() {
           providerId: '6101',
           displayName: '小米账号联系人',
           phones: [ContactValue('13700000001')],
+          rawContactId: '101',
+          accountName: '小米账号',
+          accountType: 'com.xiaomi.account',
         ),
         const SystemContactRow(
           sourceId: '',
           providerId: '6102',
-          displayName: '本地联系人',
+          displayName: '本机联系人',
           phones: [ContactValue('13700000002')],
           emails: [ContactValue('local@example.com', type: 'home')],
+          rawContactId: '102',
         ),
       ];
     final service = SystemAccountSyncService(bridge: fake);
@@ -204,34 +225,46 @@ void main() {
     expect(n, 2);
     final contacts = await db.getContacts();
     expect(contacts.length, 2);
-    final imported = contacts.firstWhere((c) => c.displayName == '小米账号联系人');
-    expect(imported.bookIds.contains(AddressBook.systemDefaultId), isTrue);
-    expect(imported.bookIds.contains('bookB'), isTrue);
-    expect(imported.bookIds.contains('bookA'), isFalse);
-    // 已镜像到「神奇通讯录」系统账号
-    expect(fake.systemContacts.any((r) => r.sourceId == imported.uid), isTrue);
+    final mi = contacts.firstWhere((c) => c.displayName == '小米账号联系人');
+    expect(mi.isSystemCached, isTrue);
+    expect(mi.nativeRawId, '101');
+    expect(mi.nativeAccountName, '小米账号');
+    expect(mi.syncBirthday, isFalse);
+    expect(mi.syncEvents, isFalse);
+    expect(mi.bookIds.contains(SystemContactCacheBooks.bookIdFor('com.xiaomi.account', '小米账号')), isTrue);
+    expect(mi.bookIds.contains('bookB'), isFalse);
+    expect(mi.bookIds.contains(AddressBook.systemDefaultId), isFalse);
+    // 不镜像到「神奇通讯录」
+    expect(fake.systemContacts.isEmpty, isTrue);
+    expect(fake.pushedContacts.isEmpty, isTrue);
     // 再次导入不会重复
     final again = await service.importOtherAccountContacts();
     expect(again, 0);
     expect((await db.getContacts()).length, 2);
   });
 
-  test('导入其他账号联系人：无可用远程通讯录时仅保留系统与缓存', () async {
+  test('分账号缓存通讯录按系统账号名称分别建立', () async {
     final fake = _VisibilityBridge()
       ..otherContacts = [
         const SystemContactRow(
-          sourceId: '',
-          providerId: '6201',
-          displayName: '无远程落点联系人',
-          phones: [ContactValue('13600000001')],
+          sourceId: '', providerId: '6201', displayName: '本机联系人',
+          phones: [ContactValue('13600000001')], rawContactId: '201',
+        ),
+        const SystemContactRow(
+          sourceId: '', providerId: '6202', displayName: 'Google 联系人',
+          phones: [ContactValue('13600000002')], rawContactId: '202',
+          accountName: 'me@gmail.com', accountType: 'com.google',
         ),
       ];
     final service = SystemAccountSyncService(bridge: fake);
-    final n = await service.importOtherAccountContacts();
-    expect(n, 1);
-    final imported = (await db.getContacts()).first;
-    expect(imported.bookIds.contains(AddressBook.systemDefaultId), isTrue);
-    expect(imported.bookIds.where((b) => b.startsWith('book')).isEmpty, isTrue);
-    expect(fake.systemContacts.any((r) => r.sourceId == imported.uid), isTrue);
+    expect(await service.importOtherAccountContacts(), 2);
+    final books = await db.getAddressBooks();
+    final cacheBooks = books
+        .where((b) => SystemContactCacheBooks.isCacheBookId(b['id'] as String))
+        .toList();
+    expect(cacheBooks.length, 2);
+    expect(cacheBooks.map((b) => b['name']).contains('系统通讯录 · 本机'), isTrue);
+    expect(cacheBooks.map((b) => b['name']).contains('系统通讯录 · me@gmail.com'), isTrue);
+    expect(cacheBooks.every((b) => b['kind'] == 'system'), isTrue);
   });
 }

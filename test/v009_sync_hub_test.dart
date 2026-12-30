@@ -95,6 +95,13 @@ class _LoggingSystemBridge implements SystemAccountBridge {
   @override
   Future<List<SystemContactRow>> pullOtherContacts() async => const [];
   @override
+  Future<Map<String, String>?> createSystemContact(
+    Map<String, Object?> contact, {String? accountName, String? accountType}) async => null;
+  @override
+  Future<bool> updateSystemContact(String rawContactId, Map<String, Object?> contact) async => false;
+  @override
+  Future<bool> deleteSystemContact(String rawContactId) async => false;
+  @override
   Future<void> ackContacts() async {}
 
   @override

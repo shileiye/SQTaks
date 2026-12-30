@@ -1313,7 +1313,12 @@ class SyncEngine {
   Future<Contact?> _findContactCandidate(Contact remote) async {
     final all = await AppDatabase.instance.getContacts();
     final matches = all
-        .where((c) => c.uid != remote.uid && !c.uid.contains('-conflict-') && contactMatches(c, remote))
+        .where((c) =>
+            c.uid != remote.uid &&
+            !c.uid.contains('-conflict-') &&
+            // v0.3.3：系统账号缓存联系人不得与远端 vCard 合并，避免两个方向互相污染
+            !c.isSystemCached &&
+            contactMatches(c, remote))
         .toList();
     if (matches.isEmpty) return null;
     matches.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));

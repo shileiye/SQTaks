@@ -114,6 +114,11 @@ class SystemContactRow {
   final ContactDate? birthday;
   final int? updatedAt;
 
+  /// v0.3.3：其他账号联系人来源 raw contact ID 与系统账号（本机账号时两者为空）。
+  final String rawContactId;
+  final String accountName;
+  final String accountType;
+
   const SystemContactRow({
     required this.sourceId,
     required this.providerId,
@@ -132,6 +137,9 @@ class SystemContactRow {
     this.note = '',
     this.birthday,
     this.updatedAt,
+    this.rawContactId = '',
+    this.accountName = '',
+    this.accountType = '',
   });
 
   factory SystemContactRow.fromMap(Map<Object?, Object?> m) {
@@ -184,6 +192,9 @@ class SystemContactRow {
       note: m['note']?.toString() ?? '',
       birthday: ContactDate.parseVCard(m['birthday']?.toString()),
       updatedAt: (m['updatedAt'] as num?)?.toInt(),
+      rawContactId: m['rawContactId']?.toString() ?? '',
+      accountName: m['accountName']?.toString() ?? '',
+      accountType: m['accountType']?.toString() ?? '',
     );
   }
 }
@@ -271,8 +282,25 @@ abstract class SystemAccountBridge {
   /// 调用方不得把 null 当作系统侧清空而传播删除。
   Future<List<SystemContactRow>?> pullContacts();
 
-  /// 读取系统通讯录中其他账号的联系人（不归属「神奇日程」账号），用于显式一次性导入。
+  /// 读取系统通讯录中其他账号的联系人（排除「神奇通讯录」与旧「神奇日程」账号），
+  /// 用于系统通讯录分账号缓存；每行携带来源 rawContactId / accountName / accountType。
   Future<List<SystemContactRow>> pullOtherContacts();
+
+  /// v0.3.3：在指定系统账号（本机账号时 [accountName]/[accountType] 为空）新建联系人。
+  /// 仅写系统通讯录，不推送远程；返回实际写入的 rawContactId 与账号信息，失败返回 null。
+  /// 默认实现供测试假桥安全忽略；真实通道在 [MethodChannelSystemAccountBridge] 覆写。
+  Future<Map<String, String>?> createSystemContact(
+    Map<String, Object?> contact, {
+    String? accountName,
+    String? accountType,
+  }) async =>
+      null;
+
+  /// v0.3.3：按来源 rawContactId 更新系统其他账号联系人；仅写系统，不推送远程。
+  Future<bool> updateSystemContact(String rawContactId, Map<String, Object?> contact) async => false;
+
+  /// v0.3.3：按来源 rawContactId 删除系统其他账号联系人；仅写系统，不推送远程。
+  Future<bool> deleteSystemContact(String rawContactId) async => false;
 
   /// 清理系统侧已处理的 DIRTY / DELETED 标记（在拉取完成后调用）。
   Future<void> ackContacts();
@@ -391,6 +419,36 @@ class MethodChannelSystemAccountBridge implements SystemAccountBridge {
     final raw = await _call<List<Object?>>('pullOtherContacts');
     if (raw == null) return const [];
     return raw.whereType<Map>().map(SystemContactRow.fromMap).toList();
+  }
+
+  @override
+  Future<Map<String, String>?> createSystemContact(
+    Map<String, Object?> contact, {
+    String? accountName,
+    String? accountType,
+  }) async {
+    final raw = await _call<Map<Object?, Object?>>('createSystemContact', {
+      'contact': contact,
+      'accountName': accountName ?? '',
+      'accountType': accountType ?? '',
+    });
+    if (raw == null) return null;
+    return {for (final e in raw.entries) e.key.toString(): e.value?.toString() ?? ''};
+  }
+
+  @override
+  Future<bool> updateSystemContact(String rawContactId, Map<String, Object?> contact) async {
+    final raw = await _call<Object>('updateSystemContact', {
+      'rawContactId': rawContactId,
+      'contact': contact,
+    });
+    return raw == true;
+  }
+
+  @override
+  Future<bool> deleteSystemContact(String rawContactId) async {
+    final raw = await _call<Object>('deleteSystemContact', {'rawContactId': rawContactId});
+    return raw == true;
   }
 
   @override

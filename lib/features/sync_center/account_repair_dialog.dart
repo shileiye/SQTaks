@@ -92,8 +92,8 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  /// v0.3.2：把系统通讯录中其他账号（小米账号、Google、本地等）的联系人一次性导入本应用，
-  /// 导入后镜像到「神奇通讯录」并推送到默认远程 CardDAV 通讯录。
+  /// v0.3.3：刷新系统通讯录中其他账号（小米账号、Google、本机等，排除「神奇通讯录」）的
+  /// 分账号缓存；仅写入对应系统账号通讯录，不同步远程。
   Future<void> _importOther() async {
     if (_importing) return;
     setState(() => _importing = true);
@@ -101,8 +101,8 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
     try {
       final n = await ref.read(syncControllerProvider.notifier).importOtherAccountContacts();
       message = n > 0
-          ? '已导入 $n 位其他账号联系人，并同步到系统通讯录与远程通讯录'
-          : '没有发现可导入的其他账号联系人（已存在的不会重复导入；请确认已授予通讯录权限）';
+          ? '已刷新系统通讯录缓存，新增 $n 位联系人（按系统分账号归类，不同步远程）'
+          : '没有发现可导入的其他账号联系人（已排除「神奇通讯录」；请确认已授予通讯录权限）';
     } catch (e) {
       message = '导入失败：$e';
     }
@@ -272,7 +272,8 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
             borderRadius: BorderRadius.circular(8),
           ),
           child: Text(
-            '说明：本应用不接管小米账号等第三方账号自带的同步；如需把系统通讯录里其他账号的联系人一次性导入本应用（并推送到远程 CardDAV），请点「导入其他账号联系人」。其他系统日历只读导入到「系统日历（仅导入）」。',
+            '说明：本应用不接管小米账号等第三方账号自带的同步；「导入其他账号联系人」按系统分账号把其他账号联系人作为系统通讯录缓存（排除「神奇通讯录」防死循环），'
+            '可在应用中增删改查并写回原系统账号，如需推送到远程请手动「复制到远程通讯录」。其他系统日历只读导入到「系统日历（仅导入）」。',
             style: TextStyle(fontSize: 10, color: c.warning, height: 1.5),
           ),
         ),

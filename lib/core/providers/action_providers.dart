@@ -11,6 +11,8 @@ import '../notifications/notification_service.dart';
 import '../platform/system_account.dart';
 import '../sync/contact_schedule_sync.dart';
 import '../sync/sync_targets.dart';
+import '../sync/system_account_sync.dart';
+import '../sync/system_contact_cache.dart';
 import 'data_providers.dart';
 import 'sync_controller.dart';
 
@@ -272,16 +274,83 @@ class ContactActions {
     ref.read(syncRevisionProvider.notifier).state++;
   }
 
-  /// 保存联系人。[bookIds] 非空时同时精确设置其所属通讯录（编辑/新建弹窗使用）：
-  /// - 仅接受启用中的可写通讯录（本地新建通讯录与可写 CardDAV）；系统通讯录、只读或已禁用的远程通讯录保持原归属不被移除；
-  /// - 目标集合为空时回落到本地通讯录；取消勾选的远程通讯录会从远端删除该 vCard。
-  Future<void> save(Contact contact, {Set<String>? bookIds}) async {
-    final existing = await AppDatabase.instance.getContactByUid(contact.uid);
+  /// 保存联系人。
+  /// - [systemAccount] 非空（v0.3.3）：在指定系统账号新建系统联系人，仅写系统通讯录并落到该账号缓存通讯录，不推远程；
+  /// - 编辑已有系统账号缓存联系人：`nativeRawId` 非空时写回系统对应 raw contact，不推远程；
+  /// - 其余联系人：[bookIds] 非空时精确设置所属通讯录（仅接受启用中的可写本地/远程通讯录），随后同步。
+  Future<void> save(
+    Contact contact, {
+    Set<String>? bookIds,
+    Map<String, String>? systemAccount,
+  }) async {
+    final db = AppDatabase.instance;
+    final existing = await db.getContactByUid(contact.uid);
     final isNew = existing == null;
     final toSave = isNew
         ? contact
         : contact.copyWith(updatedAt: DateTime.now().toUtc());
-    await AppDatabase.instance.saveContact(toSave);
+    final bridge = SystemAccountBridge.instance;
+    // v0.3.3：新建系统通讯录联系人（仅系统 + 缓存，不推远程）
+    if (systemAccount != null) {
+      final created = await bridge.createSystemContact(
+        SystemAccountSyncService.contactPayload(toSave),
+        accountName: systemAccount['name'],
+        accountType: systemAccount['type'],
+      );
+      final rawId = created?['rawContactId'] ?? '';
+      if (created == null || rawId.isEmpty) {
+        throw StateError('写入系统通讯录失败，请确认已授予通讯录权限');
+      }
+      final accName = created['accountName'] ?? '';
+      final accType = created['accountType'] ?? '';
+      final bookId = await SystemContactCacheBooks.ensureBook(
+        db,
+        accountType: accType,
+        accountName: accName,
+      );
+      final sysContact = toSave.copyWith(
+        syncBirthday: false,
+        syncEvents: false,
+        nativeRawId: rawId,
+        nativeAccountName: accName,
+        nativeAccountType: accType,
+        updatedAt: DateTime.now().toUtc(),
+      );
+      await db.saveContact(sysContact);
+      await db.addContactToBook(sysContact.uid, bookId);
+      await ContactScheduleSync.reconcile();
+      _refresh();
+      unawaited(NotificationService.instance.scheduleUpcomingAlarms());
+      return;
+    }
+    // v0.3.3：编辑系统账号缓存联系人 → 写回系统原账号 raw contact，不推远程
+    if (existing != null && existing.isSystemCached) {
+      final ok = await bridge.updateSystemContact(
+        existing.nativeRawId!,
+        SystemAccountSyncService.contactPayload(toSave.copyWith(
+          syncBirthday: false,
+          syncEvents: false,
+        )),
+      );
+      if (!ok) {
+        throw StateError('写回系统通讯录失败，请确认已授予通讯录权限');
+      }
+      final merged = toSave.copyWith(
+        syncBirthday: false,
+        syncEvents: false,
+        nativeRawId: existing.nativeRawId,
+        nativeAccountName: existing.nativeAccountName,
+        nativeAccountType: existing.nativeAccountType,
+        clearNativeSyncHash: true,
+        updatedAt: DateTime.now().toUtc(),
+      );
+      await db.saveContact(merged);
+      await ContactScheduleSync.reconcile();
+      _refresh();
+      unawaited(NotificationService.instance.scheduleUpcomingAlarms());
+      return;
+    }
+    await db.saveContact(toSave);
     final uid = toSave.uid;
     var membershipsChanged = false;
     final removedBooks = <String>{};
@@ -340,6 +409,10 @@ class ContactActions {
 
   /// 单个联系人：将所属通讯录替换为目标集合（增删归属，远程通讯录自动推送/删除）。
   Future<void> setBooks(Contact contact, Set<String> targetBookIds) async {
+    // v0.3.3：系统账号缓存联系人不能直接加入远程同步；请走「复制到远程通讯录」
+    if (contact.isSystemCached) {
+      throw StateError('系统通讯录缓存联系人请使用「复制到远程通讯录」，复制为独立联系人');
+    }
     final current = (await AppDatabase.instance.getContactBookIds(contact.uid)).toSet();
     final books = await AppDatabase.instance.getAddressBooks();
     final writable = <String>{};
@@ -373,6 +446,8 @@ class ContactActions {
 
   /// 批量联系人：添加到指定通讯录（保留原有归属），随后同步推送到目标远程通讯录。
   Future<int> addToBooks(List<Contact> contacts, Set<String> bookIds) async {
+    // v0.3.3：跳过系统账号缓存联系人，避免其被当成同步联系人推送远程
+    contacts = contacts.where((c) => !c.isSystemCached).toList();
     if (contacts.isEmpty || bookIds.isEmpty) return 0;
     final books = await AppDatabase.instance.getAddressBooks();
     final writable = <String>{};
@@ -436,7 +511,65 @@ class ContactActions {
     ref.read(syncControllerProvider.notifier).triggerRealtime();
   }
 
+  /// v0.3.3：把联系人「复制」为独立新联系人写入目标远程 CardDAV 通讯录（复制而非同步）。
+  /// 原联系人（尤其系统通讯录缓存联系人）保持不动，复制出的新联系人拥有独立 UID 与同步状态，
+  /// 此后两边互不联动。
+  Future<int> copyToRemoteBooks(
+    List<Contact> contacts,
+    String bookId, {
+    bool triggerSync = true,
+  }) async {
+    final books = await AppDatabase.instance.getAddressBooks();
+    final book = books.where((b) => b['id'] == bookId).firstOrNull;
+    if (book == null || book['kind'] != 'carddav' || (book['read_only'] as int? ?? 0) == 1) {
+      throw StateError('目标远程通讯录不存在或不可写');
+    }
+    var copied = 0;
+    for (final source in contacts) {
+      final copy = Contact.create(
+        displayName: source.displayName,
+        givenName: source.givenName,
+        middleName: source.middleName,
+        familyName: source.familyName,
+        nickname: source.nickname,
+        phones: source.phones,
+        emails: source.emails,
+        company: source.company,
+        department: source.department,
+        title: source.title,
+        avatar: source.avatar,
+        note: source.note,
+        birthday: source.birthday,
+        events: source.events,
+        extraFields: source.extraFields,
+        syncBirthday: false,
+        syncEvents: false,
+      );
+      await AppDatabase.instance.saveContact(copy, bumpVersion: false);
+      await AppDatabase.instance.addContactToBook(copy.uid, bookId);
+      copied++;
+    }
+    if (copied == 0) return 0;
+    await ContactScheduleSync.reconcile();
+    _refresh();
+    if (triggerSync) await _triggerMembershipSync();
+    return copied;
+  }
+
   Future<void> delete(Contact contact) async {
+    final existing = await AppDatabase.instance.getContactByUid(contact.uid) ?? contact;
+    // v0.3.3：系统账号缓存联系人删除时同步删掉系统对应账号的 raw contact
+    if (existing.isSystemCached) {
+      final ok = await SystemAccountBridge.instance.deleteSystemContact(existing.nativeRawId!);
+      if (!ok) {
+        throw StateError('从系统通讯录删除失败，请确认已授予通讯录权限');
+      }
+      await AppDatabase.instance.deleteContact(existing.uid, hard: true);
+      await ContactScheduleSync.reconcile();
+      _refresh();
+      unawaited(NotificationService.instance.scheduleUpcomingAlarms());
+      return;
+    }
     await AppDatabase.instance.deleteContact(contact.uid);
     await ContactScheduleSync.reconcile();
     _refresh();
@@ -444,14 +577,22 @@ class ContactActions {
     ref.read(syncControllerProvider.notifier).triggerRealtime();
   }
 
-  /// 批量删除联系人：软删除本地记录并清理生日/纪念日生成日程；
-  /// 所属 CardDAV 资源由随后的同步从远端删除；不主动删除手机系统通讯录中的联系人。
+  /// 批量删除联系人：系统账号缓存联系人同步删除系统对应账号 raw contact 并硬删缓存；
+  /// 其余联系人软删除本地记录并清理生日/纪念日生成日程，所属 CardDAV 资源由随后的同步从远端删除。
   Future<int> deleteMany(List<Contact> contacts) async {
     var removed = 0;
     for (final c in contacts) {
       final existing = await AppDatabase.instance.getContactByUid(c.uid);
       if (existing == null || existing.deleted) continue;
-      await AppDatabase.instance.deleteContact(c.uid);
+      if (existing.isSystemCached) {
+        final ok = await SystemAccountBridge.instance.deleteSystemContact(existing.nativeRawId!);
+        if (!ok) {
+          throw StateError('从系统通讯录删除「${existing.displayName}」失败，请确认已授予通讯录权限');
+        }
+        await AppDatabase.instance.deleteContact(c.uid, hard: true);
+      } else {
+        await AppDatabase.instance.deleteContact(c.uid);
+      }
       removed++;
     }
     if (removed == 0) return 0;

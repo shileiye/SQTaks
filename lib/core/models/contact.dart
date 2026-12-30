@@ -194,6 +194,11 @@ class Contact {
   final bool deleted;
   final String? nativeId;
   final String? nativeSyncHash;
+  /// v0.3.3：系统通讯录（其他账号）缓存的来源 raw contact ID 与账号标识；
+  /// 有值即表示该联系人是系统账号缓存，不镜像到「神奇通讯录」、不同步到远程 CardDAV。
+  final String? nativeRawId;
+  final String? nativeAccountName;
+  final String? nativeAccountType;
   /// 所属通讯录（本地 / 系统 / CardDAV 地址簿）ID 列表；同一联系人可归属多个通讯录。
   final List<String> bookIds;
   final DateTime createdAt;
@@ -223,6 +228,9 @@ class Contact {
     this.deleted = false,
     this.nativeId,
     this.nativeSyncHash,
+    this.nativeRawId,
+    this.nativeAccountName,
+    this.nativeAccountType,
     this.bookIds = const [],
     required this.createdAt,
     required this.updatedAt,
@@ -278,6 +286,9 @@ class Contact {
     return s.charactersFirst(2);
   }
 
+  /// 是否为系统通讯录（其他账号）同步缓存联系人。
+  bool get isSystemCached => nativeRawId != null && nativeRawId!.isNotEmpty;
+
   String get primaryPhone => phones.isEmpty ? '' : phones.first.value;
 
   /// 按生日计算周岁；生日为空、非法、无年份或晚于当前日期时返回 null（界面不显示年龄）。
@@ -327,6 +338,12 @@ class Contact {
     bool clearNativeId = false,
     String? nativeSyncHash,
     bool clearNativeSyncHash = false,
+    String? nativeRawId,
+    bool clearNativeRawId = false,
+    String? nativeAccountName,
+    bool clearNativeAccountName = false,
+    String? nativeAccountType,
+    bool clearNativeAccountType = false,
     List<String>? bookIds,
     DateTime? createdAt,
     DateTime? updatedAt,
@@ -355,6 +372,11 @@ class Contact {
       deleted: deleted ?? this.deleted,
       nativeId: clearNativeId ? null : (nativeId ?? this.nativeId),
       nativeSyncHash: clearNativeSyncHash ? null : (nativeSyncHash ?? this.nativeSyncHash),
+      nativeRawId: clearNativeRawId ? null : (nativeRawId ?? this.nativeRawId),
+      nativeAccountName:
+          clearNativeAccountName ? null : (nativeAccountName ?? this.nativeAccountName),
+      nativeAccountType:
+          clearNativeAccountType ? null : (nativeAccountType ?? this.nativeAccountType),
       bookIds: bookIds ?? this.bookIds,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -385,6 +407,9 @@ class Contact {
         'deleted': deleted ? 1 : 0,
         'native_id': nativeId,
         'native_sync_hash': nativeSyncHash,
+        'native_raw_id': nativeRawId,
+        'native_account_name': nativeAccountName,
+        'native_account_type': nativeAccountType,
         'created_at': createdAt.millisecondsSinceEpoch,
         'updated_at': updatedAt.millisecondsSinceEpoch,
       };
@@ -434,6 +459,9 @@ class Contact {
       deleted: (m['deleted'] as int? ?? 0) == 1,
       nativeId: m['native_id'] as String?,
       nativeSyncHash: m['native_sync_hash'] as String?,
+      nativeRawId: m['native_raw_id'] as String?,
+      nativeAccountName: m['native_account_name'] as String?,
+      nativeAccountType: m['native_account_type'] as String?,
       bookIds: bookIds,
       createdAt: ms(m['created_at']),
       updatedAt: ms(m['updated_at']),

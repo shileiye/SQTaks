@@ -16,7 +16,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
 
-  static const int schemaVersion = 11;
+  static const int schemaVersion = 12;
 
   /// 内置日历清单（首装仅保留必要结构；ID 被代码兜底引用，不可更改）。
   static const List<Map<String, Object?>> builtinCalendars = [
@@ -237,6 +237,14 @@ class AppDatabase {
         if (oldV < 11) {
           // v0.2.0：双向对等冲突审阅队列（系统与远端同时修改时交用户裁决，不自动覆盖）
           await _createConflictReviewTable(db);
+        }
+        if (oldV < 12) {
+          // v0.3.3：系统通讯录（其他账号）同步缓存绑定信息：来源 raw contact 与系统账号
+          for (final col in ['native_raw_id', 'native_account_name', 'native_account_type']) {
+            if (!await _hasColumn(db, 'contacts', col)) {
+              await db.execute('ALTER TABLE contacts ADD COLUMN $col TEXT');
+            }
+          }
         }
       },
     );
@@ -470,6 +478,9 @@ class AppDatabase {
         deleted INTEGER NOT NULL DEFAULT 0,
         native_id TEXT,
         native_sync_hash TEXT,
+        native_raw_id TEXT,
+        native_account_name TEXT,
+        native_account_type TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )
@@ -1184,6 +1195,20 @@ class AppDatabase {
     }
     if (fields.isEmpty) return;
     await db.update('contacts', fields, where: 'uid = ?', whereArgs: [uid]);
+  }
+
+  /// v0.3.3：记录系统通讯录（其他账号）缓存对应的 raw contact 与来源账号，不改动版本/更新时间。
+  Future<void> updateContactSystemCacheMeta(String uid, {
+    required String rawContactId,
+    required String accountName,
+    required String accountType,
+  }) async {
+    final db = await database;
+    await db.update('contacts', {
+      'native_raw_id': rawContactId,
+      'native_account_name': accountName,
+      'native_account_type': accountType,
+    }, where: 'uid = ?', whereArgs: [uid]);
   }
 
   Future<void> deleteContact(String uid, {bool hard = false}) async {

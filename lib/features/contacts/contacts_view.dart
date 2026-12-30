@@ -11,11 +11,13 @@ import '../../core/navigation/navigation_provider.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/sync/edit_guard.dart';
 import '../../core/sync/sync_status.dart';
+import '../../core/sync/system_contact_cache.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/adaptive_scaffold.dart';
 import '../../shared/widgets/common.dart';
 import 'address_books_dialog.dart';
 import 'contact_editor.dart';
+import 'copy_to_remote_dialog.dart';
 
 const _avatarPalette = ['#2563EB', '#16806A', '#C2790A', '#B45373', '#0E7490', '#6D4AC4', '#B45359', '#3B729F'];
 
@@ -68,6 +70,12 @@ Color _hexColor(String hex) {
 }
 
 Future<void> _openSyncBooks(BuildContext context, WidgetRef ref, List<Contact> contacts) async {
+  if (contacts.any((c) => c.isSystemCached)) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('系统通讯录缓存联系人不能加入同步；请使用「复制到远程通讯录」生成独立副本'),
+    ));
+    return;
+  }
   final ok = await showSyncToAddressBooksDialog(context, ref, contacts);
   if (ok && context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -111,8 +119,8 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
     try {
       final n = await ref.read(syncControllerProvider.notifier).importOtherAccountContacts();
       message = n > 0
-          ? '已导入 $n 位其他账号联系人，并同步到系统通讯录与远程通讯录'
-          : '没有发现可导入的其他账号联系人（已存在的不会重复导入；请确认已授予通讯录权限）';
+          ? '已刷新系统通讯录缓存，新增 $n 位联系人（按系统分账号归类，不同步远程）'
+          : '没有发现可导入的其他账号联系人（已排除「神奇通讯录」；请确认已授予通讯录权限）';
     } catch (e) {
       message = '导入失败：$e';
     }
@@ -145,6 +153,16 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
     });
   }
 
+  Future<void> _copySelectedToRemote() async {
+    final chosen = ref
+        .read(visibleContactsProvider)
+        .where((ct) => _selectedUids.contains(ct.uid))
+        .toList();
+    if (chosen.isEmpty) return;
+    await showCopyContactsToRemoteDialog(context, ref, chosen);
+    if (mounted) _exitSelection();
+  }
+
   Future<void> _batchDelete() async {
     final chosen = ref
         .read(visibleContactsProvider)
@@ -157,6 +175,7 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
         .map((b) => b['id'] as String)
         .toSet();
     final remoteCount = chosen.where((c) => c.bookIds.any(remoteIds.contains)).length;
+    final cacheCount = chosen.where((c) => c.isSystemCached).length;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) {
@@ -175,7 +194,10 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '同时移除由这些联系人生成的生日与纪念日日程；不会删除手机系统通讯录中的联系人。',
+                  cacheCount > 0
+                      ? '其中 $cacheCount 位属于系统通讯录缓存，将同时从手机系统通讯录对应账号中删除；'
+                          '远程通讯录中的独立副本不受影响。'
+                      : '同时移除由这些联系人生成的生日与纪念日日程；不会删除手机系统通讯录中的联系人。',
                   style: TextStyle(fontSize: 12, color: dc.textSub, height: 1.5),
                 ),
                 const SizedBox(height: 12),
@@ -291,6 +313,7 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
                 ..addAll(filtered.map((e) => e.uid));
             }
           }),
+          onBatchCopyRemote: _copySelectedToRemote,
           onBatchSync: () {
             final chosen = contacts.where((ct) => _selectedUids.contains(ct.uid)).toList();
             if (chosen.isEmpty) return;
@@ -367,6 +390,7 @@ class _ContactListPanel extends StatelessWidget {
   final VoidCallback onExitSelection;
   final VoidCallback onSelectAll;
   final VoidCallback onBatchSync;
+  final VoidCallback? onBatchCopyRemote;
   final VoidCallback onBatchDelete;
   final VoidCallback onManageBooks;
   final ValueChanged<String> onQueryChanged;
@@ -399,6 +423,7 @@ class _ContactListPanel extends StatelessWidget {
     required this.onExitSelection,
     required this.onSelectAll,
     required this.onBatchSync,
+    this.onBatchCopyRemote,
     required this.onBatchDelete,
     required this.onManageBooks,
     required this.onQueryChanged,
@@ -549,6 +574,18 @@ class _ContactListPanel extends StatelessWidget {
                         Text('已选 ${selectedUids.length} 人',
                             style: TextStyle(fontSize: 11, color: c.textSub)),
                         const Spacer(),
+                        if (onBatchCopyRemote != null)
+                          TextButton.icon(
+                            key: const Key('contacts-batch-copy-remote'),
+                            onPressed: selectedUids.isEmpty ? null : onBatchCopyRemote,
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(0, 28),
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              textStyle: const TextStyle(fontSize: 11),
+                            ),
+                            icon: Icon(Icons.content_copy, size: 14, color: c.primary),
+                            label: const Text('复制到远程'),
+                          ),
                         FilledButton.tonal(
                           key: const Key('contacts-batch-sync'),
                           onPressed: selectedUids.isEmpty ? null : onBatchSync,
@@ -1163,6 +1200,32 @@ class ContactDetailPanel extends ConsumerWidget {
           ],
         ),
         const SizedBox(height: 14),
+        if (contact.isSystemCached) ...[
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: c.primary.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: c.divider),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '系统通讯录缓存 · 来源账号：${SystemContactCacheBooks.labelFor(contact.nativeAccountType ?? '', contact.nativeAccountName ?? '')}',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c.text),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '不参与远程通讯录自动同步，也不镜像到「神奇通讯录」。'
+                  '在此处编辑/删除会写回系统通讯录对应账号；如需推送到远程，请点「复制到远程通讯录」生成独立副本。',
+                  style: TextStyle(fontSize: 10, color: c.textSub, height: 1.5),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
         // 所属通讯录（支持多通讯录标签；单联系人同步到指定通讯录）
         Container(
           padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
@@ -1232,17 +1295,30 @@ class ContactDetailPanel extends ConsumerWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              OutlinedButton.icon(
-                key: const Key('contact-sync-books'),
-                onPressed: () => _openSyncBooks(context, ref, [contact]),
-                icon: const Icon(Icons.drive_file_move_outline, size: 16),
-                label: const Text('同步到通讯录'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, 34),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  textStyle: const TextStyle(fontSize: 12),
+              if (contact.isSystemCached)
+                OutlinedButton.icon(
+                  key: const Key('contact-copy-to-remote'),
+                  onPressed: () => showCopyContactsToRemoteDialog(context, ref, [contact]),
+                  icon: const Icon(Icons.content_copy, size: 16),
+                  label: const Text('复制到远程通讯录'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    textStyle: const TextStyle(fontSize: 12),
+                  ),
+                )
+              else
+                OutlinedButton.icon(
+                  key: const Key('contact-sync-books'),
+                  onPressed: () => _openSyncBooks(context, ref, [contact]),
+                  icon: const Icon(Icons.drive_file_move_outline, size: 16),
+                  label: const Text('同步到通讯录'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    textStyle: const TextStyle(fontSize: 12),
+                  ),
                 ),
-              ),
             ],
           ),
         ),
@@ -1251,7 +1327,9 @@ class ContactDetailPanel extends ConsumerWidget {
         const SizedBox(height: 16),
         Text('同步到日程', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
         const SizedBox(height: 4),
-        Text('开启后自动在「生日与纪念日」日历生成每年全天事件，修改立即生效。',
+        Text(contact.isSystemCached
+            ? '系统通讯录缓存联系人不参与生日/事件派生，复制到远程通讯录后的独立副本可按需开启。'
+            : '开启后自动在「生日与纪念日」日历生成每年全天事件，修改立即生效。',
             style: TextStyle(fontSize: 11, color: c.textSub)),
         const SizedBox(height: 10),
         Material(
@@ -1279,7 +1357,9 @@ class ContactDetailPanel extends ConsumerWidget {
                     style: TextStyle(fontSize: 11, color: c.textSub),
                   ),
                   value: contact.syncBirthday,
-                  onChanged: (v) async {
+                  onChanged: contact.isSystemCached
+                      ? null
+                      : (v) async {
                     await ref.read(contactActionsProvider).setSyncBirthday(contact, v);
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -1305,7 +1385,9 @@ class ContactDetailPanel extends ConsumerWidget {
                     style: TextStyle(fontSize: 11, color: c.textSub),
                   ),
                   value: contact.syncEvents,
-                  onChanged: (v) async {
+                  onChanged: contact.isSystemCached
+                      ? null
+                      : (v) async {
                     await ref.read(contactActionsProvider).setSyncEvents(contact, v);
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(SnackBar(

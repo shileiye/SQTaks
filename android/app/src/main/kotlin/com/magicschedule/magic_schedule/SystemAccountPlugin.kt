@@ -166,6 +166,28 @@ class SystemAccountPlugin(
             }
             "pullContacts" -> respond(result) { SystemAccountBridge.pullContacts(ctx, false) }
             "pullOtherContacts" -> respond(result) { SystemAccountBridge.pullContacts(ctx, true) }
+            "createSystemContact" -> respond(result) {
+                val args = call.arguments as? Map<*, *>
+                val payload = (args?.get("contact") as? Map<*, *>)
+                    ?.mapKeys { it.key.toString() } ?: emptyMap<String, Any?>()
+                SystemAccountBridge.createSystemContact(
+                    ctx, payload, args?.get("accountName") as? String, args?.get("accountType") as? String
+                )
+            }
+            "updateSystemContact" -> respond(result) {
+                val args = call.arguments as? Map<*, *>
+                val payload = (args?.get("contact") as? Map<*, *>)
+                    ?.mapKeys { it.key.toString() } ?: emptyMap<String, Any?>()
+                SystemAccountBridge.updateSystemContact(
+                    ctx, args?.get("rawContactId")?.toString().orEmpty(), payload
+                )
+            }
+            "deleteSystemContact" -> respond(result) {
+                val args = call.arguments as? Map<*, *>
+                SystemAccountBridge.deleteSystemContact(
+                    ctx, args?.get("rawContactId")?.toString().orEmpty()
+                )
+            }
             "ackContacts" -> respond(result) {
                 SystemAccountBridge.ackContacts(ctx)
                 null

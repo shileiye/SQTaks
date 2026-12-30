@@ -9,9 +9,11 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/database/app_database.dart';
 import '../../core/models/contact.dart';
 import '../../core/models/contact_type_mapping.dart';
+import '../../core/platform/system_account.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/sync/contact_schedule_sync.dart';
 import '../../core/sync/sync_targets.dart';
+import '../../core/sync/system_contact_cache.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/common.dart';
 import 'address_books_dialog.dart';
@@ -192,6 +194,9 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
   String? _error;
   Set<String> _selectedBooks = <String>{};
   bool _booksInitialized = false;
+  /// v0.3.3：新建联系人时选择「系统通讯录账号（缓存）」而非远程同步通讯录。
+  bool _systemTargetMode = false;
+  String _systemAccountBookId = '${SystemContactCacheBooks.idPrefix}local';
 
   @override
   void initState() {
@@ -330,19 +335,31 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
       final label = e.label.text.trim().isEmpty ? '纪念日' : e.label.text.trim();
       events.add(ContactEvent(label: label, date: date));
     }
-    // v0.3.0：必须有同步落点——Android 系统账号或至少一个可写 CardDAV 通讯录
+    // v0.3.3：区分「系统账号缓存联系人」与「远程同步联系人」两种保存路径
+    final existing = widget.contact;
+    final editingCache = existing?.isSystemCached ?? false;
+    final createSystem = existing == null && _systemTargetMode;
     final accounts = ref.read(syncAccountsProvider).value ?? const <Map<String, Object?>>[];
     final systemContacts = SyncTargets.systemContactsAvailable(accounts);
-    if (!systemContacts && _selectedBooks.isEmpty) {
+    Map<String, String>? systemAccount;
+    if (createSystem) {
+      final registry = SystemContactCacheBooks.accountsFromSettings(
+        ref.read(settingsProvider).valueOrNull ?? const {},
+      );
+      final chosen = registry[_systemAccountBookId];
+      systemAccount = {'name': chosen?['name'] ?? '', 'type': chosen?['type'] ?? ''};
+    } else if (!editingCache && !systemContacts && _selectedBooks.isEmpty) {
       setState(() {
         _saving = false;
         _error = '没有可用的同步落点：请先在控制台添加 CardDAV 远程账户（桌面端无系统通讯录通道）';
       });
       return;
     }
-    // v0.3.0：开启生日/事件派生时，「生日与纪念日」分类必须已绑定远程集合
-    final wantsDerived = (_syncBirthday && _birthday != null && _birthday!.isValid) ||
-        (_syncEvents && events.isNotEmpty);
+    // v0.3.0：开启生日/事件派生时，「生日与纪念日」分类必须已绑定远程集合（系统缓存联系人不参与）
+    final wantsDerived = !editingCache &&
+        !createSystem &&
+        ((_syncBirthday && _birthday != null && _birthday!.isValid) ||
+            (_syncEvents && events.isNotEmpty));
     if (wantsDerived) {
       final bound = await _ensureBirthdayBound();
       if (!bound) {
@@ -350,7 +367,6 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
         return;
       }
     }
-    final existing = widget.contact;
     final contact = existing == null
         ? Contact.create(
             displayName: name,
@@ -368,8 +384,8 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
             birthday: _birthday,
             events: events,
             extraFields: extraFields,
-            syncBirthday: _syncBirthday,
-            syncEvents: _syncEvents,
+            syncBirthday: !createSystem && _syncBirthday,
+            syncEvents: !createSystem && _syncEvents,
           )
         : existing.copyWith(
             displayName: name,
@@ -388,11 +404,15 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
             clearBirthday: _birthday == null,
             events: events,
             extraFields: extraFields,
-            syncBirthday: _syncBirthday,
-            syncEvents: _syncEvents,
+            syncBirthday: !editingCache && _syncBirthday,
+            syncEvents: !editingCache && _syncEvents,
           );
     try {
-      await ref.read(contactActionsProvider).save(contact, bookIds: _selectedBooks);
+      await ref.read(contactActionsProvider).save(
+            contact,
+            bookIds: editingCache || createSystem ? null : _selectedBooks,
+            systemAccount: systemAccount,
+          );
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) {
@@ -473,8 +493,11 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('删除联系人「${existing.displayName}」？'),
-        content: const Text('将同时从系统通讯录（Android 系统账号）与所有所属 CardDAV 远程通讯录删除该联系人，'
-            '并移除由该联系人生成的生日/事件日程；此操作不可恢复。'),
+        content: Text(existing.isSystemCached
+            ? '将同时从手机系统通讯录对应账号中删除该联系人并清除本地缓存；'
+                '远程通讯录中的独立副本不受影响。此操作不可恢复。'
+            : '将同时从系统通讯录（Android 系统账号）与所有所属 CardDAV 远程通讯录删除该联系人，'
+                '并移除由该联系人生成的生日/事件日程；此操作不可恢复。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(
@@ -486,7 +509,14 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
       ),
     );
     if (ok != true) return;
-    await ref.read(contactActionsProvider).delete(existing);
+    try {
+      await ref.read(contactActionsProvider).delete(existing);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('删除失败：$e')));
+      }
+      return;
+    }
     if (mounted) Navigator.pop(context, true);
   }
 
@@ -499,6 +529,16 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
     final books = booksAsync.value ?? const <Map<String, Object?>>[];
     final accounts = ref.watch(syncAccountsProvider).value ?? const <Map<String, Object?>>[];
     final systemContacts = SyncTargets.systemContactsAvailable(accounts);
+    // v0.3.3：系统通讯录分账号缓存联系人（编辑写回系统）与新建系统联系人目标
+    final editingCache = widget.contact?.isSystemCached ?? false;
+    final showSystemTargetToggle = !editing && SystemAccountBridge.instance.isSupported;
+    final sysRegistry = SystemContactCacheBooks.accountsFromSettings(
+      ref.watch(settingsProvider).valueOrNull ?? const {},
+    );
+    final sysAccountOptions = <Map<String, String>>[
+      {'name': '', 'type': '', 'label': '本机'},
+      ...sysRegistry.values.where((e) => (e['name'] ?? '').isNotEmpty || (e['type'] ?? '').isNotEmpty),
+    ];
     // v0.3.0：只有启用且可写的 CardDAV 通讯录可作为编辑落点；本地/系统通讯录不作为独立数据落点
     final selectableBooks = SyncTargets.usableContactBooks(books);
     if (!_booksInitialized && booksAsync.hasValue) {
@@ -510,7 +550,8 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
         _selectedBooks = selectableIds.isEmpty ? <String>{} : {selectableIds.first};
       }
     }
-    final hasTarget = systemContacts || _selectedBooks.isNotEmpty;
+    final hasTarget = editingCache || (showSystemTargetToggle && _systemTargetMode) ||
+        systemContacts || _selectedBooks.isNotEmpty;
     final preservedCount = editing
         ? widget.contact!.bookIds
             .where((id) => !selectableBooks.any((b) => b['id'] == id))
@@ -760,8 +801,119 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
                       decoration: const InputDecoration(hintText: '可选'),
                     ), c),
                     const SizedBox(height: 4),
+                    if (showSystemTargetToggle) ...[
+                      _sectionTitle('写入方式', c),
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: c.bg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: c.divider),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: ChoiceChip(
+                                label: const Text('远程通讯录（同步）'),
+                                selected: !_systemTargetMode,
+                                onSelected: (_) => setState(() => _systemTargetMode = false),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: ChoiceChip(
+                                key: const Key('contact-system-target-chip'),
+                                label: const Text('系统账号（缓存）'),
+                                selected: _systemTargetMode,
+                                onSelected: (_) => setState(() => _systemTargetMode = true),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    if (editingCache) ...[
+                      _sectionTitle('系统通讯录缓存', c),
+                      Container(
+                        key: const Key('contact-system-cache-note'),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: c.primary.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: c.divider),
+                        ),
+                        child: Text(
+                          '来源账号：${SystemContactCacheBooks.labelFor(widget.contact!.nativeAccountType ?? '', widget.contact!.nativeAccountName ?? '')}。'
+                          '此联系人仅作为系统通讯录缓存，编辑与删除会写回系统对应账号，不参与远程通讯录自动同步；'
+                          '如需推送到远程，请点详情中的「复制到远程通讯录」生成独立副本。',
+                          style: TextStyle(fontSize: 11, color: c.textSub, height: 1.5),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    if (showSystemTargetToggle && _systemTargetMode) ...[
+                      _sectionTitle('写入系统通讯录账号', c),
+                      Container(
+                        key: const Key('contact-system-accounts'),
+                        padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+                        decoration: BoxDecoration(
+                          color: c.bg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: c.divider),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (final acc in sysAccountOptions)
+                              InkWell(
+                                key: Key('contact-system-account-${acc['label']}'),
+                                onTap: () => setState(() {
+                                  _systemAccountBookId = SystemContactCacheBooks.bookIdFor(
+                                      acc['type'] ?? '', acc['name'] ?? '');
+                                }),
+                                child: SizedBox(
+                                  height: 36,
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        _systemAccountBookId ==
+                                                SystemContactCacheBooks.bookIdFor(
+                                                    acc['type'] ?? '', acc['name'] ?? '')
+                                            ? Icons.radio_button_checked
+                                            : Icons.radio_button_unchecked,
+                                        size: 18,
+                                        color: _systemAccountBookId ==
+                                                SystemContactCacheBooks.bookIdFor(
+                                                    acc['type'] ?? '', acc['name'] ?? '')
+                                            ? c.primary
+                                            : c.textSub,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(acc['label'] ?? '本机',
+                                            style: TextStyle(fontSize: 12, color: c.text)),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2, bottom: 4),
+                              child: Text(
+                                '仅写入手机系统通讯录对应账号并作为缓存；不会推送到远程 CardDAV。'
+                                '若所选账号受系统限制无法写入，将自动降级为本机账号。',
+                                style: TextStyle(fontSize: 10, color: c.textSub, height: 1.4),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     _sectionTitle('所属通讯录', c),
-                    Container(
+                    if (!editingCache && !(showSystemTargetToggle && _systemTargetMode))
+                      Container(
                       key: const Key('contact-books-section'),
                       padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
                       decoration: BoxDecoration(
@@ -900,6 +1052,12 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
                     ),
                     const SizedBox(height: 6),
                     _sectionTitle('同步到日程', c),
+                    if (editingCache || (showSystemTargetToggle && _systemTargetMode))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text('系统通讯录缓存联系人不参与生日/事件派生；复制到远程通讯录后的独立副本可按需开启。',
+                            style: TextStyle(fontSize: 10, color: c.textSub, height: 1.4)),
+                      ),
                     _SyncSwitch(
                       title: '生日同步到日程',
                       subtitle: _birthday == null
@@ -907,7 +1065,9 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
                           : '每年 ${_birthday!.format()} 生成全天事件；关闭将移除已生成事件',
                       value: _syncBirthday,
                       c: c,
-                      onChanged: (v) => setState(() => _syncBirthday = v),
+                      onChanged: editingCache || (showSystemTargetToggle && _systemTargetMode)
+                          ? null
+                          : (v) => setState(() => _syncBirthday = v),
                     ),
                     _SyncSwitch(
                       title: '事件同步到日程',
@@ -916,7 +1076,9 @@ class _ContactEditorDialogState extends ConsumerState<ContactEditorDialog> {
                           : '为 ${_events.where((e) => e.date != null).length} 个事件生成每年全天事件；关闭将移除已生成事件',
                       value: _syncEvents,
                       c: c,
-                      onChanged: (v) => setState(() => _syncEvents = v),
+                      onChanged: editingCache || (showSystemTargetToggle && _systemTargetMode)
+                          ? null
+                          : (v) => setState(() => _syncEvents = v),
                     ),
                     const SizedBox(height: 6),
                     Text(
@@ -1458,7 +1620,7 @@ class _SyncSwitch extends StatelessWidget {
   final String subtitle;
   final bool value;
   final ScheduleColors c;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
   const _SyncSwitch({
     required this.title,
     required this.subtitle,
