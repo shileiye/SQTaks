@@ -12,6 +12,7 @@ import 'package:magic_schedule/core/sync/system_account_sync.dart';
 
 /// v0.3.4：可控权限/账户来源的假桥。
 class _SourcesBridge implements SystemAccountBridge {
+  Set<String> deletedSourceIds = <String>{};
   bool supported = true;
   bool contactsPermission = false;
   bool accountExists = false;
@@ -63,6 +64,9 @@ class _SourcesBridge implements SystemAccountBridge {
   Future<bool> updateSystemContact(String rawContactId, Map<String, Object?> contact) async => false;
   @override
   Future<bool> deleteSystemContact(String rawContactId) async => false;
+  @override
+  Future<Set<String>> pullDeletedContactSourceIds() async => deletedSourceIds;
+
   @override
   Future<void> ackContacts() async {}
   @override

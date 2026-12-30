@@ -13,6 +13,7 @@ import 'package:magic_schedule/core/utils/qr_utils.dart';
 
 /// v0.3.1：可注入故障的假系统账号桥——模拟原生通道失败、权限缺失、账号重建等异常。
 class _FaultyBridge implements SystemAccountBridge {
+  Set<String> deletedSourceIds = <String>{};
   bool supported = true;
   bool accountExists = true;
   bool contactsAccountExists = true;
@@ -112,6 +113,9 @@ class _FaultyBridge implements SystemAccountBridge {
   Future<bool> updateSystemContact(String rawContactId, Map<String, Object?> contact) async => false;
   @override
   Future<bool> deleteSystemContact(String rawContactId) async => false;
+  @override
+  Future<Set<String>> pullDeletedContactSourceIds() async => deletedSourceIds;
+
   @override
   Future<void> ackContacts() async {}
   @override

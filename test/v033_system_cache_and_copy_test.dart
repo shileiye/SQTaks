@@ -13,6 +13,7 @@ import 'package:magic_schedule/core/sync/system_account_sync.dart';
 import 'package:magic_schedule/core/sync/system_contact_cache.dart';
 
 class _CacheBridge implements SystemAccountBridge {
+  Set<String> deletedSourceIds = <String>{};
   bool supported = true;
   bool contactsPermission = true;
   List<SystemContactRow> systemContacts = [];
@@ -102,6 +103,9 @@ class _CacheBridge implements SystemAccountBridge {
     deletedRawId = rawContactId;
     return true;
   }
+
+  @override
+  Future<Set<String>> pullDeletedContactSourceIds() async => deletedSourceIds;
 
   @override
   Future<void> ackContacts() async {}

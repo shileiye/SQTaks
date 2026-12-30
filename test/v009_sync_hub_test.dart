@@ -12,6 +12,7 @@ import 'package:magic_schedule/core/sync/system_account_sync.dart';
 
 /// v0.0.9：记录调用顺序的系统账号桥（内存模拟 ContactsProvider / CalendarProvider）。
 class _LoggingSystemBridge implements SystemAccountBridge {
+  Set<String> deletedSourceIds = <String>{};
   final List<String> log;
   _LoggingSystemBridge(this.log);
 
@@ -101,6 +102,9 @@ class _LoggingSystemBridge implements SystemAccountBridge {
   Future<bool> updateSystemContact(String rawContactId, Map<String, Object?> contact) async => false;
   @override
   Future<bool> deleteSystemContact(String rawContactId) async => false;
+  @override
+  Future<Set<String>> pullDeletedContactSourceIds() async => deletedSourceIds;
+
   @override
   Future<void> ackContacts() async {}
 

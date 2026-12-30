@@ -9,6 +9,7 @@ import 'package:magic_schedule/core/sync/system_account_sync.dart';
 
 /// v0.3.5：记录 ensureAccount 调用次数的假桥，用于验证同步循环已被切断。
 class _LoopProbeBridge implements SystemAccountBridge {
+  Set<String> deletedSourceIds = <String>{};
   bool supported = true;
   bool accountExists = true;
   bool contactsAccountExists = true;
@@ -67,6 +68,9 @@ class _LoopProbeBridge implements SystemAccountBridge {
   Future<bool> updateSystemContact(String rawContactId, Map<String, Object?> contact) async => false;
   @override
   Future<bool> deleteSystemContact(String rawContactId) async => false;
+  @override
+  Future<Set<String>> pullDeletedContactSourceIds() async => deletedSourceIds;
+
   @override
   Future<void> ackContacts() async {}
   @override

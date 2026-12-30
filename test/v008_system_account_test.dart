@@ -10,6 +10,7 @@ import 'package:magic_schedule/core/sync/system_account_sync.dart';
 
 /// 内存版系统账号桥：模拟 Android 侧 ContactsProvider / CalendarProvider 行为。
 class FakeSystemAccountBridge implements SystemAccountBridge {
+  Set<String> deletedSourceIds = <String>{};
   @override
   bool get isSupported => true;
   bool accountExists = false;
@@ -107,6 +108,9 @@ class FakeSystemAccountBridge implements SystemAccountBridge {
   Future<bool> updateSystemContact(String rawContactId, Map<String, Object?> contact) async => false;
   @override
   Future<bool> deleteSystemContact(String rawContactId) async => false;
+
+  @override
+  Future<Set<String>> pullDeletedContactSourceIds() async => deletedSourceIds;
 
   @override
   Future<void> ackContacts() async => ackContactsCalls++;

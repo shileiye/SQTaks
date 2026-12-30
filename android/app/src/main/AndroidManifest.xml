@@ -98,6 +98,10 @@
             <meta-data
                 android:name="android.content.SyncAdapter"
                 android:resource="@xml/sync_contacts" />
+            <!-- v0.3.6：联系人数据源编辑声明，让系统通讯录允许对「神奇通讯录」联系人增删改 -->
+            <meta-data
+                android:name="android.provider.CONTACTS_STRUCTURE"
+                android:resource="@xml/contacts" />
         </service>
         <service
             android:name=".SystemCalendarSyncService"

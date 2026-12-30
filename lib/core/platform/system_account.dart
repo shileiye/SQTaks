@@ -306,6 +306,10 @@ abstract class SystemAccountBridge {
   /// v0.3.3：按来源 rawContactId 删除系统其他账号联系人；仅写系统，不推送远程。
   Future<bool> deleteSystemContact(String rawContactId) async => false;
 
+  /// 读取「神奇通讯录」账号下已被系统侧标记删除（DELETED=1）的 raw contact 的 SOURCE_ID。
+  /// v0.3.6：用于区分「用户在系统通讯录删除联系人」与「读取异常/空结果」，支持删光与批量删除传播。
+  Future<Set<String>> pullDeletedContactSourceIds() async => const <String>{};
+
   /// 清理系统侧已处理的 DIRTY / DELETED 标记（在拉取完成后调用）。
   Future<void> ackContacts();
 
@@ -453,6 +457,13 @@ class MethodChannelSystemAccountBridge implements SystemAccountBridge {
   Future<bool> deleteSystemContact(String rawContactId) async {
     final raw = await _call<Object>('deleteSystemContact', {'rawContactId': rawContactId});
     return raw == true;
+  }
+
+  @override
+  Future<Set<String>> pullDeletedContactSourceIds() async {
+    final raw = await _call<List<Object?>>('pullDeletedContactSourceIds');
+    if (raw == null) return const <String>{};
+    return raw.map((e) => e?.toString() ?? '').where((e) => e.isNotEmpty).toSet();
   }
 
   @override

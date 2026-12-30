@@ -307,12 +307,15 @@ class SyncController extends Notifier<SyncState> {
   }
 
   /// 系统侧数据变化回调（ContentObserver / SyncAdapter 通知，可能在任意 isolate 时刻触发）。
-  /// v0.3.5：同步进行中或刚完成 5 秒内的系统通知视为自身写入回声，直接忽略；
-  /// 不再在同步中置位 `_sysAgain` 造成「同步 → 自写回声 → 再同步」无限链。
+  /// v0.3.6：不再按「完成后 5 秒」丢弃通知（会把用户刚在系统通讯录做的增删改静默丢掉）；
+  /// 自身写入回声已由原生 markSelfWrite/isSuppressed 拦截，这里仅对同步中的变更做有限重入，
+  /// 既保证系统侧修改一定进入三方同步，也避免「同步 → 回声 → 再同步」无限链。
   void onSystemDataChanged(String area) {
-    if (_syncing) return;
-    final last = _lastRun;
-    if (last != null && DateTime.now().difference(last) < const Duration(seconds: 5)) {
+    if (_syncing) {
+      if (_sysAgainCount < 1) {
+        _sysAgainCount++;
+        _sysAgain = true;
+      }
       return;
     }
     _sysDebounce?.cancel();

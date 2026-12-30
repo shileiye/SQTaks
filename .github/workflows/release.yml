@@ -15,7 +15,7 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.3.5'
+  APP_VERSION: '0.3.6'
   APP_BUILD: '1'
 
 jobs:
@@ -99,6 +99,11 @@ jobs:
           grep -q '<string name="account_label">' android/app/src/main/res/values/strings.xml
           grep -q 'android:label="@string/account_label_contacts"' android/app/src/main/res/xml/authenticator_contacts.xml
           grep -q 'android:contentAuthority="com.android.contacts"' android/app/src/main/res/xml/sync_contacts.xml
+          test -f android/app/src/main/res/xml/contacts.xml
+          grep -q '<EditSchema' android/app/src/main/res/xml/contacts.xml
+          grep -q 'android.provider.CONTACTS_STRUCTURE' android/app/src/main/AndroidManifest.xml
+          grep -q 'pullDeletedContactSourceIds' android/app/src/main/kotlin/com/magicschedule/magic_schedule/SystemAccountBridge.kt
+          grep -q 'RAW_CONTACT_IS_READ_ONLY' android/app/src/main/kotlin/com/magicschedule/magic_schedule/SystemAccountBridge.kt
           test -f android/app/src/main/kotlin/com/magicschedule/magic_schedule/CameraPermissionPlugin.kt
           grep -q 'com.magicschedule/camera_permission' android/app/src/main/kotlin/com/magicschedule/magic_schedule/CameraPermissionPlugin.kt
       - name: Build Android release APK
@@ -171,24 +176,26 @@ jobs:
           draft: false
           prerelease: false
           body: |
-            ## SQTaks v${{ env.APP_VERSION }} — 恢复 v0.3.1 分账号显示、修复重启同步循环与扫码黑屏
+            ## SQTaks v${{ env.APP_VERSION }} — 神奇通讯录可编辑双向同步、分账号数量排除禁用通讯录
 
-            回退 v0.3.2–v0.3.4 对「神奇通讯录」的 Settings/分组/CONTACTS_STRUCTURE 主动改写，恢复 v0.3.1 由系统通讯录自动维护账号可见性的行为；切断重启后持续同步的自激循环；修复添加远程账户扫码时相机黑屏。
+            「神奇通讯录」账号联系人开放系统通讯录增删改权限：系统侧新建/编辑/删除（含删光与批量删）同步到应用缓存与远端 CardDAV，远端增删改也同步回缓存与系统通讯录；推送到小米「神奇通讯录」的联系人排除仅属于已禁用远程通讯录的联系人。
 
             ### 下载
             - **Windows 桌面版（x64）**：`SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip`，解压后运行 `SQTaks.exe`
             - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装
             - 校验文件：`SHA256SUMS.txt`（应用内更新同时核对 GitHub API 资产摘要）
 
-            ### v0.3.5 核心变更
-            - **恢复小米分账号显示**：移除 v0.3.2–v0.3.4 新增的 `Settings`（`UNGROUPED_VISIBLE` / `account_hidden`）、`Groups` 可见分组与 `GroupMembership`、`CONTACTS_STRUCTURE` / `contacts.xml` 主动写入与同步自愈（这些改写导致 MIUI 分账号显示反而消失）；恢复 v0.3.1 原生账号与 SyncAdapter 行为，并在「神奇通讯录」账号首次创建时触发一次系统同步，让 MIUI 分账号显示延迟刷新出该账号
-            - **修复重启后持续同步**：常驻服务在前台引擎存活时不再重复注册同一组 ContentObserver 触发 `requestSync`；自写触发的 SyncAdapter 回调不再记录 pending（避免下次启动误判系统变更）；同步中与完成后 5 秒内的系统通知回声直接忽略，`_sysAgain` 连续重入限制为 1 次，并对后台 observer 触发的 `requestSync` 做 5 秒节流
-            - **修复扫码相机黑屏**：新增原生 `CameraPermissionPlugin`（检查 / 申请 / 跳转应用设置），扫码页先检查权限再启动相机，提供权限引导、`errorBuilder` 错误详情、重试与「手动粘贴同步码」兜底，从系统设置返回后自动恢复预览
-            - **兼容性**：数据库 schema 仍为 v13，无需额外迁移；既有账户、缓存与冲突队列保留
+            ### v0.3.6 核心变更
+            - **分账号数量排除禁用通讯录**：仅属于已禁用远程通讯录（无任何启用通讯录归属）的联系人不再推送到「神奇通讯录」，小米联系人分账号显示数量随之排除；联系人共享于启用通讯录或暂无归属时仍正常推送
+            - **系统通讯录开放增删改**：恢复 `res/xml/contacts.xml` 的 `<EditSchema>` 与 `CONTACTS_STRUCTURE` 声明（不恢复 Settings/Groups 主动写入），并显式写入 `RAW_CONTACT_IS_READ_ONLY=0` / `Data.IS_READ_ONLY=0`，让系统通讯录允许对「神奇通讯录」联系人新建、编辑、删除
+            - **系统 → 缓存 → 远端**：系统侧编辑按字段覆盖（支持清空字段），系统侧新建联系人写入默认远程 CardDAV 通讯录（无可用远程时仅缓存+系统），原生推送按 providerId 认领系统新建的无 SOURCE_ID raw contact 并补写 SOURCE_ID
+            - **系统删除传播**：原生新增 `pullDeletedContactSourceIds` 读取 `DELETED=1` 的 SOURCE_ID，真实删光/批量删也能传播到缓存与远端；读取失败、账号重建等异常仍保留误删熔断
+            - **远端 → 缓存 → 系统**：远端删除最后一个通讯录归属时同步软删除本地并移除系统「神奇通讯录」镜像，避免远端已删联系人残留；系统改动通知不再被「完成后 5 秒」窗口静默丢弃
+            - **兼容性**：数据库 schema 仍为 v13，无需迁移；既有账户、缓存与冲突队列保留
 
             ### 测试与设计
-            - `flutter analyze` 无问题，`flutter test` 157 项全部通过（新增 4 项分账号显示回退与相机权限通道用例）
-            - 设计规范：`docs/29-v0.3.5-分账号显示回退、同步循环与扫码修复.md`
+            - `flutter analyze` 无问题，`flutter test` 全量通过（新增 v0.3.6 联系人可编辑与双向同步用例）
+            - 设计规范：`docs/30-v0.3.6-神奇通讯录可编辑与双向同步.md`
           files: |
             dist/SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip
             dist/SQTaks-v${{ env.APP_VERSION }}-android.apk

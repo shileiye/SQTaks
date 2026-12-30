@@ -166,6 +166,9 @@ class SystemAccountPlugin(
             }
             "pullContacts" -> respond(result) { SystemAccountBridge.pullContacts(ctx, false) }
             "pullOtherContacts" -> respond(result) { SystemAccountBridge.pullContacts(ctx, true) }
+            "pullDeletedContactSourceIds" -> respond(result) {
+                SystemAccountBridge.pullDeletedContactSourceIds(ctx)
+            }
             "createSystemContact" -> respond(result) {
                 val args = call.arguments as? Map<*, *>
                 val payload = (args?.get("contact") as? Map<*, *>)

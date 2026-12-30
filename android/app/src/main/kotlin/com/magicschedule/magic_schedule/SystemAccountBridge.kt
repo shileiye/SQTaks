@@ -496,9 +496,26 @@ object SystemAccountBridge {
         val resolver = ctx.contentResolver
         val out = HashMap<String, String>()
 
+        // v0.3.6：开放「神奇通讯录」联系人的系统增删改权限——显式清除只读标志（含升级后的存量联系人）
+        try {
+            val rawRo = ContentValues().apply { put(RawContacts.RAW_CONTACT_IS_READ_ONLY, 0) }
+            resolver.update(
+                rawContactsSyncUri(account), rawRo,
+                "${RawContacts.RAW_CONTACT_IS_READ_ONLY} != 0", null
+            )
+            val dataRo = ContentValues().apply { put(ContactsContract.Data.IS_READ_ONLY, 0) }
+            resolver.update(
+                dataSyncUri(account), dataRo,
+                "${ContactsContract.Data.IS_READ_ONLY} != 0", null
+            )
+        } catch (_: Throwable) {
+        }
+
         // 现有账号 raw contacts：sourceId -> (rawId, contactId, hash)
         val existing = HashMap<String, Triple<Long, Long, String>>()
         val duplicates = ArrayList<Long>()
+        // v0.3.6：系统通讯录中直接新建（尚无 SOURCE_ID）的 raw contact，按 providerId 认领回写
+        val orphans = ArrayList<Pair<Long, Long>>()
         try {
             resolver.query(
                 rawContactsSyncUri(account),
@@ -517,8 +534,7 @@ object SystemAccountBridge {
                             existing[sourceId] = Triple(rawId, contactId, hash)
                         }
                     } else {
-                        // 账号下手动新建（无 SOURCE_ID）的 raw contact：留待匹配或清理
-                        duplicates.add(rawId)
+                        orphans.add(Pair(rawId, contactId))
                     }
                 }
             }
@@ -549,22 +565,45 @@ object SystemAccountBridge {
                     rawId = prev.first
                     contactId = prev.second
                     resolver.delete(dataSyncUri(account), "${ContactsContract.Data.RAW_CONTACT_ID} = ?", arrayOf(rawId.toString()))
-                    val cv = ContentValues().apply { put(RawContacts.SYNC1, hash) }
+                    val cv = ContentValues().apply {
+                        put(RawContacts.SYNC1, hash)
+                        put(RawContacts.RAW_CONTACT_IS_READ_ONLY, 0)
+                    }
                     resolver.update(ContentUris.withAppendedId(rawContactsSyncUri(account), rawId), cv, null, null)
                 } else {
-                    val values = ContentValues().apply {
-                        put(RawContacts.ACCOUNT_NAME, account.name)
-                        put(RawContacts.ACCOUNT_TYPE, account.type)
-                        put(RawContacts.SOURCE_ID, uid)
-                        put(RawContacts.SYNC1, hash)
+                    // 优先认领系统侧新建的无 SOURCE_ID raw contact（按 providerId 匹配），保留其 rawId 并补写 SOURCE_ID
+                    val providerId = c["providerId"]?.toString()?.toLongOrNull()
+                        ?: c["nativeId"]?.toString()?.toLongOrNull()
+                    val adopted = if (providerId != null) {
+                        orphans.firstOrNull { it.second == providerId }
+                    } else null
+                    if (adopted != null) {
+                        orphans.remove(adopted)
+                        rawId = adopted.first
+                        contactId = adopted.second
+                        resolver.delete(dataSyncUri(account), "${ContactsContract.Data.RAW_CONTACT_ID} = ?", arrayOf(rawId.toString()))
+                        val cv = ContentValues().apply {
+                            put(RawContacts.SOURCE_ID, uid)
+                            put(RawContacts.SYNC1, hash)
+                            put(RawContacts.RAW_CONTACT_IS_READ_ONLY, 0)
+                        }
+                        resolver.update(ContentUris.withAppendedId(rawContactsSyncUri(account), rawId), cv, null, null)
+                    } else {
+                        val values = ContentValues().apply {
+                            put(RawContacts.ACCOUNT_NAME, account.name)
+                            put(RawContacts.ACCOUNT_TYPE, account.type)
+                            put(RawContacts.SOURCE_ID, uid)
+                            put(RawContacts.SYNC1, hash)
+                            put(RawContacts.RAW_CONTACT_IS_READ_ONLY, 0)
+                        }
+                        val uri = resolver.insert(rawContactsSyncUri(account), values) ?: continue
+                        rawId = ContentUris.parseId(uri)
+                        contactId = -1L
+                        resolver.query(
+                            rawContactsSyncUri(account), arrayOf(RawContacts.CONTACT_ID),
+                            "${RawContacts._ID} = ?", arrayOf(rawId.toString()), null
+                        )?.use { q -> if (q.moveToFirst()) contactId = q.getLong(0) }
                     }
-                    val uri = resolver.insert(rawContactsSyncUri(account), values) ?: continue
-                    rawId = ContentUris.parseId(uri)
-                    contactId = -1L
-                    resolver.query(
-                        rawContactsSyncUri(account), arrayOf(RawContacts.CONTACT_ID),
-                        "${RawContacts._ID} = ?", arrayOf(rawId.toString()), null
-                    )?.use { q -> if (q.moveToFirst()) contactId = q.getLong(0) }
                 }
                 insertContactData(resolver, dataSyncUri(account), rawId, c)
                 if (contactId > 0) out[uid] = contactId.toString()
@@ -579,6 +618,13 @@ object SystemAccountBridge {
                     resolver.delete(ContentUris.withAppendedId(rawContactsSyncUri(account), prev.first), null, null)
                 } catch (_: Throwable) {
                 }
+            }
+        }
+        // 未被认领的无 SOURCE_ID raw contact（无效残留）清理
+        for ((rawId, _) in orphans) {
+            try {
+                resolver.delete(ContentUris.withAppendedId(rawContactsSyncUri(account), rawId), null, null)
+            } catch (_: Throwable) {
             }
         }
 
@@ -620,6 +666,7 @@ object SystemAccountBridge {
             val cv = ContentValues()
             cv.put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
             cv.put(ContactsContract.Data.MIMETYPE, mime)
+            cv.put(ContactsContract.Data.IS_READ_ONLY, 0)
             cv.block()
             try {
                 resolver.insert(dataUri, cv)
@@ -1115,6 +1162,31 @@ object SystemAccountBridge {
             "birthday" to birthday,
             "updatedAt" to updatedAt
         )
+    }
+
+    /**
+     * v0.3.6：读取系统侧已标记删除（DELETED=1）的「神奇通讯录」raw contact 的 SOURCE_ID。
+     * 用户在系统通讯录删除联系人时 provider 会置 DELETED=1；该标记用于把真实删除（含删光/批量删）
+     * 与读取异常导致的空结果区分开，随后由 ackContacts 清理。
+     */
+    fun pullDeletedContactSourceIds(ctx: Context): List<String> {
+        val out = ArrayList<String>()
+        if (!hasContactsPermission(ctx)) return out
+        val account = findContactsAccount(ctx) ?: return out
+        try {
+            ctx.contentResolver.query(
+                rawContactsSyncUri(account),
+                arrayOf(RawContacts.SOURCE_ID),
+                "${RawContacts.DELETED} = 1", null, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val src = c.getString(0) ?: ""
+                    if (src.isNotEmpty()) out.add(src)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
     }
 
     fun ackContacts(ctx: Context) {

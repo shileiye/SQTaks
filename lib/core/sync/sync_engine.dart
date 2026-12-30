@@ -1061,7 +1061,9 @@ class SyncEngine {
         await AppDatabase.instance.removeContactFromBook(uid, bookId);
         await AppDatabase.instance.deleteContactSyncState(accountId, uid, bookId: bookId);
         final remaining = await AppDatabase.instance.getContactBookIds(uid);
-        if (remaining.isEmpty && (local.nativeId == null || local.nativeId!.isEmpty)) {
+        // v0.3.6：远端删除后若已无任何通讯录归属，无论是否镜像到系统账号都软删除本地，
+        // 由随后的系统账号同步把「神奇通讯录」中的对应联系人一并移除。
+        if (remaining.isEmpty) {
           await AppDatabase.instance.deleteContact(uid);
         }
         stats.pulled++;

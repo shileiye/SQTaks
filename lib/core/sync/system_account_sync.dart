@@ -338,14 +338,34 @@ class SystemAccountSyncService {
     if (rows == null) {
       return const _Counter(error: '读取系统通讯录失败，已跳过联系人同步');
     }
+    // v0.3.6：系统侧标记删除（DELETED=1）的 SOURCE_ID，用于支持删光/批量删传播
+    final deletedSourceIds = await bridge.pullDeletedContactSourceIds();
+    // v0.3.6：与联系人页可见性一致——仅属于已禁用远程通讯录（无任何启用通讯录归属）的联系人
+    // 不推送到「神奇通讯录」，从而小米分账号显示的数量不含已禁用远程通讯录的联系人。
+    final books = await db.getAddressBooks();
+    final knownBookIds = books.map((b) => b['id'] as String).toSet();
+    final enabledBookIds = books
+        .where((b) => (b['enabled'] as int? ?? 1) == 1)
+        .map((b) => b['id'] as String)
+        .toSet();
+    bool isMirrorable(Contact c) =>
+        !c.isSystemCached &&
+        (c.bookIds.isEmpty ||
+            c.bookIds.any((id) => enabledBookIds.contains(id) || !knownBookIds.contains(id)));
+
     // v0.3.3：系统其他账号缓存联系人不镜像到「神奇通讯录」，防止把系统联系人当成远程联系人同步
-    final localsSnapshot = await db.getContacts();
+    final allLocalsSnapshot = await db.getContacts(includeDeleted: true);
+    final deletedUids =
+        allLocalsSnapshot.where((c) => c.deleted).map((c) => c.uid).toSet();
+    final localsSnapshot = allLocalsSnapshot.where((c) => !c.deleted).toList();
     final locals = <Contact>[...localsSnapshot.where((c) => !c.isSystemCached)];
     final now = DateTime.now().toUtc();
     var pulled = 0, updated = 0, deleted = 0, pushed = 0, skipped = 0;
     final seen = <String>{};
 
     for (final n in rows) {
+      // v0.3.6：远端删除后的本地墓碑仍在系统中残留时，不据此复活，由下方全量推送移除系统 raw contact
+      if (n.sourceId.isNotEmpty && deletedUids.contains(n.sourceId)) continue;
       final nativeHash = _payloadHash(n);
       Contact? local;
       if (n.sourceId.isNotEmpty) {
@@ -428,9 +448,10 @@ class SystemAccountSyncService {
         final merged = local.copyWith(
           displayName:
               n.displayName.trim().isEmpty ? local.displayName : n.displayName.trim(),
-          givenName: n.givenName.trim().isEmpty ? local.givenName : n.givenName.trim(),
-          middleName: n.middleName.trim().isEmpty ? local.middleName : n.middleName.trim(),
-          familyName: n.familyName.trim().isEmpty ? local.familyName : n.familyName.trim(),
+          // v0.3.6：系统侧允许清空姓名分段/字段，按系统侧值覆盖而不是保留旧值
+          givenName: n.givenName,
+          middleName: n.middleName,
+          familyName: n.familyName,
           nickname: n.nickname,
           phones: n.phones,
           emails: n.emails,
@@ -457,19 +478,24 @@ class SystemAccountSyncService {
         .where((r) => r.sourceId.isNotEmpty)
         .map((r) => r.sourceId)
         .toSet();
-    final mirrored = locals.where((c) => c.nativeSyncHash != null).toList();
+    // v0.3.3：系统其他账号缓存联系人不镜像到「神奇通讯录」，防止把系统联系人当成远程联系人同步
+    final mirrored =
+        locals.where((c) => c.nativeSyncHash != null && isMirrorable(c)).toList();
     final missing = [
       for (final c in mirrored)
         if (!seen.contains(c.uid) && !rowUids.contains(c.uid)) c,
     ];
-    // v0.3.1 误删熔断：以下任一情况都不得传播删除，改为把本地联系人重新推回系统镜像（下方全量对账推送）：
-    //  1) 本次同步刚重建「神奇通讯录」账号（系统镜像为空，不是用户在系统侧删除）；
-    //  2) 拉取结果为空（系统侧全部联系人一次性消失视为异常/读取失败，而非用户操作）；
-    //  3) 单次拉取缺失超过已镜像联系人的一半（≥3 条时生效），视为批量异常。
-    // 正常的单条 / 少量删除仍会三端同步删除。
-    final deleteFuse = freshContactsAccount ||
-        rows.isEmpty ||
-        (mirrored.length >= 3 && missing.length * 2 > mirrored.length);
+    // v0.3.1 误删熔断 + v0.3.6 显式删除标记：
+    //  - 账号刚重建（freshContactsAccount）→ 不传播删除，重新推回系统；
+    //  - 拉取为空 / 单次缺失超过一半（≥3 条）属于批量异常 → 仅当缺失项全部带有系统侧 DELETED=1
+    //    标记时才认定为用户真实删光/批量删，否则熔断并重新推回系统；
+    //  - 正常的单条 / 少量删除仍会三端同步删除。
+    final explicitAllDeleted = missing.isNotEmpty &&
+        missing.every((c) => deletedSourceIds.contains(c.uid));
+    final batchSuspicious =
+        rows.isEmpty || (mirrored.length >= 3 && missing.length * 2 > mirrored.length);
+    final deleteFuse =
+        freshContactsAccount || (batchSuspicious && !explicitAllDeleted);
     if (missing.isNotEmpty && !deleteFuse) {
       for (final c in missing) {
         await db.deleteContact(c.uid);
@@ -477,10 +503,20 @@ class SystemAccountSyncService {
       }
     }
 
-    // 本地 → 系统：全量对账推送（仅远程通讯录管理的联系人；系统缓存联系人不镜像到「神奇通讯录」）
+    // 本地 → 系统：全量对账推送（仅启用通讯录中可见、非系统缓存联系人；已禁用远程通讯录专属联系人排除）
     final latest = await db.getContacts();
-    final mirrorable = latest.where((c) => !c.isSystemCached).toList();
-    final payload = [for (final c in mirrorable) contactPayload(c)];
+    final mirrorable = latest.where(isMirrorable).toList();
+    // v0.3.6：不再镜像的联系人清除系统绑定元数据，避免重新启用通讯录后被误判为「系统侧删除」
+    for (final c in latest.where((c) => !isMirrorable(c))) {
+      if (c.nativeSyncHash != null || (c.nativeId ?? '').isNotEmpty) {
+        await db.updateContactNativeMeta(c.uid,
+            clearNativeId: true, clearNativeSyncHash: true);
+      }
+    }
+    final payload = [
+      for (final c in mirrorable)
+        {...contactPayload(c), 'providerId': c.nativeId ?? ''},
+    ];
     final idMap = await bridge.pushContacts(payload);
     for (final c in mirrorable) {
       final pid = idMap[c.uid];
