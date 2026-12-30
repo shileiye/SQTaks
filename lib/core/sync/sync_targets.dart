@@ -76,6 +76,54 @@ class SyncTargets {
     return systemContactsAvailable(accounts) || usableContactBooks(books).isNotEmpty;
   }
 
+  /// v0.3.8：可用的远程 CalDAV 日程/任务分类（启用同步、已绑定远程集合、所属账户启用）。
+  static List<Map<String, Object?>> usableRemoteCalendars(
+    List<Map<String, Object?>> calendars,
+    List<Map<String, Object?>> accounts,
+    ItemKind kind,
+  ) {
+    final enabledAccountIds = accounts
+        .where((a) => (a['enabled'] as int? ?? 1) == 1 && a['protocol'] != 'native')
+        .map((a) => a['id']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    return calendars.where((c) {
+      if (c['kind'] != kind.value) return false;
+      if ((c['sync_enabled'] as int? ?? 1) != 1) return false;
+      if (c['source_type'] != 'caldav') return false;
+      if ((c['external_url'] as String? ?? '').trim().isEmpty) return false;
+      final acc = c['source_account']?.toString() ?? '';
+      if (accounts.isNotEmpty && acc.isNotEmpty && !enabledAccountIds.contains(acc)) return false;
+      return true;
+    }).toList();
+  }
+
+  /// v0.3.8：默认远程日历分类（与联系人默认远程通讯录 `defaultRemoteBook` 语义一致）。
+  /// 优先取设置项指向的分类；否则回退到首个启用且已绑定远程集合的 CalDAV 分类；
+  /// 没有任何远程分类时返回 null（此时由内置系统桶 local_work / tasks_work 兜底）。
+  static const String defaultEventCalendarSettingKey = 'default_event_calendar_id';
+  static const String defaultTaskCalendarSettingKey = 'default_task_calendar_id';
+
+  static Map<String, Object?>? defaultRemoteCalendar(
+    Map<String, String> settings,
+    List<Map<String, Object?>> calendars,
+    List<Map<String, Object?>> accounts,
+    ItemKind kind,
+  ) {
+    final usable = usableRemoteCalendars(calendars, accounts, kind);
+    if (usable.isEmpty) return null;
+    final key = kind == ItemKind.task
+        ? defaultTaskCalendarSettingKey
+        : defaultEventCalendarSettingKey;
+    final wanted = (settings[key] ?? '').trim();
+    if (wanted.isNotEmpty) {
+      for (final c in usable) {
+        if (c['id'] == wanted) return c;
+      }
+    }
+    return usable.first;
+  }
+
   /// v0.3.1：设置项「默认写入通讯录」的 key。
   static const String defaultContactBookSettingKey = 'default_contact_book_id';
 

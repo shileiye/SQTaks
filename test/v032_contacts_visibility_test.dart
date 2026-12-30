@@ -12,6 +12,9 @@ import 'package:magic_schedule/core/sync/system_contact_cache.dart';
 
 /// v0.3.2：假系统账号桥——可模拟「分账号显示」设置缺失与其他账号联系人。
 class _VisibilityBridge implements SystemAccountBridge {
+  @override
+  Future<Set<String>> pullDeletedEventUids() async => const <String>{};
+
   Set<String> deletedSourceIds = <String>{};
   bool accountExists = true;
   bool contactsAccountExists = true;

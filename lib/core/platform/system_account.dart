@@ -310,6 +310,11 @@ abstract class SystemAccountBridge {
   /// v0.3.6：用于区分「用户在系统通讯录删除联系人」与「读取异常/空结果」，支持删光与批量删除传播。
   Future<Set<String>> pullDeletedContactSourceIds() async => const <String>{};
 
+  /// 读取「神奇日程」系统日历中已被系统侧标记删除（DELETED=1）事件的 SYNC_DATA1（uid）。
+  /// v0.3.8：用于区分「用户在系统日历删除日程」与「账号/日历重建或读取异常导致的空结果」，
+  /// 支持单条删除与删光/批量删除的安全传播。
+  Future<Set<String>> pullDeletedEventUids() async => const <String>{};
+
   /// 清理系统侧已处理的 DIRTY / DELETED 标记（在拉取完成后调用）。
   Future<void> ackContacts();
 
@@ -462,6 +467,13 @@ class MethodChannelSystemAccountBridge implements SystemAccountBridge {
   @override
   Future<Set<String>> pullDeletedContactSourceIds() async {
     final raw = await _call<List<Object?>>('pullDeletedContactSourceIds');
+    if (raw == null) return const <String>{};
+    return raw.map((e) => e?.toString() ?? '').where((e) => e.isNotEmpty).toSet();
+  }
+
+  @override
+  Future<Set<String>> pullDeletedEventUids() async {
+    final raw = await _call<List<Object?>>('pullDeletedEventUids');
     if (raw == null) return const <String>{};
     return raw.map((e) => e?.toString() ?? '').where((e) => e.isNotEmpty).toSet();
   }

@@ -13,6 +13,9 @@ import 'package:magic_schedule/core/utils/qr_utils.dart';
 
 /// v0.3.1：可注入故障的假系统账号桥——模拟原生通道失败、权限缺失、账号重建等异常。
 class _FaultyBridge implements SystemAccountBridge {
+  @override
+  Future<Set<String>> pullDeletedEventUids() async => const <String>{};
+
   Set<String> deletedSourceIds = <String>{};
   bool supported = true;
   bool accountExists = true;

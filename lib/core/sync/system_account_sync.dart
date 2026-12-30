@@ -7,7 +7,7 @@ import '../models/contact.dart';
 import '../models/contact_type_mapping.dart';
 import '../models/schedule_item.dart';
 import '../platform/system_account.dart';
-import '../utils/date_utils.dart';
+import 'calendar_relay.dart';
 import 'dedupe.dart';
 import 'sync_targets.dart';
 import 'system_contact_cache.dart';
@@ -166,6 +166,9 @@ class SystemAccountSyncService {
     // v0.3.1：联系人账号「神奇通讯录」本次是否缺失——缺失意味着系统侧镜像为空（新建/被清理），
     // 不能当作「用户在系统侧删除了联系人」而传播删除。
     final contactsAccountMissing = !st.contactsAccountExists;
+    // v0.3.8：日历账号或「神奇日程」日历本次是否缺失/刚重建——同理不能把空日历当成
+    // 「用户删光了所有日程」而清空缓存与远端；此时只重新推回系统，不做删除传播。
+    final calendarMissing = !st.accountExists || (st.calendarId == null && st.eventsCount == 0);
     // v0.3.5：恢复 v0.3.1 的自愈条件——仅在账号缺失时修复账号，
     // 不因 Settings / 分组诊断值反复调用 ensureAccount（避免自写触发同步循环）。
     if (!st.accountExists || contactsAccountMissing) {
@@ -185,7 +188,7 @@ class SystemAccountSyncService {
         await _syncSystemCache();
       }
       if (calendar) {
-        e = await _syncCalendar();
+        e = await _syncCalendar(freshCalendar: calendarMissing);
         if (importOther) imported = await _importOtherCalendars();
       }
     } catch (err) {
@@ -674,183 +677,83 @@ class SystemAccountSyncService {
 
   // ---------------- 日程 ----------------
 
-  /// v0.2.0：VTODO 任务映射到系统日历事件时使用确定性前缀 UID。
-  static const String kTaskProjectionUidPrefix = 'sqtaks_task_';
-  static const String kTaskProjectionMarker = '[SQTaks任务]';
+  /// VTODO 任务映射到系统日历事件时使用确定性前缀 UID（v0.3.8 起由 CalendarRelayCodec 统一维护）。
+  static const String kTaskProjectionUidPrefix = kCalendarTaskProjectionPrefix;
+  static const String kTaskProjectionMarker = kCalendarTaskMarker;
 
-  String _projectedUid(String uid) =>
-      uid.startsWith(kTaskProjectionUidPrefix) ? uid : '$kTaskProjectionUidPrefix$uid';
+  String _cacheUidFromProjected(String uid) => CalendarRelayCodec.cacheUid(uid);
 
-  String _cacheUidFromProjected(String uid) => uid.startsWith(kTaskProjectionUidPrefix)
-      ? uid.substring(kTaskProjectionUidPrefix.length)
-      : uid;
+  bool _isLocalEventToMirror(ScheduleItem i, Set<String> disabledCalendarIds) =>
+      CalendarRelayCodec.isLocalEventToMirror(i, disabledCalendarIds);
 
-  String _taskDescription(ScheduleItem i) =>
-      '$kTaskProjectionMarker uid=${i.uid};status=${i.status.value};priority=${i.priority}\n${i.description}';
+  Map<String, Object?> _eventPayload(ScheduleItem i) => CalendarRelayCodec.eventPayload(i);
 
-  String _stripTaskDescription(String desc) {
-    final idx = desc.indexOf('\n');
-    if (!desc.startsWith(kTaskProjectionMarker)) return desc;
-    return idx < 0 ? '' : desc.substring(idx + 1);
-  }
+  String _itemHash(ScheduleItem i) => CalendarRelayCodec.itemHash(i);
 
-  bool _isLocalEventToMirror(ScheduleItem i, Set<String> disabledCalendarIds) {
-    if (i.kind != ItemKind.event && i.kind != ItemKind.task) return false;
-    if (i.deleted) return false;
-    if (i.uid.startsWith(kNativeImportUidPrefix) || i.uid.startsWith(kTaskProjectionUidPrefix)) {
-      return false;
-    }
-    if (i.calendarId == kNativeImportCalendarId) return false;
-    // v0.3.0：已禁用同步的分类不镜像到系统日历（系统侧多余事件由全量对账推送移除）
-    if (disabledCalendarIds.contains(i.calendarId)) return false;
-    if (i.kind == ItemKind.task) {
-      return (i.startAt ?? i.effectiveStart ?? i.dueAt) != null;
-    }
-    return (i.startAt ?? i.effectiveStart) != null;
-  }
+  String _eventRowHash(SystemEventRow r, String uid) => CalendarRelayCodec.eventRowHash(r, uid);
 
-  Map<String, Object?> _eventPayload(ScheduleItem i) {
-    final isTask = i.kind == ItemKind.task;
-    final uid = isTask ? _projectedUid(i.uid) : i.uid;
-    final title = isTask ? '【任务】${i.title}' : i.title;
-    final description = isTask ? _taskDescription(i) : i.description;
-    final allDay = i.allDay;
-    final effectiveStart = isTask
-        ? (i.startAt ?? i.effectiveStart ?? i.dueAt)
-        : (i.startAt ?? i.effectiveStart);
-    int? s;
-    int? e;
-    if (allDay) {
-      final sd = DateUtilsX.allDayDate(effectiveStart!);
-      s = DateTime.utc(sd.year, sd.month, sd.day).millisecondsSinceEpoch;
-      final ed = DateUtilsX.allDayEndExclusive(i);
-      e = DateTime.utc(ed.year, ed.month, ed.day).millisecondsSinceEpoch;
-    } else {
-      final st = effectiveStart!.toUtc();
-      s = st.millisecondsSinceEpoch;
-      final rawEnd = i.endAt?.toUtc().millisecondsSinceEpoch;
-      e = (rawEnd == null || rawEnd <= s) ? s + 3600000 : rawEnd;
-    }
-    final rrule = i.rrule ?? '';
-    return {
-      'uid': uid,
-      'title': title,
-      'description': description,
-      'location': i.location,
-      'startMs': s,
-      'endMs': e,
-      'allDay': allDay,
-      'rrule': rrule,
-      'hash': _eventHash(
+  ScheduleItem _itemFromRow(
+    SystemEventRow r, {
+    required String uid,
+    required String calendarId,
+    ItemKind kind = ItemKind.event,
+    ItemStatus? status,
+    int? priority,
+    DateTime? createdAt,
+    List<int>? alarmMinutes,
+  }) =>
+      CalendarRelayCodec.itemFromRow(
+        r,
         uid: uid,
-        title: title,
-        description: description,
-        location: i.location,
-        startMs: s,
-        endMs: e,
-        allDay: allDay,
-        rrule: rrule,
-      ),
-    };
-  }
-
-  String _itemHash(ScheduleItem i) {
-    final p = _eventPayload(i);
-    return p['hash'] as String;
-  }
-
-  String _eventRowHash(SystemEventRow r, String uid) => _eventHash(
-        uid: uid,
-        title: r.title,
-        description: r.description,
-        location: r.location,
-        startMs: r.startMs ?? 0,
-        endMs: r.endMs ?? 0,
-        allDay: r.allDay,
-        rrule: r.rrule,
+        calendarId: calendarId,
+        kind: kind,
+        status: status,
+        priority: priority,
+        createdAt: createdAt,
+        alarmMinutes: alarmMinutes ?? const [15],
       );
 
-  /// 规范化 RRULE：顺序无关；派生生日事件按起始日期重建月日锚点，
-  /// 避免 Android/ROM 改写 RRULE 或 all-day 时间戳导致的哈希抖动。
-  String _canonicalRRule(String uid, String rrule, int startMs) {
-    final normalized = rrule
-        .trim()
-        .toUpperCase()
-        .split(';')
-        .where((s) => s.isNotEmpty)
-        .toList()
-      ..sort();
-    return normalized.join(';');
+  /// v0.3.8：系统侧新建日程默认落到「默认远程日历分类」（与联系人落默认远程通讯录一致），
+  /// 没有可用远程分类时回退到内置系统桶 local_work / tasks_work，保证系统 → 缓存 → 远端。
+  Future<String> _defaultRemoteCalendarId(ItemKind kind) async {
+    final settings = await db.allSettings();
+    final calendars = await db.getCalendars();
+    final accounts = await db.getSyncAccounts();
+    final remote = SyncTargets.defaultRemoteCalendar(settings, calendars, accounts, kind);
+    if (remote != null) return remote['id'] as String;
+    final preferred = kind == ItemKind.task ? 'tasks_work' : 'local_work';
+    if (calendars.any((c) => c['id'] == preferred)) return preferred;
+    final any = calendars
+        .where((c) => c['kind'] == kind.value && c['source_type'] != 'native_import')
+        .firstOrNull;
+    return any?['id'] as String? ?? preferred;
   }
 
-  String _eventHash({
-    required String uid,
-    required String title,
-    required String description,
-    required String location,
-    required int startMs,
-    required int endMs,
-    required bool allDay,
-    required String rrule,
-  }) {
-    final raw = [
-      normalizeTitle(title),
-      description.trim(),
-      location.trim(),
-      startMs.toString(),
-      endMs.toString(),
-      allDay ? '1' : '0',
-      _canonicalRRule(uid, rrule, startMs),
-    ].join('|');
-    return sha256.convert(utf8.encode(raw)).toString();
-  }
-
-  ScheduleItem _itemFromRow(SystemEventRow r,
-      {required String uid, required String calendarId, ItemKind kind = ItemKind.event}) {
-    final now = DateTime.now().toUtc();
-    final startMs = r.startMs!;
-    final endMs = r.endMs ?? startMs + 3600000;
-    final isTask = kind == ItemKind.task;
-    var title = r.title.trim().isEmpty ? '未命名日程' : r.title.trim();
-    if (isTask && title.startsWith('【任务】')) title = title.substring(4).trim();
-    return ScheduleItem(
-      uid: uid,
-      kind: kind,
-      title: title,
-      description: isTask ? _stripTaskDescription(r.description) : r.description,
-      location: r.location,
-      calendarId: calendarId,
-      startAt: DateTime.fromMillisecondsSinceEpoch(startMs, isUtc: true),
-      endAt: DateTime.fromMillisecondsSinceEpoch(endMs <= startMs ? startMs + 86400000 : endMs, isUtc: true),
-      dueAt: isTask
-          ? DateTime.fromMillisecondsSinceEpoch(
-              endMs <= startMs ? startMs + 86400000 : endMs,
-              isUtc: true)
-          : null,
-      allDay: r.allDay,
-      rrule: r.rrule.trim().isEmpty ? null : r.rrule.trim(),
-      createdAt: now,
-      updatedAt: now,
-      alarmMinutes: const [15],
-    );
-  }
-
-  Future<_Counter> _syncCalendar() async {
+  Future<_Counter> _syncCalendar({bool freshCalendar = false}) async {
     const accountId = calendarStateAccountId;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     var pulled = 0, updated = 0, pushed = 0, deleted = 0, skipped = 0;
 
-    // 1) 拉取系统账号日历 → 合并到本地
+    // 1) 拉取系统账号日历 → 与缓存做三方合并（lastHash / localHash / nativeHash）
     final rows = await bridge.pullEvents();
     final stBefore = await bridge.status();
     final pullUsable = rows.isNotEmpty || stBefore.eventsCount == 0;
+    // v0.3.8：显式删除标记（DELETED=1 的 SYNC_DATA1），用于安全传播删光/批量删除
+    final deletedEventUids = await bridge.pullDeletedEventUids();
     final states = await db.getSyncStates(accountId);
     final stateMap = {for (final s in states) s['item_uid'] as String: s};
     final seen = <String>{};
+    final defaultEventCalendarId = await _defaultRemoteCalendarId(ItemKind.event);
+    var sawDirty = false;
+    var adoptedAny = false;
 
     for (final r in rows) {
       if (r.startMs == null) continue;
-      final uid = r.uid.trim().isNotEmpty ? r.uid.trim() : 'sysacc_event_${r.providerId}';
+      if (r.dirty) sawDirty = true;
+      final rawUid = r.uid.trim();
+      final uid = rawUid.isNotEmpty ? rawUid : 'sysacc_event_${r.providerId}';
+      // 系统侧新建且尚未认领的事件：下一阶段需要 pushEvents 认领并写入 SYNC_DATA1/SYNC_DATA2
+      if (rawUid.isEmpty) adoptedAny = true;
       seen.add(uid);
       final cacheUid = _cacheUidFromProjected(uid);
       final nativeHash = _eventRowHash(r, uid);
@@ -864,12 +767,16 @@ class SystemAccountSyncService {
           skipped++;
           continue;
         }
-        if (state != null || uid.startsWith(kTaskProjectionUidPrefix)) {
+        if (state != null || CalendarRelayCodec.isTaskProjectionUid(uid)) {
           // 曾经同步但本地已硬删除，或任务投影没有对应缓存任务：不复活
           skipped++;
           continue;
         }
-        final created = _itemFromRow(r, uid: uid, calendarId: 'local_work');
+        final created = _itemFromRow(
+          r,
+          uid: uid,
+          calendarId: defaultEventCalendarId,
+        );
         await db.saveItem(created, bumpVersion: false);
         await db.upsertSyncState({
           'account_id': accountId,
@@ -882,6 +789,8 @@ class SystemAccountSyncService {
         continue;
       }
 
+      // seen 统一以系统投影 UID 为键（与第 2 步删除检测的 stateMap key 一致），
+      // 不要在这里加入 local.uid（缓存 UID），否则任务投影 UID 与缓存 UID 不对称。
       final localHash = _itemHash(local);
       if (localHash == nativeHash) {
         if (lastHash != nativeHash) {
@@ -896,7 +805,7 @@ class SystemAccountSyncService {
         skipped++;
         continue;
       }
-      final localChanged = lastHash == null || localHash != lastHash;
+      final localChanged = lastHash != null && localHash != lastHash;
       final nativeChanged = lastHash == null || nativeHash != lastHash;
       bool applyNative;
       if (lastHash == null) {
@@ -916,12 +825,11 @@ class SystemAccountSyncService {
           uid: cacheUid,
           calendarId: local.calendarId,
           kind: local.kind,
-        ).copyWith(
-          status: local.status,
-          priority: local.priority,
+          status: local.kind == ItemKind.task ? local.status : null,
+          priority: local.kind == ItemKind.task ? local.priority : null,
           createdAt: local.createdAt,
           alarmMinutes: local.alarmMinutes,
-        );
+        ).copyWith(updatedAt: DateTime.now().toUtc());
         await db.saveItem(merged, bumpVersion: false);
         await db.upsertSyncState({
           'account_id': accountId,
@@ -932,65 +840,105 @@ class SystemAccountSyncService {
         });
         updated++;
       }
+      // 否则保持本地内容：在随后的推送阶段覆盖回系统账号
     }
 
-    // 2) 系统侧删除传播：曾同步过的事件在本次拉取中缺失 → 本地软删除（拉取异常时跳过）
+    // 2) 系统侧删除传播：曾同步过的事件在本次拉取中缺失 → 本地软删除
+    // v0.3.8 熔断：账号/日历刚重建（freshCalendar）不传播；拉取为空或批量缺失超过一半（≥3 条）
+    // 时仅当全部缺失项都带系统 DELETED=1 标记才认定为真实删光/批量删，否则熔断并重新推回系统。
     if (pullUsable) {
       final latestStates = await db.getSyncStates(accountId);
       final disabledCalIds = await db.getDisabledCalendarIds();
+      var mirroredCount = 0;
+      final missing = <Map<String, Object?>>[];
+      final vanishedStateUids = <String>[];
       for (final s in latestStates) {
         final uid = s['item_uid'] as String? ?? '';
-        if (uid.isEmpty || seen.contains(uid)) continue;
+        if (uid.isEmpty) continue;
         final cacheUid = _cacheUidFromProjected(uid);
         final local = await db.getItemByUid(cacheUid);
         if (local == null) {
+          // 本地已硬删除但系统侧仍有该事件：稍后通过全量推送移除系统行
+          if (seen.contains(uid)) vanishedStateUids.add(uid);
           await db.deleteSyncState(accountId, uid);
           continue;
         }
         if (local.deleted) continue;
         if (!_isLocalEventToMirror(local, disabledCalIds)) continue;
-        await db.deleteItem(cacheUid);
-        await db.deleteSyncState(accountId, uid);
-        deleted++;
+        mirroredCount++;
+        if (!seen.contains(uid)) missing.add(s);
       }
+      final explicitAllDeleted = missing.isNotEmpty &&
+          missing.every((s) => deletedEventUids.contains(s['item_uid'] as String? ?? ''));
+      final batchSuspicious =
+          rows.isEmpty || (mirroredCount >= 3 && missing.length * 2 > mirroredCount);
+      final deleteFuse = freshCalendar || (batchSuspicious && !explicitAllDeleted);
+      if (missing.isNotEmpty && !deleteFuse) {
+        for (final s in missing) {
+          final uid = s['item_uid'] as String? ?? '';
+          final cacheUid = _cacheUidFromProjected(uid);
+          await db.deleteItem(cacheUid);
+          await db.deleteSyncState(accountId, uid);
+          deleted++;
+        }
+      }
+      // 记录「本地已硬删除但系统侧仍有行」的 uid，稍后全量推送移除
+      if (vanishedStateUids.isNotEmpty) adoptedAny = true;
     }
 
-    // 3) 本地 → 系统：全量对账推送
+    // 3) 本地 → 系统：按内容哈希判断是否需要全量对账推送，避免无变更时反复写入系统日历
+    //    造成「应用写系统 → 系统观察者回声 → 再同步」的自激循环。
     final all = await db.getItems();
     final disabledCalIds = await db.getDisabledCalendarIds();
     final toMirror = all.where((i) => _isLocalEventToMirror(i, disabledCalIds)).toList();
-    // v0.3.0：已禁用分类的条目清除系统账号同步快照，避免重新启用时被误判为「系统侧删除」
-    final byUid = {for (final i in all) i.uid: i};
-    for (final s in await db.getSyncStates(accountId)) {
-      final uid = s['item_uid'] as String? ?? '';
-      if (uid.isEmpty) continue;
-      final item = byUid[_cacheUidFromProjected(uid)];
-      if (item == null || item.deleted) continue;
-      if (disabledCalIds.contains(item.calendarId)) {
+    final mirrorByUid = <String, ScheduleItem>{
+      for (final i in toMirror) CalendarRelayCodec.mirroredUid(i): i,
+    };
+    final statesNow = await db.getSyncStates(accountId);
+    final stateNowMap = {for (final s in statesNow) s['item_uid'] as String: s};
+    final staleUids = <String>[
+      for (final uid in stateNowMap.keys)
+        if (!mirrorByUid.containsKey(uid)) uid,
+    ];
+    var needPush = adoptedAny || staleUids.isNotEmpty;
+    if (!needPush) {
+      for (final i in toMirror) {
+        final projected = CalendarRelayCodec.mirroredUid(i);
+        final h = _itemHash(i);
+        final prev = stateNowMap[projected];
+        if (prev == null || prev['local_hash'] != h) {
+          needPush = true;
+          break;
+        }
+      }
+    }
+    if (needPush) {
+      final payload = [for (final i in toMirror) _eventPayload(i)];
+      await bridge.pushEvents(payload);
+      for (final i in toMirror) {
+        final h = _itemHash(i);
+        final projected = CalendarRelayCodec.mirroredUid(i);
+        final prev = stateNowMap[projected];
+        if (prev == null || prev['local_hash'] != h) {
+          await db.upsertSyncState({
+            'account_id': accountId,
+            'item_uid': projected,
+            'remote_href': 'system',
+            'local_hash': h,
+            'last_synced_at': nowMs,
+          });
+          pushed++;
+        }
+      }
+      // 推送成功后再清理已删除 / 已禁用 / 不再镜像条目的系统同步状态
+      for (final uid in staleUids) {
         await db.deleteSyncState(accountId, uid);
       }
     }
-    final payload = [for (final i in toMirror) _eventPayload(i)];
-    await bridge.pushEvents(payload);
-    final stateAfter = {
-      for (final s in await db.getSyncStates(accountId)) s['item_uid'] as String: s,
-    };
-    for (final i in toMirror) {
-      final h = _itemHash(i);
-      final projectedUid = i.kind == ItemKind.task ? _projectedUid(i.uid) : i.uid;
-      final prev = stateAfter[projectedUid];
-      if (prev == null || prev['local_hash'] != h) {
-        await db.upsertSyncState({
-          'account_id': accountId,
-          'item_uid': projectedUid,
-          'remote_href': 'system',
-          'local_hash': h,
-          'last_synced_at': nowMs,
-        });
-        pushed++;
-      }
+    // 只有确实需要写入系统、系统侧带 DIRTY 标记或刚清理过删除标记时才 ack，避免无谓写 Provider
+    if (needPush || sawDirty || deleted > 0) {
+      await bridge.ackEvents();
     }
-    await bridge.ackEvents();
     return _Counter(pulled: pulled, updated: updated, pushed: pushed, deleted: deleted, skipped: skipped);
   }
 

@@ -204,6 +204,9 @@ class SystemAccountPlugin(
                 }
             }
             "pullEvents" -> respond(result) { SystemAccountBridge.pullEvents(ctx) }
+            "pullDeletedEventUids" -> respond(result) {
+                SystemAccountBridge.pullDeletedEventUids(ctx)
+            }
             "pullOtherEvents" -> {
                 val args = call.arguments as? Map<*, *>
                 val from = (args?.get("from") as? Number)?.toLong() ?: 0L

@@ -263,6 +263,13 @@ class SyncHub {
       }
     }
 
+    // v0.3.8：系统与远端两侧删除都已完成传播后，清理本地墓碑，避免残留已删条目。
+    try {
+      await db.purgeDeletedItems();
+    } catch (e) {
+      debugPrint('SyncHub purge deleted items failed: $e');
+    }
+
     return SyncHubReport(
       results: results,
       messages: messages,

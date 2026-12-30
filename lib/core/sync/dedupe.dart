@@ -34,6 +34,50 @@ String itemFingerprint(ScheduleItem item) {
 String normalizeTitle(String s) =>
     s.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
 
+/// v0.3.8：日程/任务「内容是否一致」比较（忽略 id / version / 时间戳 / 归属分类等本地元数据）。
+/// 用于远端 ETag 变化但正文未变时跳过无谓的本地重写，避免「远端拉取 → updatedAt 刷新 →
+/// 再次推送 → ETag 再变化」的回声循环。
+bool sameItemContent(ScheduleItem a, ScheduleItem b) {
+  if (a.kind != b.kind) return false;
+  if (a.title != b.title || a.description != b.description) return false;
+  if (a.location != b.location) return false;
+  if (a.allDay != b.allDay) return false;
+  if (a.status != b.status || a.priority != b.priority) return false;
+  if ((a.rrule ?? '') != (b.rrule ?? '')) return false;
+  if ((a.parentUid ?? '') != (b.parentUid ?? '')) return false;
+  if (a.startAt?.millisecondsSinceEpoch != b.startAt?.millisecondsSinceEpoch) return false;
+  if (a.endAt?.millisecondsSinceEpoch != b.endAt?.millisecondsSinceEpoch) return false;
+  if (a.dueAt?.millisecondsSinceEpoch != b.dueAt?.millisecondsSinceEpoch) return false;
+  final aa = [...a.alarmMinutes]..sort();
+  final bb = [...b.alarmMinutes]..sort();
+  if (aa.length != bb.length) return false;
+  for (var i = 0; i < aa.length; i++) {
+    if (aa[i] != bb[i]) return false;
+  }
+  return true;
+}
+
+/// v0.3.8：日程/任务正文内容哈希（WebDAV 单文件三端对账快照用，不含本地元数据）。
+String itemContentHash(ScheduleItem item) {
+  final alarms = [...item.alarmMinutes]..sort();
+  final raw = [
+    item.kind.value,
+    item.title,
+    item.description,
+    item.location,
+    item.allDay ? '1' : '0',
+    item.status.value,
+    item.priority.toString(),
+    (item.rrule ?? '').trim().toUpperCase(),
+    item.parentUid ?? '',
+    item.startAt?.toUtc().millisecondsSinceEpoch.toString() ?? '',
+    item.endAt?.toUtc().millisecondsSinceEpoch.toString() ?? '',
+    item.dueAt?.toUtc().millisecondsSinceEpoch.toString() ?? '',
+    alarms.join(','),
+  ].join('|');
+  return sha256.convert(utf8.encode(raw)).toString();
+}
+
 /// 联系人综合特征匹配：电话（仅数字且≥5位）相同、邮箱（小写）相同，
 /// 或姓名相同且双方均没有电话/邮箱。姓名归一化会去除空白与常见标点。
 String normalizePhone(String s) => s.replaceAll(RegExp(r'[^0-9]'), '');

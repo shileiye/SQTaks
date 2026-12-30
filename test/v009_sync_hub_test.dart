@@ -12,6 +12,9 @@ import 'package:magic_schedule/core/sync/system_account_sync.dart';
 
 /// v0.0.9：记录调用顺序的系统账号桥（内存模拟 ContactsProvider / CalendarProvider）。
 class _LoggingSystemBridge implements SystemAccountBridge {
+  @override
+  Future<Set<String>> pullDeletedEventUids() async => const <String>{};
+
   Set<String> deletedSourceIds = <String>{};
   final List<String> log;
   _LoggingSystemBridge(this.log);
@@ -237,14 +240,16 @@ void main() {
     final report = await hub.run(importOther: false);
     expect(report.ok, isTrue, reason: report.errors.join(';'));
     expect(report.systemRuns, 2, reason: '远端拉取到本地变化后必须再回写系统账号');
-    final pushIndexes = [
+    // v0.3.8：系统日历改为按内容哈希仅在变化时 pushEvents，用每次系统对账必调用的
+    // system.pullEvents 验证「系统 → 远端 → 系统」阶段顺序。
+    final sysIndexes = [
       for (var i = 0; i < log.length; i++)
-        if (log[i] == 'system.pushEvents') i
+        if (log[i] == 'system.pullEvents') i
     ];
     final remoteIndex = log.indexOf('remote:remote_cal');
-    expect(pushIndexes.length, 2);
-    expect(remoteIndex, greaterThan(pushIndexes.first));
-    expect(remoteIndex, lessThan(pushIndexes.last));
+    expect(sysIndexes.length, 2);
+    expect(remoteIndex, greaterThan(sysIndexes.first));
+    expect(remoteIndex, lessThan(sysIndexes.last));
   });
 
   test('远端无本地变化时只执行一次系统对账（不重复回写）', () async {
@@ -256,7 +261,7 @@ void main() {
     final report = await hub.run(importOther: false);
     expect(report.ok, isTrue);
     expect(report.systemRuns, 1);
-    expect(log.where((e) => e == 'system.pushEvents').length, 1);
+    expect(log.where((e) => e == 'system.pullEvents').length, 1);
   });
 
   test('系统侧新增事件 → 本地 → 推送到远端同步源', () async {

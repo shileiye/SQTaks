@@ -1411,6 +1411,33 @@ object SystemAccountBridge {
         )
     }
 
+    /**
+     * v0.3.8：读取「神奇日程」系统日历中已被系统侧标记删除（DELETED=1）事件的 SYNC_DATA1（uid）。
+     * 用户在系统日历删除日程/任务时 provider 会置 DELETED=1（含删光/批量删），
+     * 该标记用于把真实删除与账号/日历重建或读取异常导致的空结果区分开，支持安全传播，随后由 ackEvents 清理。
+     */
+    fun pullDeletedEventUids(ctx: Context): List<String> {
+        val out = ArrayList<String>()
+        if (!hasCalendarPermission(ctx)) return out
+        val account = findAccount(ctx) ?: return out
+        val calId = findCalendarId(ctx, account) ?: return out
+        try {
+            ctx.contentResolver.query(
+                eventsSyncUri(account),
+                arrayOf(CalendarContract.Events.SYNC_DATA1),
+                "${CalendarContract.Events.CALENDAR_ID} = ? AND ${CalendarContract.Events.DELETED} = 1",
+                arrayOf(calId.toString()), null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val uid = c.getString(0) ?: ""
+                    if (uid.isNotEmpty()) out.add(uid)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
     fun pullEvents(ctx: Context): List<Map<String, Any?>> {
         val account = findAccount(ctx) ?: return emptyList()
         if (!hasCalendarPermission(ctx)) return emptyList()

@@ -15,7 +15,7 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.3.7'
+  APP_VERSION: '0.3.8'
   APP_BUILD: '1'
 
 jobs:
@@ -103,6 +103,8 @@ jobs:
           grep -q '<EditSchema' android/app/src/main/res/xml/contacts.xml
           grep -q 'android.provider.CONTACTS_STRUCTURE' android/app/src/main/AndroidManifest.xml
           grep -q 'pullDeletedContactSourceIds' android/app/src/main/kotlin/com/magicschedule/magic_schedule/SystemAccountBridge.kt
+          grep -q 'fun pullDeletedEventUids' android/app/src/main/kotlin/com/magicschedule/magic_schedule/SystemAccountBridge.kt
+          grep -q '"pullDeletedEventUids"' android/app/src/main/kotlin/com/magicschedule/magic_schedule/SystemAccountPlugin.kt
           grep -q 'RAW_CONTACT_IS_READ_ONLY' android/app/src/main/kotlin/com/magicschedule/magic_schedule/SystemAccountBridge.kt
           grep -q 'open-contact-type-mapping' lib/features/settings/settings_view.dart
           grep -q 'imProtocolName(data5.toIntOrNull(), data6)' android/app/src/main/kotlin/com/magicschedule/magic_schedule/ContactFields.kt
@@ -179,26 +181,27 @@ jobs:
           draft: false
           prerelease: false
           body: |
-            ## SQTaks v${{ env.APP_VERSION }} — 联系人字段类型映射恢复与系统通讯录协议统一
+            ## SQTaks v${{ env.APP_VERSION }} — 日程与任务中继同步与防循环
 
-            在设置页恢复「联系人字段类型映射管理」入口；修复远程 QQ 同步到系统通讯录被读回为 Skype 的原生列映射错误，并统一 vCard / 应用 / Android 系统通讯录的类型映射。
+            按通讯录已有的中继模型改造日程与任务：应用内 SQLite 仅作缓存与对账索引，系统日程/任务与远程日程/任务是两端真实来源，任意一端修改都传播到另外两端，并以内容哈希驱动避免回声循环。
 
             ### 下载
             - **Windows 桌面版（x64）**：`SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip`，解压后运行 `SQTaks.exe`
             - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装
             - 校验文件：`SHA256SUMS.txt`（应用内更新同时核对 GitHub API 资产摘要）
 
-            ### v0.3.7 核心变更
-            - **字段类型映射管理恢复**：设置页新增「联系人 → 管理映射」，可增删改 / 恢复默认（home→住宅、blog→博客、qq→QQ 等），保存后下拉选项与联系人详情即时生效
-            - **QQ 变 Skype 根因修复**：原生 `ContactFields.read` 读取即时通讯时误把 `DATA2`（Im.TYPE=3 OTHER）当作协议列，而 3 恰好等于 `PROTOCOL_SKYPE`；改为读取 `DATA5`(PROTOCOL) / `DATA6`(CUSTOM_PROTOCOL)
-            - **系统通讯录映射统一**：扩展社交协议默认映射与编辑器预设（AIM/MSN/Yahoo/Google Talk/ICQ/Jabber/LINE 等），协议名统一小写与别名归一；未知协议以 `PROTOCOL_CUSTOM + CUSTOM_PROTOCOL` 原样保留，不再折叠成其它协议
-            - **同步哈希归一**：系统侧内容哈希将 X-QQ / X-SKYPE 与 Android 读回的 IMPP+协议名、URI 前缀差异视为同一字段，避免仅因存储形态不同误判系统修改导致三端漂移
-            - **同时修复原生列映射**：地址 ADR 按 Android 列别名（含 DATA10 国家）还原七段；组织职位读取 DATA4、部门读取 DATA5，避免系统通讯录读回时字段错位
+            ### v0.3.8 核心变更
+            - **统一中继投影与内容哈希**：抽出 `CalendarRelayCodec`，集中「缓存条目 ↔ 系统日历事件」的投影规则与三端一致的内容哈希；仅 VTODO 任务加 `sqtaks_task_` 前缀，普通日程保持原 UID；任务投影描述元数据支持 `status` / `priority` 往返还原
+            - **三端防循环**：系统账号同步与桌面原生日历同步改为按 `lastHash / localHash / nativeHash` 三方比对，仅内容真正变化时推送系统或远端，不再每次全量写入；`SyncController.syncOne()` 远端拉取后补齐回写系统，并消费 `_sysAgain` 重入标志
+            - **日程删除熔断**：Android 原生新增 `pullDeletedEventUids` 读取系统日历 `DELETED=1` 标记，参考联系人删除熔断区分真实删光/批量删与账号重建/Provider 异常空结果；批量缺失或空结果无标记时熔断并重新推回系统，避免误删缓存与远端
+            - **默认远程落点与系统桶收养**：新增 `SyncTargets.defaultRemoteCalendar`，编辑器新建直接优先默认远程 CalDAV 分类；`adoptSystemBucketItems()` 将遗留 `local_work` / `tasks_work` 条目归入默认远程日历，消除系统/本地孤岛
+            - **WebDAV 单文件整体合并**：由「只 PUT 变更条目」改为「整体读取 → 三端合并 → 内容哈希比较 → 整体写回」，不再抹掉共享 `.ics` 中其它日程，并传播远端修改与删除
+            - **墓碑安全清理**：`purgeDeletedItems()` 仅在软删除条目无任何 `sync_state` 且无待裁决冲突时硬删除，避免删除传播未完成时误清导致复活
             - **兼容性**：数据库 schema 仍为 v13，无需迁移；既有账户、缓存、映射配置与冲突队列保留
 
             ### 测试与设计
-            - `flutter analyze` 无问题，`flutter test` 167 项全部通过（新增 v0.3.7 映射/协议归一/设置入口/原生列映射约束 5 项）
-            - 设计规范：`docs/31-v0.3.7-字段类型映射恢复与系统通讯录协议统一.md`
+            - `flutter analyze` 无问题，`flutter test` 174 项全部通过（新增 v0.3.8 中继与防循环回归 7 项）
+            - 设计规范：`docs/32-v0.3.8-日程任务中继与防循环同步.md`
           files: |
             dist/SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip
             dist/SQTaks-v${{ env.APP_VERSION }}-android.apk

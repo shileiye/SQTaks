@@ -31,6 +31,9 @@ class _NoopUpdateController extends UpdateController {
 }
 
 class _Bridge implements SystemAccountBridge {
+  @override
+  Future<Set<String>> pullDeletedEventUids() async => const <String>{};
+
   List<SystemContactRow> systemContacts = [];
   List<Map<String, Object?>> pushedContacts = [];
 

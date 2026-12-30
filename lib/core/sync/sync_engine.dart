@@ -12,9 +12,13 @@ import '../models/address_book.dart';
 import '../models/contact.dart';
 import '../models/schedule_item.dart';
 import '../platform/native_calendar.dart';
+import '../platform/system_account.dart';
+import '../utils/date_utils.dart';
 import '../utils/ical_codec.dart';
 import '../utils/vcard_codec.dart';
+import 'calendar_relay.dart';
 import 'dedupe.dart';
+import 'sync_targets.dart';
 import 'system_account_sync.dart';
 
 enum SyncProtocol { webdav, caldav, carddav, native }
@@ -173,6 +177,15 @@ class SyncEngine {
     SyncResult result;
     try {
       final secret = await readSecret(id);
+      if (protocol != 'native') {
+        // v0.3.8：把遗留「我的日程 / 我的任务」系统桶条目归入默认远程日历分类，保证应用内新建/系统新建的
+        // 条目也能同步到远端（应用只做缓存中继，不保留只落系统或只落本地的孤岛）。
+        try {
+          await adoptSystemBucketItems();
+        } catch (e) {
+          debugPrint('SyncEngine adopt system buckets failed: $e');
+        }
+      }
       switch (protocol) {
         case 'native':
           result = await _syncNative(account, name);
@@ -219,6 +232,32 @@ class SyncEngine {
         error: errors.isEmpty ? null : errors.join('；'));
   }
 
+  /// v0.3.8：把内置系统桶「我的日程 / 我的任务」中的条目归入默认远程日历分类。
+  /// 与联系人「系统新建联系人落默认远程通讯录」一致：存在可用的远程 CalDAV 分类时，
+  /// 系统桶不再作为孤岛，条目统一由该远程分类承载并镜像到系统日历。
+  Future<int> adoptSystemBucketItems() async {
+    final settings = await AppDatabase.instance.allSettings();
+    final calendars = await AppDatabase.instance.getCalendars();
+    final accounts = await AppDatabase.instance.getSyncAccounts();
+    final disabled = await AppDatabase.instance.getDisabledCalendarIds();
+    var moved = 0;
+    for (final kind in ItemKind.values) {
+      final remote = SyncTargets.defaultRemoteCalendar(settings, calendars, accounts, kind);
+      if (remote == null) continue;
+      final remoteId = remote['id'] as String;
+      final bucketId = kind == ItemKind.event ? 'local_work' : 'tasks_work';
+      if (remoteId == bucketId || disabled.contains(bucketId)) continue;
+      final items = await AppDatabase.instance.getItems(calendarIds: [bucketId], kind: kind);
+      for (final item in items) {
+        await AppDatabase.instance.saveItem(
+          item.copyWith(calendarId: remoteId, updatedAt: DateTime.now().toUtc()),
+        );
+        moved++;
+      }
+    }
+    return moved;
+  }
+
   // ---------- 原生日历 ----------
   Future<SyncResult> _syncNative(Map<String, Object?> account, String name) async {
     // v0.0.8：Android 走系统账号（账号 + SyncAdapter 模型，联系人/日历双向实时同步）；
@@ -241,70 +280,249 @@ class SyncEngine {
     final bridge = NativeCalendarBridge.instance;
     final granted = await bridge.requestPermission();
     if (!granted) return SyncResult(name, error: '未获得系统日历权限');
+    // v0.3.8：桌面原生日历同样按「系统 ↔ 缓存 ↔ 远端」中继模型做三方对账：
+    // 以 sync_state(account_id) 记录 uid ↔ 系统 LocalId（win_*）映射与内容快照，
+    // 仅在内容变化时 upsert / delete，避免旧版每次全量写入导致系统日历重复堆积与回声循环。
+    final accountId = account['id'] as String? ?? 'native_desktop';
     final now = DateTime.now();
-    final remote = await bridge.fetchEvents(now.subtract(const Duration(days: 30)),
-        now.add(const Duration(days: 365)));
-    const taskPrefix = 'sqtaks_task_';
-    var pulled = 0;
-    for (final item in remote) {
-      final isTaskProjection = item.uid.startsWith(taskPrefix);
-      final cacheUid = isTaskProjection ? item.uid.substring(taskPrefix.length) : item.uid;
-      final existing = await AppDatabase.instance.getItemByUid(cacheUid);
-      if (existing == null) {
-        if (isTaskProjection) continue;
-        await AppDatabase.instance.saveItem(item, bumpVersion: false);
+    final from = now.subtract(const Duration(days: 30));
+    final to = now.add(const Duration(days: 365));
+    final remote = await bridge.fetchEvents(from, to);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final settings = await AppDatabase.instance.allSettings();
+    final calendars = await AppDatabase.instance.getCalendars();
+    final accounts = await AppDatabase.instance.getSyncAccounts();
+    final defaultEventCalId = SyncTargets.defaultRemoteCalendar(
+          settings,
+          calendars,
+          accounts,
+          ItemKind.event,
+        )?['id'] as String? ??
+        (calendars.any((c) => c['id'] == 'local_work')
+            ? 'local_work'
+            : calendars
+                    .where((c) =>
+                        c['kind'] == ItemKind.event.value &&
+                        c['source_type'] != 'native_import')
+                    .firstOrNull?['id'] as String? ??
+                'local_work');
+    final states = await AppDatabase.instance.getSyncStates(accountId);
+    final stateMap = {for (final s in states) s['item_uid'] as String: s};
+    final stateByHref = <String, String>{
+      for (final s in states)
+        if (((s['remote_href'] as String?) ?? '').isNotEmpty)
+          s['remote_href'] as String: s['item_uid'] as String,
+    };
+    final disabledCals = await AppDatabase.instance.getDisabledCalendarIds();
+    final seen = <String>{};
+    var pulled = 0, pushed = 0;
+
+    // 1) 系统日历 → 缓存
+    // 桌面原生桥 fetchEvents 返回 List<ScheduleItem>（由 ICalCodec 解码），
+    // 先转成 SystemEventRow 以复用 CalendarRelayCodec 的任务元数据还原。
+    for (final row in remote) {
+      if (row.startAt == null) continue;
+      final rawUid = row.uid.trim();
+      if (rawUid.isEmpty) continue;
+      final uid = stateByHref[rawUid] ?? rawUid;
+      seen.add(uid);
+      final cacheUid = CalendarRelayCodec.cacheUid(uid);
+      final nativeHash = CalendarRelayCodec.desktopItemHash(row);
+      final desktopRow = _desktopSystemEventRow(row);
+      final local = await AppDatabase.instance.getItemByUid(cacheUid);
+      final state = stateMap[uid];
+      final lastHash = state?['local_hash'] as String?;
+
+      if (local == null || local.deleted) {
+        if (local != null && local.deleted) continue;
+        if (state != null || CalendarRelayCodec.isTaskProjectionUid(uid)) continue;
+        final created = CalendarRelayCodec.itemFromRow(
+          desktopRow,
+          uid: uid,
+          calendarId: defaultEventCalId,
+        ).copyWith(allDay: false, clearRrule: true);
+        await AppDatabase.instance.saveItem(created, bumpVersion: false);
+        await AppDatabase.instance.upsertSyncState({
+          'account_id': accountId,
+          'item_uid': uid,
+          'remote_href': rawUid,
+          'local_hash': nativeHash,
+          'last_synced_at': nowMs,
+        });
         pulled++;
-      } else if (isTaskProjection && existing.kind == ItemKind.task) {
-        // v0.2.0：系统日历中的任务投影事件回写为缓存任务（VTODO），保持双向一致
-        var title = item.title.trim();
-        if (title.startsWith('【任务】')) title = title.substring(4).trim();
-        var desc = item.description;
-        if (desc.startsWith('[SQTaks任务]')) {
-          final idx = desc.indexOf('\n');
-          desc = idx < 0 ? '' : desc.substring(idx + 1);
+        continue;
+      }
+
+      final localHash = CalendarRelayCodec.desktopItemHash(local);
+      if (localHash == nativeHash) {
+        if (lastHash != nativeHash || state?['remote_href'] != rawUid) {
+          await AppDatabase.instance.upsertSyncState({
+            'account_id': accountId,
+            'item_uid': uid,
+            'remote_href': rawUid,
+            'local_hash': nativeHash,
+            'last_synced_at': nowMs,
+          });
         }
-        await AppDatabase.instance.saveItem(
-          existing.copyWith(
-            title: title,
-            description: desc,
-            location: item.location,
-            startAt: item.startAt,
-            endAt: item.endAt,
-            dueAt: item.endAt,
-            updatedAt: DateTime.now().toUtc(),
-          ),
-          bumpVersion: false,
+        continue;
+      }
+      final localChanged = lastHash != null && localHash != lastHash;
+      final nativeChanged = lastHash == null || nativeHash != lastHash;
+      bool applyNative;
+      if (lastHash == null) {
+        applyNative = true;
+      } else if (localChanged && nativeChanged) {
+        applyNative = false; // 本地优先，随后推回系统
+      } else if (nativeChanged) {
+        applyNative = true;
+      } else {
+        applyNative = false;
+      }
+      if (applyNative) {
+        final merged = CalendarRelayCodec.itemFromRow(
+          desktopRow,
+          uid: cacheUid,
+          calendarId: local.calendarId,
+          kind: local.kind,
+          status: local.kind == ItemKind.task ? local.status : null,
+          priority: local.kind == ItemKind.task ? local.priority : null,
+          createdAt: local.createdAt,
+          alarmMinutes: local.alarmMinutes,
+        ).copyWith(
+          allDay: local.allDay,
+          rrule: local.rrule,
+          updatedAt: DateTime.now().toUtc(),
         );
+        await AppDatabase.instance.saveItem(merged, bumpVersion: false);
+        await AppDatabase.instance.upsertSyncState({
+          'account_id': accountId,
+          'item_uid': uid,
+          'remote_href': rawUid,
+          'local_hash': nativeHash,
+          'last_synced_at': nowMs,
+        });
         pulled++;
       }
     }
-    final locals = await AppDatabase.instance.getItems(
-        from: now.subtract(const Duration(days: 30)), to: now.add(const Duration(days: 365)));
-    final disabledCals = await AppDatabase.instance.getDisabledCalendarIds();
-    var pushed = 0;
-    for (final item in locals) {
-      if (item.calendarId.startsWith('native_')) continue;
-      if (disabledCals.contains(item.calendarId)) continue;
-      if (!isItemSyncable(item)) continue;
+
+    // 2) 系统侧删除传播（仅窗口内已同步条目；拉取为空视为异常/空日历，熔断不删）
+    var mirroredInWindow = 0;
+    final missing = <Map<String, Object?>>[];
+    for (final s in states) {
+      final uid = s['item_uid'] as String? ?? '';
+      if (uid.isEmpty) continue;
+      final cacheUid = CalendarRelayCodec.cacheUid(uid);
+      final local = await AppDatabase.instance.getItemByUid(cacheUid);
+      if (local == null) {
+        await AppDatabase.instance.deleteSyncState(accountId, uid);
+        continue;
+      }
+      if (local.deleted) continue;
+      final start = local.effectiveStart;
+      if (start == null || start.isBefore(from) || start.isAfter(to)) continue;
+      if (!CalendarRelayCodec.isLocalEventToMirror(local, disabledCals)) continue;
+      mirroredInWindow++;
+      if (!seen.contains(uid)) missing.add(s);
+    }
+    final batchSuspicious =
+        remote.isEmpty || (mirroredInWindow >= 3 && missing.length * 2 > mirroredInWindow);
+    if (missing.isNotEmpty && !batchSuspicious) {
+      for (final s in missing) {
+        final uid = s['item_uid'] as String;
+        await AppDatabase.instance.deleteItem(CalendarRelayCodec.cacheUid(uid));
+        await AppDatabase.instance.deleteSyncState(accountId, uid);
+        pulled++;
+      }
+    }
+
+    // 3) 缓存 → 系统：仅推送新增 / 内容变化的条目
+    final all = await AppDatabase.instance.getItems();
+    final toMirror =
+        all.where((i) => CalendarRelayCodec.isLocalEventToMirror(i, disabledCals)).toList();
+    final freshStates = await AppDatabase.instance.getSyncStates(accountId);
+    final freshMap = {for (final s in freshStates) s['item_uid'] as String: s};
+    final mirrorUids = <String>{};
+    for (final item in toMirror) {
+      final projected = CalendarRelayCodec.mirroredUid(item);
+      mirrorUids.add(projected);
+      final h = CalendarRelayCodec.desktopItemHash(item);
+      final st = freshMap[projected];
+      if (st != null && st['local_hash'] == h) continue;
+      ScheduleItem toPush;
       if (item.kind == ItemKind.task) {
-        // v0.2.0：VTODO 任务映射为系统日历事件（Windows 无系统任务库）
-        final start = item.startAt ?? item.dueAt;
+        final start = item.startAt ?? item.effectiveStart ?? item.dueAt;
         if (start == null) continue;
-        final projected = item.copyWith(
-          uid: '$taskPrefix${item.uid}',
+        toPush = item.copyWith(
+          uid: projected,
           kind: ItemKind.event,
           title: '【任务】${item.title}',
-          description: '[SQTaks任务] uid=${item.uid};status=${item.status.value};priority=${item.priority}\n${item.description}',
+          description: CalendarRelayCodec.taskDescription(item),
           startAt: start,
           endAt: item.endAt ?? start.add(const Duration(hours: 1)),
+          clearDueAt: true,
         );
-        if (await bridge.upsertEvent(projected) != null) pushed++;
-      } else if (item.kind == ItemKind.event) {
-        if (await bridge.upsertEvent(item) != null) pushed++;
+      } else {
+        toPush = item;
       }
+      if (toPush.allDay) {
+        // Windows WinRT 桥按时间戳解析 DTSTART，全天条目推送前转为 UTC 零点定时区间，
+        // 内容哈希仍按全天投影计算，读回后不会误判为修改。
+        final sd = DateUtilsX.allDayDate(toPush.effectiveStart!);
+        final ed = DateUtilsX.allDayEndExclusive(toPush);
+        toPush = toPush.copyWith(
+          allDay: false,
+          startAt: DateTime.utc(sd.year, sd.month, sd.day),
+          endAt: DateTime.utc(ed.year, ed.month, ed.day),
+        );
+      }
+      final newId = await bridge.upsertEvent(toPush);
+      if (newId == null || newId.isEmpty) continue;
+      final oldHref = (st?['remote_href'] as String?) ?? '';
+      if (oldHref.isNotEmpty && oldHref != newId) {
+        // 原生桥不支持按 UID 原地更新：先创建新事件成功后再删除旧事件，避免重复堆积
+        try {
+          await bridge.deleteEvent(oldHref);
+        } catch (_) {}
+      }
+      await AppDatabase.instance.upsertSyncState({
+        'account_id': accountId,
+        'item_uid': projected,
+        'remote_href': newId,
+        'local_hash': h,
+        'last_synced_at': nowMs,
+      });
+      pushed++;
+    }
+
+    // 4) 本地已删除 / 不再镜像的条目：从系统日历移除并清理同步状态
+    final stateAfter = await AppDatabase.instance.getSyncStates(accountId);
+    for (final s in stateAfter) {
+      final uid = s['item_uid'] as String? ?? '';
+      if (uid.isEmpty || mirrorUids.contains(uid)) continue;
+      final href = (s['remote_href'] as String?) ?? '';
+      if (href.isNotEmpty) {
+        try {
+          await bridge.deleteEvent(href);
+        } catch (_) {}
+      }
+      await AppDatabase.instance.deleteSyncState(accountId, uid);
+      pushed++;
     }
     return SyncResult(name, pulled: pulled, pushed: pushed);
   }
+
+  /// 桌面原生日历读回的 ScheduleItem → SystemEventRow，供 CalendarRelayCodec 复用任务元数据还原。
+  SystemEventRow _desktopSystemEventRow(ScheduleItem i) => SystemEventRow(
+        uid: i.uid,
+        providerId: i.uid,
+        title: i.title,
+        description: i.description,
+        location: i.location,
+        rrule: i.rrule ?? '',
+        startMs: i.startAt?.toUtc().millisecondsSinceEpoch,
+        endMs: i.endAt?.toUtc().millisecondsSinceEpoch,
+        allDay: i.allDay,
+      );
 
   // ---------- WebDAV ----------
   Future<SyncResult> _syncWebDav(http.Client client, Map<String, Object?> account,
@@ -313,57 +531,159 @@ class SyncEngine {
     if (base.isEmpty) return SyncResult(name, error: '未填写 WebDAV 地址');
     final uri = Uri.parse(base.endsWith('/') ? base : '$base/');
     final headers = {'Authorization': _basicAuth(account['username'] as String? ?? '', secret)};
+    final accountId = account['id'] as String;
 
     final prop = await _request(client, 'PROPFIND', uri,
         headers: {...headers, 'Depth': '0', 'Content-Type': 'application/xml'},
         body: '<?xml version="1.0"?><D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>');
     final remoteETag = _propfindETag(prop.body);
 
-    final states = await AppDatabase.instance.getSyncStates(account['id'] as String);
-    String? localETag;
-    for (final s in states) {
-      if (s['remote_etag'] != null && (s['remote_etag'] as String).isNotEmpty) {
-        localETag = s['remote_etag'] as String;
-        break;
-      }
+    // v0.3.8：WebDAV 是单个共享 .ics 文件，必须「整体读取 → 三端合并 → 整体写回」。
+    // 旧实现只 PUT 变更条目会把文件里其它日程全部抹掉，且不拉取远端修改与删除。
+    final getResp = await client.get(uri, headers: headers);
+    String? remoteBody;
+    if (getResp.statusCode == 200) {
+      remoteBody = getResp.body;
+    } else if (getResp.statusCode != 404) {
+      return SyncResult(name, error: 'WebDAV GET ${getResp.statusCode}');
     }
-    var pulled = 0;
-    if (remoteETag != null && remoteETag != localETag) {
-      final res = await client.get(uri, headers: headers);
-      if (res.statusCode == 200) {
-        final remoteItems = ICalCodec.decodeCalendar(res.body);
-        for (final item in remoteItems) {
-          final local = await AppDatabase.instance.getItemByUid(item.uid);
-          if (local == null) {
-            await AppDatabase.instance.saveItem(item, bumpVersion: false);
-            await _markSynced(account['id'] as String, item.uid, remoteETag, href: uri.toString());
-            pulled++;
-          }
+    final remoteItems =
+        remoteBody == null ? <ScheduleItem>[] : ICalCodec.decodeCalendar(remoteBody);
+    final remoteMap = {for (final i in remoteItems) i.uid: i};
+    final states = await AppDatabase.instance.getSyncStates(accountId);
+    final stateMap = {for (final s in states) s['item_uid'] as String: s};
+    final disabledCals = await AppDatabase.instance.getDisabledCalendarIds();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    var pulled = 0, pushed = 0;
+    final merged = <String, ScheduleItem>{};
+
+    // 1) 远端 → 缓存
+    for (final entry in remoteMap.entries) {
+      final uid = entry.key;
+      final remote = entry.value;
+      final local = await AppDatabase.instance.getItemByUid(uid);
+      final state = stateMap[uid];
+      final remoteHash = itemContentHash(remote);
+      final lastHash = state?['local_hash'] as String?;
+      if (local == null) {
+        final created = remote.copyWith(
+          createdAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+          updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+        );
+        await AppDatabase.instance.saveItem(created, bumpVersion: false);
+        await _markSynced(accountId, uid, remoteETag,
+            href: uri.toString(), lastSyncedAt: nowMs, localHash: remoteHash);
+        pulled++;
+        merged[uid] = created;
+        continue;
+      }
+      if (local.deleted) {
+        // 本地已删除：不进入 merged，整体写回时从远端移除
+        continue;
+      }
+      final localHash = itemContentHash(local);
+      if (localHash == remoteHash) {
+        if (lastHash != remoteHash) {
+          await _markSynced(accountId, uid, remoteETag,
+              href: uri.toString(), lastSyncedAt: nowMs, localHash: remoteHash);
         }
-      } else if (res.statusCode != 404) {
-        return SyncResult(name, error: 'WebDAV GET ${res.statusCode}');
+        merged[uid] = local;
+        continue;
+      }
+      final localChanged = lastHash != null && localHash != lastHash;
+      final remoteChanged = lastHash == null || remoteHash != lastHash;
+      final remoteWins = lastHash == null
+          ? remote.updatedAt.isAfter(local.updatedAt)
+          : remoteChanged && (!localChanged || remote.updatedAt.isAfter(local.updatedAt));
+      if (remoteWins) {
+        final saved = remote.copyWith(
+          id: local.id,
+          calendarId: local.calendarId,
+          version: local.version + 1,
+          createdAt: local.createdAt,
+          updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+        );
+        await AppDatabase.instance.saveItem(saved, bumpVersion: false);
+        await _markSynced(accountId, uid, remoteETag,
+            href: uri.toString(), lastSyncedAt: nowMs, localHash: remoteHash);
+        pulled++;
+        merged[uid] = saved;
+      } else {
+        merged[uid] = local;
       }
     }
 
-    final all = await AppDatabase.instance.getItems(includeDeleted: true);
-    final stateMap = {for (final s in states) s['item_uid'] as String: s};
-    final changed = all.where((i) {
-      final s = stateMap[i.uid];
-      return s == null || i.updatedAt.millisecondsSinceEpoch > (s['last_synced_at'] as int? ?? 0);
-    }).toList();
-    var pushed = 0;
-    if (changed.isNotEmpty) {
-      final payload = ICalCodec.encodeCalendar(changed.where((i) => !i.deleted).toList());
+    // 2) 远端删除传播：曾同步过、本地未修改且远端已消失的条目 → 本地软删除
+    final locals = await AppDatabase.instance.getItems(includeDeleted: true);
+    final localByUid = {for (final i in locals) i.uid: i};
+    for (final s in states) {
+      final uid = s['item_uid'] as String? ?? '';
+      if (uid.isEmpty || remoteMap.containsKey(uid)) continue;
+      final local = localByUid[uid];
+      if (local == null || local.deleted) continue;
+      if (disabledCals.contains(local.calendarId)) continue;
+      final lastHash = s['local_hash'] as String?;
+      if (lastHash != null && itemContentHash(local) == lastHash) {
+        await AppDatabase.instance.deleteItem(uid);
+        await AppDatabase.instance.deleteSyncState(accountId, uid);
+        pulled++;
+      }
+    }
+
+    // 3) 缓存 → 合并集合（本地新增 / 修改；本地已删除不进入 merged 以从远端移除）
+    // v0.3.8：第 2 步可能软删了「远端已删除」的条目，必须刷新快照，否则第 2 步前的
+    // locals 中该条目仍是 deleted=false，会被重新合并并整体 PUT 回远端（删除传播失效 + 回声循环）。
+    final localsAfterDelete = await AppDatabase.instance.getItems(includeDeleted: true);
+    final localByUidAfterDelete = {for (final i in localsAfterDelete) i.uid: i};
+    for (final item in localsAfterDelete) {
+      if (disabledCals.contains(item.calendarId)) continue;
+      if (item.deleted) continue;
+      if (merged.containsKey(item.uid)) continue;
+      if (remoteMap.containsKey(item.uid)) continue;
+      if (item.uid.contains('-conflict-')) continue;
+      if (!isItemSyncable(item)) continue;
+      merged[item.uid] = item;
+    }
+    // 已禁用分类的远端条目原样保留，避免整体写回时误删
+    for (final entry in remoteMap.entries) {
+      if (merged.containsKey(entry.key)) continue;
+      final local = localByUidAfterDelete[entry.key];
+      if (local != null && local.deleted) continue;
+      if (local != null && disabledCals.contains(local.calendarId)) {
+        merged[entry.key] = entry.value;
+      }
+    }
+
+    // 4) 按 UID 集合与逐条内容哈希比较，有差异才整体 PUT
+    final mergedList = merged.values.toList();
+    final mergedHashes = {for (final i in mergedList) i.uid: itemContentHash(i)};
+    final remoteHashes = {for (final i in remoteItems) i.uid: itemContentHash(i)};
+    final sameSet = mergedHashes.length == remoteHashes.length &&
+        mergedHashes.entries.every((e) => remoteHashes[e.key] == e.value);
+    if (!sameSet || remoteBody == null) {
+      final encoded = ICalCodec.encodeCalendar(mergedList);
       final put = await client.put(uri,
-          headers: {...headers, 'Content-Type': 'text/calendar; charset=utf-8'}, body: payload);
-      if (put.statusCode >= 200 && put.statusCode < 300) {
-        final newETag = put.headers['etag'] ?? remoteETag;
-        for (final i in changed) {
-          await _markSynced(account['id'] as String, i.uid, newETag, href: uri.toString());
-        }
-        pushed = changed.length;
-      } else {
+          headers: {...headers, 'Content-Type': 'text/calendar; charset=utf-8'}, body: encoded);
+      if (put.statusCode < 200 || put.statusCode >= 300) {
         return SyncResult(name, pulled: pulled, pushed: pushed, error: 'WebDAV PUT ${put.statusCode}');
+      }
+      final newETag = put.headers['etag'] ?? remoteETag ?? '';
+      for (final item in mergedList) {
+        final h = itemContentHash(item);
+        final prev = stateMap[item.uid];
+        if (prev == null || prev['local_hash'] != h) pushed++;
+        await _markSynced(accountId, item.uid, newETag,
+            href: uri.toString(), lastSyncedAt: nowMs, localHash: h);
+      }
+    }
+    // 清理不再存在于合并集合的残留状态（本地墓碑由 SyncHub 末尾统一硬删除）
+    final mergedUids = merged.keys.toSet();
+    for (final s in states) {
+      final uid = s['item_uid'] as String? ?? '';
+      if (uid.isEmpty || mergedUids.contains(uid)) continue;
+      final local = localByUidAfterDelete[uid];
+      if (local == null || local.deleted) {
+        await AppDatabase.instance.deleteSyncState(accountId, uid);
       }
     }
     return SyncResult(name, pulled: pulled, pushed: pushed);
@@ -422,6 +742,9 @@ class SyncEngine {
         // v0.3.0：已禁用的分类（日程/任务分类）不同步：不拉取、不推送、不删除，重新启用后增量恢复
         if ((existingCal?['sync_enabled'] as int? ?? 1) == 0) continue;
 
+        // v0.3.8：存在可用远程日历分类时，把遗留「我的日程/我的任务」系统桶归入默认远程分类
+        await adoptSystemBucketItems();
+
         final resources = await _reportCalendar(client, remoteCal.url, headers, comp);
         final states = await AppDatabase.instance.getSyncStates(accountId);
         final stateMap = {for (final s in states) s['item_uid'] as String: s};
@@ -441,11 +764,7 @@ class SyncEngine {
             final item = raw.copyWith(calendarId: localCalId);
             final existing = await AppDatabase.instance.getItemByUid(item.uid);
             final state = stateMap[item.uid];
-            final last = state?['last_synced_at'] as int? ?? 0;
             final remoteEtag = res.etag;
-            final remoteChanged =
-                state == null || (remoteEtag.isNotEmpty && remoteEtag != state['remote_etag']);
-            final localChanged = existing != null && existing.updatedAt.millisecondsSinceEpoch > last;
 
             if (existing == null) {
               final candidate = await _findFingerprintCandidate(item, localCalId, stateMap);
@@ -516,44 +835,95 @@ class SyncEngine {
                 ),
                 bumpVersion: false,
               );
-              await _markSynced(accountId, item.uid, remoteEtag, href: href, lastSyncedAt: nowMs);
+              await _markSynced(accountId, item.uid, remoteEtag,
+                  href: href, lastSyncedAt: nowMs, localHash: itemContentHash(item));
               pulled++;
-            } else if (remoteChanged && localChanged) {
-              // v0.2.0：双向对等，系统与远端同时修改 → 入队差异审阅，由用户裁决，不静默覆盖
-              if (state?['conflict_payload'] != remoteEtag) {
-                await AppDatabase.instance.enqueueConflict(
-                  uid: item.uid,
-                  entity: 'item',
-                  accountId: accountId,
-                  remoteHref: href,
-                  remoteEtag: remoteEtag,
-                  local: existing.toMap(),
-                  remote: item.toMap(),
-                );
-                await AppDatabase.instance.upsertSyncState({
-                  if (state != null) ...state,
-                  'account_id': accountId,
-                  'item_uid': item.uid,
-                  'remote_etag': state?['remote_etag'],
-                  'remote_href': href,
-                  'last_synced_at': last,
-                  'conflict_payload': remoteEtag,
-                });
-                conflicts++;
+            } else {
+              // v0.3.8：内容一致时仅刷新同步快照，不重写本地 updatedAt，避免「拉取 → 刷新时间 → 再推送」回声
+              final localHash = itemContentHash(existing);
+              final remoteHash = itemContentHash(item);
+              final same = localHash == remoteHash;
+              if (state == null) {
+                if (same) {
+                  await _markSynced(accountId, item.uid, remoteEtag,
+                      href: href, lastSyncedAt: nowMs, localHash: remoteHash);
+                } else if (item.updatedAt.isAfter(existing.updatedAt)) {
+                  await AppDatabase.instance.saveItem(
+                    item.copyWith(
+                      id: existing.id,
+                      calendarId: existing.calendarId,
+                      version: existing.version + 1,
+                      createdAt: existing.createdAt,
+                      updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+                    ),
+                    bumpVersion: false,
+                  );
+                  await _markSynced(accountId, item.uid, remoteEtag,
+                      href: href, lastSyncedAt: nowMs, localHash: remoteHash);
+                  pulled++;
+                } else {
+                  // 保留本地内容并绑定远端 href，由推送阶段写回同一资源
+                  await AppDatabase.instance.upsertSyncState({
+                    'account_id': accountId,
+                    'item_uid': item.uid,
+                    'remote_etag': remoteEtag,
+                    'remote_href': href,
+                    'local_hash': localHash,
+                    'last_synced_at': 0,
+                  });
+                }
+              } else {
+                final last = state['last_synced_at'] as int? ?? 0;
+                final lastHash = state['local_hash'] as String?;
+                final localChanged = existing.updatedAt.millisecondsSinceEpoch > last;
+                final hasEtag = remoteEtag.isNotEmpty &&
+                    ((state['remote_etag'] as String?) ?? '').isNotEmpty;
+                final remoteChanged = hasEtag ? remoteEtag != state['remote_etag'] : !same;
+                if (same) {
+                  if (remoteChanged || lastHash != remoteHash) {
+                    await _markSynced(accountId, item.uid, remoteEtag,
+                        href: href, lastSyncedAt: nowMs, localHash: remoteHash);
+                  }
+                } else if (remoteChanged && localChanged) {
+                  // v0.2.0：双向对等，系统与远端同时修改 → 入队差异审阅，由用户裁决，不静默覆盖
+                  if (state['conflict_payload'] != remoteEtag) {
+                    await AppDatabase.instance.enqueueConflict(
+                      uid: item.uid,
+                      entity: 'item',
+                      accountId: accountId,
+                      remoteHref: href,
+                      remoteEtag: remoteEtag,
+                      local: existing.toMap(),
+                      remote: item.toMap(),
+                    );
+                    await AppDatabase.instance.upsertSyncState({
+                      ...state,
+                      'account_id': accountId,
+                      'item_uid': item.uid,
+                      'remote_etag': state['remote_etag'],
+                      'remote_href': href,
+                      'last_synced_at': last,
+                      'conflict_payload': remoteEtag,
+                    });
+                    conflicts++;
+                  }
+                } else if (remoteChanged) {
+                  await AppDatabase.instance.saveItem(
+                    item.copyWith(
+                      id: existing.id,
+                      calendarId: existing.calendarId,
+                      version: existing.version + 1,
+                      createdAt: existing.createdAt,
+                      updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+                    ),
+                    bumpVersion: false,
+                  );
+                  await _markSynced(accountId, item.uid, remoteEtag,
+                      href: href, lastSyncedAt: nowMs, localHash: remoteHash);
+                  pulled++;
+                }
+                // 仅本地修改：由推送阶段写回同一 href
               }
-            } else if (remoteChanged) {
-              await AppDatabase.instance.saveItem(
-                item.copyWith(
-                  id: existing.id,
-                  calendarId: existing.calendarId,
-                  version: existing.version + 1,
-                  createdAt: existing.createdAt,
-                  updatedAt: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
-                ),
-                bumpVersion: false,
-              );
-              await _markSynced(accountId, item.uid, remoteEtag, href: href, lastSyncedAt: nowMs);
-              pulled++;
             }
           }
         }
@@ -597,8 +967,8 @@ class SyncEngine {
                 headers: {'Authorization': headers['Authorization']!});
             if (resp.statusCode == 204 || resp.statusCode == 200 || resp.statusCode == 404) {
               pushed++;
-              await _markSynced(accountId, item.uid, '',
-                  href: href, lastSyncedAt: item.updatedAt.millisecondsSinceEpoch);
+              // 远端已删除：直接清理同步状态，本地墓碑由 SyncHub 末尾统一硬删除
+              await AppDatabase.instance.deleteSyncState(accountId, item.uid);
             }
           } else {
             final resp = await client.put(target,
@@ -607,7 +977,9 @@ class SyncEngine {
             if (resp.statusCode >= 200 && resp.statusCode < 300) {
               pushed++;
               await _markSynced(accountId, item.uid, resp.headers['etag'],
-                  href: href, lastSyncedAt: item.updatedAt.millisecondsSinceEpoch);
+                  href: href,
+                  lastSyncedAt: item.updatedAt.millisecondsSinceEpoch,
+                  localHash: itemContentHash(item));
             }
           }
         }
@@ -1372,12 +1744,13 @@ class SyncEngine {
   }
 
   Future<void> _markSynced(String accountId, String uid, String? etag,
-      {String? href, int? lastSyncedAt}) async {
+      {String? href, int? lastSyncedAt, String? localHash}) async {
     await AppDatabase.instance.upsertSyncState({
       'account_id': accountId,
       'item_uid': uid,
       'remote_etag': etag,
       'remote_href': href,
+      if (localHash != null) 'local_hash': localHash,
       'last_synced_at': lastSyncedAt ?? DateTime.now().millisecondsSinceEpoch,
     });
   }

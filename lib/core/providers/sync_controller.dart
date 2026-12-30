@@ -188,6 +188,11 @@ class SyncController extends Notifier<SyncState> {
         _realtimeAgain = false;
         unawaited(_runRealtime());
       }
+      // v0.3.8：同步期间收到的系统侧变更通知（仅限 1 次重入）在此消费，避免标志悬挂丢失
+      if (_sysAgain) {
+        _sysAgain = false;
+        unawaited(_runSystemAccountSync());
+      }
     }
   }
 
@@ -241,6 +246,10 @@ class SyncController extends Notifier<SyncState> {
       _publish(_status.value);
       _refreshAfterSync(localChanged);
       unawaited(NotificationService.instance.scheduleUpcomingAlarms());
+      if (_sysAgain) {
+        _sysAgain = false;
+        unawaited(_runSystemAccountSync());
+      }
     }
   }
 
@@ -530,6 +539,20 @@ class SyncController extends Notifier<SyncState> {
     try {
       final result = await ref.read(syncEngineProvider).syncAccount(account);
       localChanged = _hasLocalChanges(result);
+      // v0.3.8：单独同步某个远程源时，若拉取/合并使本地发生变化，必须再把变更回写到系统日历/通讯录，
+      // 保证「远端改动 → 缓存 → 系统」的第三段不丢失。
+      final protocol = account['protocol']?.toString() ?? '';
+      if (protocol != 'native' && (result.pulled > 0 || result.merged > 0)) {
+        try {
+          final report = await ref.read(syncHubProvider).run(
+                includeSystem: true,
+                includeRemote: false,
+                importOther: false,
+                lock: false,
+              );
+          if (report.localChanged) localChanged = true;
+        } catch (_) {}
+      }
       _status.sourceDone(id, name: name, error: result.error,
           pulled: result.pulled, pushed: result.pushed);
       _status.finish(

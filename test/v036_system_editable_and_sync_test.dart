@@ -33,6 +33,9 @@ String _vcard(String uid, String name, String tel) =>
 /// - 支持系统侧新建无 SOURCE_ID 的 raw contact 并按 providerId 认领；
 /// - 支持 deletedSourceIds 模拟 DELETED=1 标记。
 class _EditableBridge implements SystemAccountBridge {
+  @override
+  Future<Set<String>> pullDeletedEventUids() async => const <String>{};
+
   bool supported = true;
   bool contactsPermission = true;
   List<SystemContactRow> systemContacts = [];

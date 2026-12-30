@@ -8,6 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../models/address_book.dart';
 import '../models/contact.dart';
 import '../models/schedule_item.dart';
+import '../sync/calendar_relay.dart';
 
 /// 本地唯一事实源：业务数据、日历图层、同步账户与全部配置统一存放于同一 SQLite 库。
 /// 账户密码只存安全存储的引用键 secret_ref，绝不落库。
@@ -794,6 +795,34 @@ class AppDatabase {
   Future<void> toggleDone(ScheduleItem item) async {
     final next = item.status == ItemStatus.done ? ItemStatus.todo : ItemStatus.done;
     await saveItem(item.copyWith(status: next));
+  }
+
+  /// v0.3.8：清理已同步完成删除的日程/任务墓碑。
+  /// 仅硬删除「软删除且已无任何同步状态（含任务投影前缀状态）且不在待裁决冲突中」的条目，
+  /// 避免删除传播未完成时误清，导致对端残留条目在下次同步时被误复活。
+  Future<int> purgeDeletedItems() async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT i.uid AS uid FROM items i
+      WHERE i.deleted = 1
+        AND NOT EXISTS (
+          SELECT 1 FROM sync_state s
+          WHERE s.item_uid = i.uid OR s.item_uid = '$kCalendarTaskProjectionPrefix' || i.uid
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM conflict_reviews c
+          WHERE c.entity = 'item' AND c.uid = i.uid AND c.resolved = 0
+        )
+    ''');
+    if (rows.isEmpty) return 0;
+    final uids = rows.map((r) => r['uid'] as String).toList();
+    await db.transaction((txn) async {
+      for (final uid in uids) {
+        await txn.delete('items', where: 'uid = ?', whereArgs: [uid]);
+        await txn.delete('alarms', where: 'item_uid = ?', whereArgs: [uid]);
+      }
+    });
+    return uids.length;
   }
 
   /// 测试与设置页可重置演示数据。

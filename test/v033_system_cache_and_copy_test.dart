@@ -13,6 +13,9 @@ import 'package:magic_schedule/core/sync/system_account_sync.dart';
 import 'package:magic_schedule/core/sync/system_contact_cache.dart';
 
 class _CacheBridge implements SystemAccountBridge {
+  @override
+  Future<Set<String>> pullDeletedEventUids() async => const <String>{};
+
   Set<String> deletedSourceIds = <String>{};
   bool supported = true;
   bool contactsPermission = true;

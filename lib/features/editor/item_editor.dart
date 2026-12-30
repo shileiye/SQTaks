@@ -73,10 +73,14 @@ class _ItemEditorState extends ConsumerState<ItemEditor> {
     super.dispose();
   }
 
-  /// 新建条目默认落到可用的同步落点（优先 CalDAV 远程分类，其次系统日历桶）。
+  /// 新建条目默认落到可用的同步落点（v0.3.8：与联系人 defaultRemoteBook 一致，
+  /// 优先默认远程 CalDAV 分类，避免先落 local_work / tasks_work 再收养的过渡形态）。
   String _defaultCalendarFor(ItemKind kind) {
     final cals = ref.read(calendarsProvider).value ?? const <Map<String, Object?>>[];
     final accounts = ref.read(syncAccountsProvider).value ?? const <Map<String, Object?>>[];
+    final settings = ref.read(settingsProvider).valueOrNull ?? const <String, String>{};
+    final remote = SyncTargets.defaultRemoteCalendar(settings, cals, accounts, kind);
+    if (remote != null) return remote['id'] as String;
     final usable = SyncTargets.usableCalendars(cals, accounts, kind);
     return usable.isEmpty ? '' : usable.first['id'] as String;
   }
@@ -105,7 +109,11 @@ class _ItemEditorState extends ConsumerState<ItemEditor> {
     }
     var targetCal = _calendarId;
     if (!usable.any((c) => c['id'] == targetCal)) {
-      targetCal = usable.first['id'] as String;
+      final settings = ref.read(settingsProvider).valueOrNull ?? const <String, String>{};
+      final remote = SyncTargets.defaultRemoteCalendar(settings, cals, accounts, _kind);
+      targetCal = (remote != null && usable.any((c) => c['id'] == remote['id']))
+          ? remote['id'] as String
+          : usable.first['id'] as String;
     }
     setState(() => _saving = true);
     final now = DateTime.now().toUtc();

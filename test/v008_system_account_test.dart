@@ -10,6 +10,10 @@ import 'package:magic_schedule/core/sync/system_account_sync.dart';
 
 /// 内存版系统账号桥：模拟 Android 侧 ContactsProvider / CalendarProvider 行为。
 class FakeSystemAccountBridge implements SystemAccountBridge {
+  Set<String> deletedEventUids = const <String>{};
+  @override
+  Future<Set<String>> pullDeletedEventUids() async => deletedEventUids;
+
   Set<String> deletedSourceIds = <String>{};
   @override
   bool get isSupported => true;
