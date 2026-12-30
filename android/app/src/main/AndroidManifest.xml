@@ -98,6 +98,10 @@
             <meta-data
                 android:name="android.content.SyncAdapter"
                 android:resource="@xml/sync_contacts" />
+            <!-- v0.3.2：通讯录数据源声明，MIUI 通讯录「分账号显示」据此识别「神奇通讯录」账号 -->
+            <meta-data
+                android:name="android.provider.CONTACTS_STRUCTURE"
+                android:resource="@xml/contacts" />
         </service>
         <service
             android:name=".SystemCalendarSyncService"

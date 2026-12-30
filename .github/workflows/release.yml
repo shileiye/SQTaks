@@ -15,7 +15,7 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.3.1'
+  APP_VERSION: '0.3.2'
   APP_BUILD: '1'
 
 jobs:
@@ -97,6 +97,10 @@ jobs:
         run: |
           grep -q 'android:label="@string/account_label"' android/app/src/main/res/xml/authenticator.xml
           grep -q '<string name="account_label">' android/app/src/main/res/values/strings.xml
+          grep -q 'android:label="@string/account_label_contacts"' android/app/src/main/res/xml/authenticator_contacts.xml
+          grep -q 'android.provider.CONTACTS_STRUCTURE' android/app/src/main/AndroidManifest.xml
+          test -f android/app/src/main/res/xml/contacts.xml
+          grep -q 'ContactsAccountType' android/app/src/main/res/xml/contacts.xml
       - name: Build Android release APK
         id: build_apk
         run: |
@@ -167,28 +171,26 @@ jobs:
           draft: false
           prerelease: false
           body: |
-            ## SQTaks v${{ env.APP_VERSION }} — 误删修复、神奇通讯录账号与远程服务器二维码
+            ## SQTaks v${{ env.APP_VERSION }} — 分账号显示修复与其他账号联系人导入
 
-            修复 Android 退出应用后远程联系人被整库删除的事故；联系人镜像拆分到独立系统账号「神奇通讯录」，
-            系统原生通讯录的增删改同步回对应远程联系人；恢复 V1 的远程服务器二维码展示与扫码 / 复制导入。
+            修复小米通讯录「分账号显示」看不到「神奇通讯录」账号的问题；恢复「导入其他账号联系人」入口，
+            导入的联系人同时写入系统镜像与默认远程 CardDAV 通讯录。
 
             ### 下载
             - **Windows 桌面版（x64）**：`SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip`，解压后运行 `SQTaks.exe`
             - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装
             - 校验文件：`SHA256SUMS.txt`（应用内更新同时核对 GitHub API 资产摘要）
 
-            ### v0.3.1 核心变更
-            - **误删修复（多层防护＋熔断）**：原生通道失败（`pullContacts` 返回 null / `supported=false`）、缺少通讯录权限、联系人账号本次刚重建、系统侧拉取为空、单次缺失超过已镜像联系人一半，均不再传播删除，改为把本地联系人重新镜像回系统；正常单条删除仍三端同步
-            - **神奇通讯录账号**：联系人镜像迁到独立账号类型「神奇通讯录」（`com.magicschedule.magic_schedule.contacts`），日历仍用「神奇日程」；MIUI 通讯录账号列表单独显示，升级后首次推送自动迁移旧账号 raw contacts
-            - **系统原生增删改同步**：在小米通讯录「神奇通讯录」账号下新建 / 编辑 / 删除联系人，分别推送为新 vCard、更新远端、删除远端 vCard
-            - **默认写入通讯录**：通讯录管理里可给可写 CardDAV 通讯录设星标；系统新建联系人落到该通讯录，失效时回退到首个启用且可写的，无可用时仅保留系统与缓存
-            - **远程服务器二维码**：控制台远程账户行新增二维码按钮（展示 / 复制加密字符串 / 下载 PNG）；「添加远程账户」支持导入字符串、Android 扫码、上传二维码图片，沿用 V1 AES-256-GCM 加密格式 `SQTaksSync1.…`
-            - **诊断增强**：系统账号诊断展示日历账号 / 通讯录账号 / 通讯录权限
+            ### v0.3.2 核心变更
+            - **分账号显示修复**：为「神奇通讯录」写入 `ContactsContract.Settings` 行（`UNGROUPED_VISIBLE=1`、`SHOULD_SYNC=1`，以 SyncAdapter 身份先 update 后 insert），并新增 `res/xml/contacts.xml` 与 `android.provider.CONTACTS_STRUCTURE` 声明，让 Android / MIUI 通讯录把该账号识别为通讯录数据源并在「分账号显示」中列出、展示其联系人；每次账号修复、同步与联系人推送都会自动补写，缺失时同步自动自愈
+            - **导入其他账号联系人**：恢复入口（联系人页头部按钮 + 系统账号诊断页「导入其他账号联系人」），一次性导入小米账号 / 本地 / Google 等其他账号的联系人，已存在的不重复导入；原生读取对不支持 `CONTACT_LAST_UPDATED_TIMESTAMP` 列的 ROM 自动降级重试
+            - **导入落点补齐**：导入的联系人除系统镜像与缓存外，同时写入「默认写入通讯录」（设置项失效回退首个启用且可写的 CardDAV 通讯录），随三方同步推送远端
+            - **诊断增强**：系统账号诊断新增「分账号显示」项，展示是否已写入显示设置
             - **兼容性**：数据库 schema 仍为 v11，无需迁移；既有账户、缓存与冲突队列保留
 
             ### 测试与设计
-            - `flutter analyze` 无问题，`flutter test` 137 项全部通过（新增 10 项误删防护、默认通讯录与二维码用例）
-            - 设计规范：`docs/25-v0.3.1-误删修复与神奇通讯录.md`
+            - `flutter analyze` 无问题，`flutter test` 142 项全部通过（新增 5 项分账号显示自愈与导入落点用例）
+            - 设计规范：`docs/26-v0.3.2-分账号显示与其他账号联系人导入.md`
           files: |
             dist/SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip
             dist/SQTaks-v${{ env.APP_VERSION }}-android.apk

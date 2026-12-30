@@ -123,7 +123,9 @@ class SystemAccountSyncService {
     // v0.3.1：联系人账号「神奇通讯录」本次是否缺失——缺失意味着系统侧镜像为空（新建/被清理），
     // 不能当作「用户在系统侧删除了联系人」而传播删除。
     final contactsAccountMissing = !st.contactsAccountExists;
-    if (!st.accountExists || contactsAccountMissing) {
+    // v0.3.2：联系人账号存在但显示设置缺失（系统通讯录「分账号显示」看不到「神奇通讯录」）时同样自愈
+    final contactsSettingsMissing = st.contactsPermission && !st.contactsSettingsVisible;
+    if (!st.accountExists || contactsAccountMissing || contactsSettingsMissing) {
       try {
         await bridge.ensureAccount(accountName: kSystemAccountName);
       } catch (e) {
@@ -178,6 +180,8 @@ class SystemAccountSyncService {
     final rows = await bridge.pullOtherContacts();
     if (rows.isEmpty) return 0;
     var locals = await db.getContacts();
+    // v0.3.2：导入的联系人同样落到默认写入的远程 CardDAV 通讯录，保证三端（系统 ↔ 缓存 ↔ 远程）一致
+    final targetBook = await _defaultRemoteContactBookId();
     var created = 0;
     for (final n in rows) {
       final probe = _contactFromRow(n);
@@ -203,6 +207,9 @@ class SystemAccountSyncService {
       ).copyWith(updatedAt: DateTime.now().toUtc());
       await db.saveContact(contact, bumpVersion: false);
       await db.addContactToBook(contact.uid, AddressBook.systemDefaultId);
+      if (targetBook != null) {
+        await db.addContactToBook(contact.uid, targetBook);
+      }
       locals = await db.getContacts();
       created++;
     }

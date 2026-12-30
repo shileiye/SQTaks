@@ -126,6 +126,9 @@ object SystemAccountBridge {
         val contactsCount = if (contactsAccount != null && contactsPermission) countContacts(ctx, contactsAccount) else 0
         val eventsCount = if (calId != null && hasCalendarPermission(ctx)) countEvents(ctx, calId) else 0
         val contactsSyncable = contactsAccount != null && ContentResolver.getIsSyncable(contactsAccount, ContactsContract.AUTHORITY) > 0
+        // v0.3.2：通讯录账号的 Settings 行是否已写入并可见（分账号显示依赖它）
+        val settingsVisible = contactsAccount != null && contactsPermission &&
+            contactsSettingsVisible(ctx, contactsAccount)
         val calendarSyncable = account != null && ContentResolver.getIsSyncable(account, CalendarContract.AUTHORITY) > 0
         val autoSync = (contactsAccount != null && ContentResolver.getSyncAutomatically(contactsAccount, ContactsContract.AUTHORITY)) ||
             (account != null && ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
@@ -137,6 +140,7 @@ object SystemAccountBridge {
             "contactsAccountExists" to (contactsAccount != null),
             "contactsAccountName" to (contactsAccount?.name ?: CONTACTS_ACCOUNT_NAME),
             "contactsPermission" to contactsPermission,
+            "contactsSettingsVisible" to settingsVisible,
             "calendarId" to calId,
             "calendarDisplayName" to calDisplayName,
             "contactsCount" to contactsCount,
@@ -196,6 +200,9 @@ object SystemAccountBridge {
                 ContentResolver.addPeriodicSync(contactsAccount, ContactsContract.AUTHORITY, Bundle(), interval)
             } catch (_: Throwable) {
             }
+            // v0.3.2：写入 ContactsContract.Settings（UNGROUPED_VISIBLE=1 / SHOULD_SYNC=1），
+            // 否则 MIUI 通讯录「分账号显示」不会列出「神奇通讯录」，无分组联系人也会被隐藏
+            if (hasContactsPermission(ctx)) ensureContactsSettings(ctx, contactsAccount)
         }
         if (hasCalendarPermission(ctx)) {
             ensureCalendar(ctx, acc)?.let { repairCalendar(ctx, acc, it) }
@@ -465,6 +472,59 @@ object SystemAccountBridge {
             .appendQueryParameter(ContactsContract.RawContacts.ACCOUNT_TYPE, account.type)
             .build()
 
+    /** v0.3.2：账号设置（ContactsContract.Settings）URI——必须以 SyncAdapter 身份读写。 */
+    private fun contactsSettingsUri(account: Account): Uri =
+        ContactsContract.Settings.CONTENT_URI.buildUpon()
+            .appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true")
+            .appendQueryParameter(ContactsContract.Settings.ACCOUNT_NAME, account.name)
+            .appendQueryParameter(ContactsContract.Settings.ACCOUNT_TYPE, account.type)
+            .build()
+
+    /**
+     * v0.3.2：写入本账号的 ContactsContract.Settings 行（UNGROUPED_VISIBLE=1、SHOULD_SYNC=1）。
+     * Android/MIUI 通讯录的「分账号显示」只列出可见的通讯录账号；第三方账号默认
+     * UNGROUPED_VISIBLE=0，且没有分组的联系人会被隐藏，导致「神奇通讯录」既不出现在
+     * 分账号显示列表，其联系人也不可见。先 update 再 insert（Settings 行可能已被 provider 自动创建）。
+     */
+    private fun ensureContactsSettings(ctx: Context, account: Account): Boolean {
+        if (!hasContactsPermission(ctx)) return false
+        val resolver = ctx.contentResolver
+        val uri = contactsSettingsUri(account)
+        val cv = ContentValues().apply {
+            put(ContactsContract.Settings.UNGROUPED_VISIBLE, 1)
+            put(ContactsContract.Settings.SHOULD_SYNC, 1)
+        }
+        try {
+            if (resolver.update(uri, cv, null, null) > 0) return true
+        } catch (_: Throwable) {
+        }
+        return try {
+            cv.put(ContactsContract.Settings.ACCOUNT_NAME, account.name)
+            cv.put(ContactsContract.Settings.ACCOUNT_TYPE, account.type)
+            resolver.insert(uri, cv)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun contactsSettingsVisible(ctx: Context, account: Account): Boolean {
+        return try {
+            ctx.contentResolver.query(
+                contactsSettingsUri(account),
+                arrayOf(ContactsContract.Settings.UNGROUPED_VISIBLE, ContactsContract.Settings.SHOULD_SYNC),
+                null, null, null
+            )?.use { c ->
+                if (!c.moveToFirst()) return false
+                val ungrouped = if (c.isNull(0)) 0 else c.getInt(0)
+                val shouldSync = if (c.isNull(1)) 1 else c.getInt(1)
+                ungrouped != 0 && shouldSync != 0
+            } ?: false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun countContacts(ctx: Context, account: Account): Int {
         return try {
             ctx.contentResolver.query(
@@ -480,6 +540,8 @@ object SystemAccountBridge {
     fun pushContacts(ctx: Context, contacts: List<Map<String, Any?>>): Map<String, String> {
         val account = findContactsAccount(ctx) ?: return emptyMap()
         if (!hasContactsPermission(ctx)) return emptyMap()
+        // v0.3.2：每次镜像前确保账号显示设置已写入（分账号显示可见）
+        ensureContactsSettings(ctx, account)
         markSelfWrite()
         val resolver = ctx.contentResolver
         val out = HashMap<String, String>()
@@ -713,25 +775,17 @@ object SystemAccountBridge {
             }
         }
         if (excludeOwnAccount) {
-            // 其他账号联系人：遍历全部联系人，跳过属于本账号的联系人
+            // 其他账号联系人：遍历全部联系人，跳过属于本应用账号的联系人
+            // v0.3.2：部分 ROM（含部分 MIUI 版本）的通讯录 provider 不支持 CONTACT_LAST_UPDATED_TIMESTAMP 列，
+            // 查询会直接抛异常导致导入结果为空——失败时退回不带时间戳的投影重试。
             try {
-                resolver.query(
-                    ContactsContract.Contacts.CONTENT_URI,
-                    arrayOf(
-                        ContactsContract.Contacts._ID,
-                        ContactsContract.Contacts.DISPLAY_NAME,
-                        ContactsContract.Contacts.CONTACT_LAST_UPDATED_TIMESTAMP
-                    ),
-                    null, null, null
-                )?.use { c ->
-                    while (c.moveToNext()) {
-                        val id = c.getLong(0)
-                        if (ownContactIds.contains(id)) continue
-                        val updated = if (c.isNull(2)) null else c.getLong(2)
-                        out.add(readContactPayload(resolver, id, c.getString(1) ?: "", updated))
-                    }
-                }
+                readOtherAccountContacts(resolver, ownContactIds, true, out)
             } catch (_: Throwable) {
+                out.clear()
+                try {
+                    readOtherAccountContacts(resolver, ownContactIds, false, out)
+                } catch (_: Throwable) {
+                }
             }
             return out
         }
@@ -763,6 +817,33 @@ object SystemAccountBridge {
         } catch (_: Throwable) {
         }
         return out
+    }
+
+    /** v0.3.2：读取其他账号联系人；withTimestamp=false 时使用最小投影（ROM 兼容降级）。 */
+    private fun readOtherAccountContacts(
+        resolver: ContentResolver,
+        ownContactIds: Set<Long>,
+        withTimestamp: Boolean,
+        out: MutableList<Map<String, Any?>>
+    ) {
+        val projection = if (withTimestamp) arrayOf(
+            ContactsContract.Contacts._ID,
+            ContactsContract.Contacts.DISPLAY_NAME,
+            ContactsContract.Contacts.CONTACT_LAST_UPDATED_TIMESTAMP
+        ) else arrayOf(
+            ContactsContract.Contacts._ID,
+            ContactsContract.Contacts.DISPLAY_NAME
+        )
+        resolver.query(
+            ContactsContract.Contacts.CONTENT_URI, projection, null, null, null
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                if (ownContactIds.contains(id)) continue
+                val updated = if (withTimestamp && !c.isNull(2)) c.getLong(2) else null
+                out.add(readContactPayload(resolver, id, c.getString(1) ?: "", updated))
+            }
+        }
     }
 
     private fun contactDisplayNameAndUpdated(resolver: ContentResolver, contactId: Long): Pair<String, Long?> {

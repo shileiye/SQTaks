@@ -59,6 +59,7 @@ class _RepairPanel extends ConsumerStatefulWidget {
 class _RepairPanelState extends ConsumerState<_RepairPanel> {
   SystemAccountStatus? _status;
   bool _busy = false;
+  bool _importing = false;
 
   @override
   void initState() {
@@ -81,7 +82,7 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
       final st = await ref.read(syncControllerProvider.notifier).repairSystemAccount();
       if (mounted) setState(() => _status = st);
       message = st.accountExists
-          ? '已修复系统账号与日历。请重新打开 系统设置 → 账号与同步 查看；如仍不可见，请在系统设置中允许自启动与后台运行。'
+          ? '已修复系统账号、日历与通讯录显示设置。请重新打开 系统设置 → 账号与同步 / 通讯录 → 分账号显示 查看；如仍不可见，请在系统设置中允许自启动与后台运行。'
           : '尚未接入系统账号，请先在同步中心接入。';
     } catch (e) {
       message = '修复失败：$e';
@@ -89,6 +90,26 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
     if (!mounted) return;
     setState(() => _busy = false);
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// v0.3.2：把系统通讯录中其他账号（小米账号、Google、本地等）的联系人一次性导入本应用，
+  /// 导入后镜像到「神奇通讯录」并推送到默认远程 CardDAV 通讯录。
+  Future<void> _importOther() async {
+    if (_importing) return;
+    setState(() => _importing = true);
+    String message;
+    try {
+      final n = await ref.read(syncControllerProvider.notifier).importOtherAccountContacts();
+      message = n > 0
+          ? '已导入 $n 位其他账号联系人，并同步到系统通讯录与远程通讯录'
+          : '没有发现可导入的其他账号联系人（已存在的不会重复导入；请确认已授予通讯录权限）';
+    } catch (e) {
+      message = '导入失败：$e';
+    }
+    if (!mounted) return;
+    setState(() => _importing = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    await _load();
   }
 
   @override
@@ -110,6 +131,13 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
         '通讯录权限',
         (st?.contactsPermission ?? false) ? '已授权' : '未授权 · 联系人同步已跳过',
         st?.contactsPermission ?? false,
+      ),
+      (
+        '分账号显示',
+        (st?.contactsSettingsVisible ?? false)
+            ? '已开启 · 神奇通讯录可见'
+            : '未写入显示设置 · 点击「立即修复账号」',
+        st?.contactsSettingsVisible ?? false,
       ),
       (
         '系统日历',
@@ -178,7 +206,7 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
             for (final s in const [
               ('1', '以字符串资源注册「神奇日程」（日历）与「神奇通讯录」（联系人）账号名称与图标'),
               ('2', '校验并修复系统日历「神奇日程」名称、可见性与同步开关'),
-              ('3', '重新下发同步适配器自动同步与周期，MIUI 账号与同步即可见'),
+              ('3', '写入「神奇通讯录」通讯录显示设置（分账号显示可见）并重新下发自动同步与周期'),
               ('4', '若仍受系统限制，前往自启动 / 后台运行 / 省电白名单'),
             ])
               Padding(
@@ -226,6 +254,16 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
             ),
           ],
         ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          key: const Key('system-account-import-others'),
+          onPressed: _importing ? null : _importOther,
+          style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 40)),
+          icon: _importing
+              ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.group_add_outlined, size: 17),
+          label: Text(_importing ? '正在导入…' : '导入其他账号联系人'),
+        ),
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(10),
@@ -234,7 +272,7 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
             borderRadius: BorderRadius.circular(8),
           ),
           child: Text(
-            '说明：本应用不接管小米账号等第三方账号自带的同步；其他系统日历只读导入到「系统日历（仅导入）」。',
+            '说明：本应用不接管小米账号等第三方账号自带的同步；如需把系统通讯录里其他账号的联系人一次性导入本应用（并推送到远程 CardDAV），请点「导入其他账号联系人」。其他系统日历只读导入到「系统日历（仅导入）」。',
             style: TextStyle(fontSize: 10, color: c.warning, height: 1.5),
           ),
         ),

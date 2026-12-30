@@ -1,8 +1,8 @@
-# SQTaks（v0.3.1）
+# SQTaks（v0.3.2）
 
 **系统通讯录 / 日程与远程 DAV 的中介同步工具** — Flutter 构建，支持 Android 与 Windows。
 
-应用本身不提供独立的通讯录与日程业务：远程日程、任务、通讯录经本应用同步到系统，本地 SQLite 仅作为缓存与对账索引；配置完成后即便不打开应用，也能在后台自动监听本地与远端变动并双向同步。v0.3.0 起恢复 V1 的内容管理（通讯录 / 日历 / 日程 / 任务 / 时间线的增删改查）与分类同步开关，但每一次写入都经三方同步总线传播，不引入独立的本地数据。v0.3.1 将联系人镜像拆分到独立系统账号「神奇通讯录」（日历仍用「神奇日程」），并修复退出应用后误删远程联系人的问题。
+应用本身不提供独立的通讯录与日程业务：远程日程、任务、通讯录经本应用同步到系统，本地 SQLite 仅作为缓存与对账索引；配置完成后即便不打开应用，也能在后台自动监听本地与远端变动并双向同步。v0.3.0 起恢复 V1 的内容管理（通讯录 / 日历 / 日程 / 任务 / 时间线的增删改查）与分类同步开关，但每一次写入都经三方同步总线传播，不引入独立的本地数据。v0.3.1 将联系人镜像拆分到独立系统账号「神奇通讯录」（日历仍用「神奇日程」），并修复退出应用后误删远程联系人的问题；v0.3.2 修复小米通讯录「分账号显示」看不到「神奇通讯录」的问题，并恢复「导入其他账号联系人」。
 
 [![Build & Release](https://github.com/shileiye/SQTaks/actions/workflows/release.yml/badge.svg)](https://github.com/shileiye/SQTaks/actions/workflows/release.yml)
 [![Release](https://img.shields.io/github/v/release/shileiye/SQTaks)](https://github.com/shileiye/SQTaks/releases)
@@ -26,6 +26,8 @@
 - **神奇通讯录账号（v0.3.1）**：Android 系统联系人镜像落在独立账号「神奇通讯录」（日历仍是「神奇日程」）；系统原生通讯录的增 / 改 / 删同步到对应远程联系人，系统新建联系人写入「默认写入通讯录」（通讯录管理里星标指定）。
 - **误删防护（v0.3.1）**：通道失败、权限缺失、账号重建、拉取为空、批量缺失超半数均触发熔断，不传播删除并重建系统镜像；正常单条删除仍三端同步。
 - **远程服务器二维码（v0.3.1）**：远程账户可展示二维码 / 复制加密字符串 / 下载 PNG；添加账户支持导入字符串、Android 扫码、上传二维码图片（沿用 V1 AES-256-GCM 格式）。
+- **分账号显示修复（v0.3.2）**：为「神奇通讯录」写入 `ContactsContract.Settings`（`UNGROUPED_VISIBLE=1`、`SHOULD_SYNC=1`）并声明 `CONTACTS_STRUCTURE`（`res/xml/contacts.xml`），小米/原生通讯录的「分账号显示」即可列出并展示该账号；缺失时账号修复与同步自动自愈。
+- **导入其他账号联系人（v0.3.2）**：联系人页头部与系统账号诊断页均可一键导入小米账号 / 本地 / Google 等其他账号的联系人（已存在的不重复导入）；导入结果同时写入系统镜像、缓存与默认远程 CardDAV 通讯录，随三方同步推送远端。
 
 ## 界面
 
@@ -35,7 +37,7 @@
 - **缓存检索**：只读查看缓存中的日程、任务与联系人
 - **后台与设置**：同步开关/间隔、桌面托盘与开机启动、差异提醒、主题、在线更新
 
-设计规范：`docs/24-v0.3.0功能恢复设计规范.md`、`docs/25-v0.3.1-误删修复与神奇通讯录.md`　Ardot 设计稿（v0.2.0 控制台）：https://ardot.tencent.com/file/763385090322270
+设计规范：`docs/24-v0.3.0功能恢复设计规范.md`、`docs/25-v0.3.1-误删修复与神奇通讯录.md`、`docs/26-v0.3.2-分账号显示与其他账号联系人导入.md`　Ardot 设计稿（v0.2.0 控制台）：https://ardot.tencent.com/file/763385090322270
 
 ## 下载
 
@@ -43,8 +45,8 @@
 
 | 平台 | 产物 | 说明 |
 |---|---|---|
-| Windows x64 | `SQTaks-v0.3.1-windows-x64.zip` | 解压后运行 `SQTaks.exe` |
-| Android | `SQTaks-v0.3.1-android.apk` | 通用 APK，侧载安装 |
+| Windows x64 | `SQTaks-v0.3.2-windows-x64.zip` | 解压后运行 `SQTaks.exe` |
+| Android | `SQTaks-v0.3.2-android.apk` | 通用 APK，侧载安装 |
 
 ## 本地开发
 
@@ -63,7 +65,7 @@ Android 构建需 JDK 17 与 Android SDK；Windows 构建需 Visual Studio C++ �
 
 `.github/workflows/release.yml`：
 
-1. **Analyze & Test**：静态分析与 137 项单元 / Widget / 同步测试
+1. **Analyze & Test**：静态分析与 142 项单元 / Widget / 同步测试
 2. **Build Windows Desktop**：`windows-latest` 上 `flutter build windows --release` 并打包 zip
 3. **Build Android APK**：`ubuntu-latest` + JDK 17 + Android SDK 构建通用 APK
 4. **Publish GitHub Release**：推送 `v*` 标签时自动创建 Release 并附带 Windows / Android 产物与 `SHA256SUMS.txt`
@@ -71,8 +73,8 @@ Android 构建需 JDK 17 与 Android SDK；Windows 构建需 Visual Studio C++ �
 发布新版本：
 
 ```bash
-git tag v0.3.1
-git push origin v0.3.1
+git tag v0.3.2
+git push origin v0.3.2
 ```
 
 ## 项目结构
@@ -84,8 +86,8 @@ lib/
 ├── shared/        # 自适应脚手架、通用与状态组件
 └── main.dart      # 常规入口 + --background-sync 无界面入口 + backgroundSyncMain
 android/ ios/ macos/ windows/   # 各端工程与原生桥接（Android SyncAdapter + 常驻服务 + 神奇日程/神奇通讯录账号）
-docs/                           # 历史产品规划、UI 规范与阶段交付记录（24 为 v0.3.0，25 为 v0.3.1）
-test/                           # 137 项单元与 Widget 测试
+docs/                           # 历史产品规划、UI 规范与阶段交付记录（24 为 v0.3.0，25 为 v0.3.1，26 为 v0.3.2）
+test/                           # 142 项单元与 Widget 测试
 sqtaks-020-refactor-decisions.md # v0.2.0 重构决策记录
 ```
 

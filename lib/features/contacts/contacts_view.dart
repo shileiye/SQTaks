@@ -94,12 +94,31 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
   bool _selectionMode = false;
   final Set<String> _selectedUids = {};
   bool _syncingSystem = false;
+  bool _importingOther = false;
 
   @override
   void dispose() {
     _search.dispose();
     _searchFocus.dispose();
     super.dispose();
+  }
+
+  /// v0.3.2：一次性导入系统通讯录中其他账号（小米账号、Google、本地等）的联系人。
+  Future<void> _importOtherAccountContacts() async {
+    if (_importingOther) return;
+    setState(() => _importingOther = true);
+    String message;
+    try {
+      final n = await ref.read(syncControllerProvider.notifier).importOtherAccountContacts();
+      message = n > 0
+          ? '已导入 $n 位其他账号联系人，并同步到系统通讯录与远程通讯录'
+          : '没有发现可导入的其他账号联系人（已存在的不会重复导入；请确认已授予通讯录权限）';
+    } catch (e) {
+      message = '导入失败：$e';
+    }
+    if (!mounted) return;
+    setState(() => _importingOther = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _syncSystemContacts() async {
@@ -302,6 +321,7 @@ class _ContactsViewState extends ConsumerState<ContactsView> {
           showSystemSync: SystemAccountBridge.instance.isSupported,
           syncingSystem: _syncingSystem,
           onSyncSystem: _syncSystemContacts,
+          onImportOther: _importingOther ? null : _importOtherAccountContacts,
         );
 
         if (!twoPane) return listPanel;
@@ -357,6 +377,9 @@ class _ContactListPanel extends StatelessWidget {
   final bool syncingSystem;
   final VoidCallback onSyncSystem;
 
+  /// v0.3.2：导入系统通讯录其他账号联系人（仅 Android 系统账号通道可用时提供）。
+  final VoidCallback? onImportOther;
+
   const _ContactListPanel({
     required this.contacts,
     required this.total,
@@ -385,6 +408,7 @@ class _ContactListPanel extends StatelessWidget {
     this.showSystemSync = false,
     this.syncingSystem = false,
     required this.onSyncSystem,
+    this.onImportOther,
   });
 
   @override
@@ -408,6 +432,14 @@ class _ContactListPanel extends StatelessWidget {
                     const SizedBox(width: 6),
                     Text('$total 位', style: TextStyle(fontSize: 11, color: c.textSub)),
                     const Spacer(),
+                    if (showSystemSync && onImportOther != null)
+                      IconButton(
+                        key: const Key('contacts-import-other-accounts'),
+                        tooltip: '导入其他账号联系人（小米账号 / 本地等）',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onImportOther,
+                        icon: Icon(Icons.group_add_outlined, size: 18, color: c.textSub),
+                      ),
                     if (showSystemSync)
                       IconButton(
                         tooltip: '同步系统通讯录',

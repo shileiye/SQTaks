@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v0.3.2：联系人同步适配器的账号结构声明（android.provider.CONTACTS_STRUCTURE）。
+     让 Android / MIUI 通讯录把「神奇通讯录」识别为通讯录数据源，
+     从而在「分账号显示」中列出该账号并展示其联系人。 -->
+<ContactsAccountType xmlns:android="http://schemas.android.com/apk/res/android">
+    <ContactsDataKind
+        android:mimeType="vnd.android.cursor.item/name"
+        android:icon="@drawable/ic_account_small" />
+    <ContactsDataKind
+        android:mimeType="vnd.android.cursor.item/phone_v2"
+        android:icon="@drawable/ic_account_small" />
+    <ContactsDataKind
+        android:mimeType="vnd.android.cursor.item/email_v2"
+        android:icon="@drawable/ic_account_small" />
+    <ContactsDataKind
+        android:mimeType="vnd.android.cursor.item/organization"
+        android:icon="@drawable/ic_account_small" />
+    <ContactsDataKind
+        android:mimeType="vnd.android.cursor.item/note"
+        android:icon="@drawable/ic_account_small" />
+    <ContactsDataKind
+        android:mimeType="vnd.android.cursor.item/contact_event"
+        android:icon="@drawable/ic_account_small" />
+    <ContactsDataKind
+        android:mimeType="vnd.android.cursor.item/nickname"
+        android:icon="@drawable/ic_account_small" />
+    <ContactsDataKind
+        android:mimeType="vnd.android.cursor.item/photo"
+        android:icon="@drawable/ic_account_small" />
+    <ContactsDataKind
+        android:mimeType="vnd.android.cursor.item/postal-address_v2"
+        android:icon="@drawable/ic_account_small" />
+    <ContactsDataKind
+        android:mimeType="vnd.android.cursor.item/website"
+        android:icon="@drawable/ic_account_small" />
+    <ContactsDataKind
+        android:mimeType="vnd.android.cursor.item/im"
+        android:icon="@drawable/ic_account_small" />
+</ContactsAccountType>
