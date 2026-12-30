@@ -918,7 +918,8 @@ object SystemAccountBridge {
             actualName = ""
             actualType = ""
         }
-        val rawId = ContentUris.parseId(rawUri)
+        val inserted = rawUri ?: return null
+        val rawId = ContentUris.parseId(inserted)
         insertContactData(resolver, ContactsContract.Data.CONTENT_URI, rawId, contact)
         var contactId = -1L
         try {
