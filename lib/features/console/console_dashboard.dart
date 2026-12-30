@@ -13,6 +13,8 @@ import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/adaptive_scaffold.dart';
 import '../../shared/widgets/sync_status.dart';
 import '../sync_center/account_repair_dialog.dart';
+import '../calendars/calendar_lists_dialog.dart';
+import '../contacts/address_books_dialog.dart';
 import 'remote_account_dialog.dart';
 
 /// v0.2.0 同步控制台：系统通讯录/日程/任务 ↔ 本地缓存 ↔ 远程 DAV 的集中管理与状态总览。
@@ -126,6 +128,8 @@ class ConsoleDashboard extends ConsumerWidget {
           ]),
         ),
         const SizedBox(height: 14),
+        _CategorySyncCard(c: c),
+        const SizedBox(height: 14),
         InkWell(
           onTap: () => ref.read(appViewProvider.notifier).state = AppView.cache,
           borderRadius: BorderRadius.circular(12),
@@ -199,6 +203,70 @@ class ConsoleDashboard extends ConsumerWidget {
           Text(sub, style: TextStyle(fontSize: 10, color: c.textSub)),
         ]),
       );
+}
+
+/// v0.3.0：分类同步总览——日程/任务分类与远程通讯录的启用/停用入口。
+class _CategorySyncCard extends ConsumerWidget {
+  final ScheduleColors c;
+  const _CategorySyncCard({required this.c});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cals = ref.watch(calendarsProvider).value ?? const <Map<String, Object?>>[];
+    final books = ref.watch(addressBooksProvider).value ?? const <Map<String, Object?>>[];
+    final eventCals = cals.where((x) => x['kind'] == 'event').toList();
+    final taskCals = cals.where((x) => x['kind'] == 'task').toList();
+    int enabledCount(List<Map<String, Object?>> list) =>
+        list.where((x) => (x['sync_enabled'] as int? ?? 1) == 1).length;
+    final remoteBooks = books.where((b) => b['kind'] == 'carddav').toList();
+    final enabledBooks = remoteBooks.where((b) => (b['enabled'] as int? ?? 1) == 1).length;
+    return _Card(
+      c: c,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(
+              child: Text('分类同步',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text))),
+          _Tag(c: c, text: '可逐项启用/停用', color: c.primary),
+        ]),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(child: _stat('日程分类', '${enabledCount(eventCals)}/${eventCals.length}')),
+          Expanded(child: _stat('任务分类', '${enabledCount(taskCals)}/${taskCals.length}')),
+          Expanded(child: _stat('远程通讯录', '$enabledBooks/${remoteBooks.length}')),
+        ]),
+        const SizedBox(height: 8),
+        Text('停用后不拉取、不推送、不删除远端与缓存，并从系统日历移除已镜像事件；缓存保留并隐藏，重新启用后自动恢复。',
+            style: TextStyle(fontSize: 11, color: c.textSub, height: 1.35)),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: () => showCalendarListsDialog(context, ref),
+              icon: const Icon(Icons.tune, size: 16),
+              label: const Text('管理日历分类'),
+              style: OutlinedButton.styleFrom(minimumSize: const Size(0, 34)),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: () => showAddressBooksDialog(context, ref),
+              icon: const Icon(Icons.library_books_outlined, size: 16),
+              label: const Text('管理远程通讯录'),
+              style: OutlinedButton.styleFrom(minimumSize: const Size(0, 34)),
+            ),
+          ),
+        ]),
+      ]),
+    );
+  }
+
+  Widget _stat(String label, String value) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(label, style: TextStyle(fontSize: 11, color: c.textSub)),
+        const SizedBox(height: 2),
+        Text(value, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: c.text)),
+      ]);
 }
 
 class _Card extends StatelessWidget {

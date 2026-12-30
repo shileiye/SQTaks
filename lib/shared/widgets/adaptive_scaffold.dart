@@ -2,12 +2,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme.dart';
 
-/// v0.2.0 中介化导航视图：同步控制台 / 差异审阅 / 缓存检索 / 设置。
-enum AppView { console, review, cache, settings }
+/// v0.3.0 导航视图：同步控制台 / 内容（联系人·日历·日程·任务·时间线）/ 差异审阅 / 缓存检索 / 设置。
+enum AppView { console, content, review, cache, settings }
 
 extension AppViewX on AppView {
   String get label => switch (this) {
         AppView.console => '控制台',
+        AppView.content => '内容',
         AppView.review => '差异审阅',
         AppView.cache => '缓存',
         AppView.settings => '设置',
@@ -15,6 +16,7 @@ extension AppViewX on AppView {
 
   String get desktopLabel => switch (this) {
         AppView.console => '同步控制台',
+        AppView.content => '内容管理',
         AppView.review => '差异审阅',
         AppView.cache => '缓存检索',
         AppView.settings => '后台与设置',
@@ -22,6 +24,7 @@ extension AppViewX on AppView {
 
   IconData get icon => switch (this) {
         AppView.console => Icons.sync_rounded,
+        AppView.content => Icons.dashboard_customize_outlined,
         AppView.review => Icons.compare_arrows_rounded,
         AppView.cache => Icons.search_rounded,
         AppView.settings => Icons.settings_outlined,

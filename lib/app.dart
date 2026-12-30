@@ -11,6 +11,7 @@ import 'core/update/update_controller.dart';
 import 'features/console/cache_browse_view.dart';
 import 'features/console/conflict_review_view.dart';
 import 'features/console/console_dashboard.dart';
+import 'features/content/content_hub_view.dart';
 import 'features/settings/settings_view.dart';
 import 'shared/widgets/adaptive_scaffold.dart';
 
@@ -107,6 +108,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
 
     final Widget body = switch (view) {
       AppView.console => const ConsoleDashboard(),
+      AppView.content => const ContentHubView(),
       AppView.review => const ConflictReviewView(),
       AppView.cache => const CacheBrowseView(),
       AppView.settings => const SettingsView(),

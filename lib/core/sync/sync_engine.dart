@@ -22,6 +22,16 @@ enum SyncDirection { twoWay, pullOnly, pushOnly }
 
 const String _caldavNs = 'urn:ietf:params:xml:ns:caldav';
 const String _carddavNs = 'urn:ietf:params:xml:ns:carddav';
+const String _appleIcalNs = 'http://apple.com/ns/ical/';
+
+/// v0.3.0：任务（VTODO）只有带日期时才能映射到系统日历/远端集合；
+/// 无日期任务仅保留在缓存并标记「未同步」，不参与推送。
+bool isItemSyncable(ScheduleItem item) {
+  if (item.kind == ItemKind.task) {
+    return (item.startAt ?? item.effectiveStart ?? item.dueAt) != null;
+  }
+  return (item.startAt ?? item.effectiveStart) != null;
+}
 
 class SyncResult {
   final String accountName;
@@ -270,9 +280,12 @@ class SyncEngine {
     }
     final locals = await AppDatabase.instance.getItems(
         from: now.subtract(const Duration(days: 30)), to: now.add(const Duration(days: 365)));
+    final disabledCals = await AppDatabase.instance.getDisabledCalendarIds();
     var pushed = 0;
     for (final item in locals) {
       if (item.calendarId.startsWith('native_')) continue;
+      if (disabledCals.contains(item.calendarId)) continue;
+      if (!isItemSyncable(item)) continue;
       if (item.kind == ItemKind.task) {
         // v0.2.0：VTODO 任务映射为系统日历事件（Windows 无系统任务库）
         final start = item.startAt ?? item.dueAt;
@@ -406,6 +419,8 @@ class SyncEngine {
           'sync_enabled': existingCal?['sync_enabled'] ?? 1,
           'sort_order': existingCal?['sort_order'] ?? nextCalSort++,
         });
+        // v0.3.0：已禁用的分类（日程/任务分类）不同步：不拉取、不推送、不删除，重新启用后增量恢复
+        if ((existingCal?['sync_enabled'] as int? ?? 1) == 0) continue;
 
         final resources = await _reportCalendar(client, remoteCal.url, headers, comp);
         final states = await AppDatabase.instance.getSyncStates(accountId);
@@ -568,6 +583,8 @@ class SyncEngine {
         final freshMap = {for (final s in freshStates) s['item_uid'] as String: s};
         for (final item in locals) {
           if (item.uid.contains('-conflict-')) continue;
+          // 无日期任务仅缓存不同步（不推送、不删除远端）
+          if (!isItemSyncable(item) && !item.deleted) continue;
           final st = freshMap[item.uid];
           final last = st?['last_synced_at'] as int? ?? 0;
           if (st != null && item.updatedAt.millisecondsSinceEpoch <= last) continue;
@@ -643,7 +660,7 @@ class SyncEngine {
     }
     if (homeSets.isEmpty) homeSets.add(base);
 
-    const ignored = <String>{};
+    final ignored = <String>{...await _ignoredRemoteCalendars()};
     final found = <_RemoteCalendar>[];
     final seen = <String>{};
     for (final home in homeSets) {
@@ -1420,4 +1437,141 @@ class SyncEngine {
       if (_client == null) client.close();
     }
   }
+
+  // ---------- v0.3.0：远端 CalDAV 集合（日历分类）CRUD ----------
+
+  /// 在 CalDAV 账户下新建日历集合并写入颜色，返回集合 URL；失败抛出异常由调用方回滚。
+  Future<String?> createRemoteCalendar(Map<String, Object?> account, String calendarId,
+      String name, String colorHex, {String? kind}) async {
+    final base = (account['base_url'] as String? ?? '').trim();
+    if (base.isEmpty) return null;
+    final secret = await readSecret(account['id'] as String) ?? '';
+    final headers = {'Authorization': _basicAuth(account['username'] as String? ?? '', secret)};
+    final client = _createClient(allowSelfSigned: allowSelfSigned);
+    try {
+      final baseUri = Uri.parse(base.endsWith('/') ? base : '$base/');
+      final home = await _resolveHome(client, baseUri, headers) ?? baseUri;
+      final slug = 'sqtaks-${_safeUid(calendarId).toLowerCase()}-${DateTime.now().millisecondsSinceEpoch % 100000}';
+      final target = home.resolve('$slug/');
+      final body = '<?xml version="1.0"?>'
+          '<C:mkcalendar xmlns:D="DAV:" xmlns:C="$_caldavNs">'
+          '<D:set><D:prop><D:displayname>${_xmlEscape(name)}</D:displayname>'
+          '<C:supported-calendar-component-set><C:comp name="${kind == 'task' ? 'VTODO' : 'VEVENT'}"/>'
+          '</C:supported-calendar-component-set></D:prop></D:set></C:mkcalendar>';
+      final resp = await _request(client, 'MKCALENDAR', target,
+          headers: {...headers, 'Content-Type': 'application/xml; charset=utf-8'}, body: body);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw Exception('MKCALENDAR ${resp.statusCode}: ${resp.body.trim()}');
+      }
+      await _proppatchColor(client, target, headers, colorHex);
+      await unignoreRemoteCalendar(target.toString());
+      return target.toString();
+    } finally {
+      if (_client == null) client.close();
+    }
+  }
+
+  /// 重命名 / 改色同步至 CalDAV（PROPPATCH displayname + calendar-color）。
+  Future<void> updateRemoteCalendar(
+      Map<String, Object?> account, String calendarUrl, {String? name, String? colorHex}) async {
+    final secret = await readSecret(account['id'] as String) ?? '';
+    final headers = {'Authorization': _basicAuth(account['username'] as String? ?? '', secret)};
+    final client = _createClient(allowSelfSigned: allowSelfSigned);
+    try {
+      final target = Uri.parse(calendarUrl);
+      final props = StringBuffer();
+      if (name != null) props.write('<D:displayname>${_xmlEscape(name)}</D:displayname>');
+      if (colorHex != null) {
+        props.write('<I:calendar-color xmlns:I="$_appleIcalNs">$colorHex</I:calendar-color>');
+      }
+      if (props.isEmpty) return;
+      final body = '<?xml version="1.0"?>'
+          '<D:propertyupdate xmlns:D="DAV:" xmlns:C="$_caldavNs">'
+          '<D:set><D:prop>$props</D:prop></D:set></D:propertyupdate>';
+      final resp = await _request(client, 'PROPPATCH', target,
+          headers: {...headers, 'Content-Type': 'application/xml; charset=utf-8'}, body: body);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw Exception('PROPPATCH ${resp.statusCode}');
+      }
+    } finally {
+      if (_client == null) client.close();
+    }
+  }
+
+  Future<void> _proppatchColor(http.Client client, Uri target, Map<String, String> headers,
+      String? colorHex) async {
+    if (colorHex == null || colorHex.isEmpty) return;
+    final body = '<?xml version="1.0"?>'
+        '<D:propertyupdate xmlns:D="DAV:" xmlns:I="$_appleIcalNs">'
+        '<D:set><D:prop><I:calendar-color>$colorHex</I:calendar-color></D:prop></D:set>'
+        '</D:propertyupdate>';
+    await _request(client, 'PROPPATCH', target,
+        headers: {...headers, 'Content-Type': 'application/xml; charset=utf-8'}, body: body);
+  }
+
+  /// 删除远程日历集合；服务器不支持集合删除时返回 false（本地忽略该集合 URL，避免再次同步）。
+  Future<bool> deleteRemoteCalendar(Map<String, Object?> account, String calendarUrl) async {
+    final secret = await readSecret(account['id'] as String) ?? '';
+    final headers = {'Authorization': _basicAuth(account['username'] as String? ?? '', secret)};
+    final client = _createClient(allowSelfSigned: allowSelfSigned);
+    try {
+      final resp = await client.delete(Uri.parse(calendarUrl), headers: headers);
+      await _ignoreRemoteCalendar(calendarUrl);
+      return resp.statusCode >= 200 && resp.statusCode < 300 || resp.statusCode == 404;
+    } catch (_) {
+      await _ignoreRemoteCalendar(calendarUrl);
+      return false;
+    } finally {
+      if (_client == null) client.close();
+    }
+  }
+
+  Future<Uri?> _resolveHome(http.Client client, Uri base, Map<String, String> headers) async {
+    final propBody = '<?xml version="1.0"?><D:propfind xmlns:D="DAV:" xmlns:C="$_caldavNs">'
+        '<D:prop><C:calendar-home-set/><C:current-user-principal/></D:prop></D:propfind>';
+    final root = await _request(client, 'PROPFIND', base,
+        headers: {...headers, 'Depth': '0', 'Content-Type': 'application/xml; charset=utf-8'},
+        body: propBody);
+    if (root.statusCode == 207 || root.statusCode == 200) {
+      final sets = _extractHrefs(root.body, 'calendar-home-set', base);
+      if (sets.isNotEmpty) return sets.first;
+      for (final p in _extractHrefs(root.body, 'current-user-principal', base)) {
+        final pr = await _request(client, 'PROPFIND', p,
+            headers: {...headers, 'Depth': '0', 'Content-Type': 'application/xml; charset=utf-8'},
+            body: propBody);
+        final s = _extractHrefs(pr.body, 'calendar-home-set', p);
+        if (s.isNotEmpty) return s.first;
+      }
+    }
+    return null;
+  }
+
+  Future<Set<String>> _ignoredRemoteCalendars() async {
+    final raw = await AppDatabase.instance.getSetting('ignored_remote_calendars', '[]');
+    try {
+      return (jsonDecode(raw) as List).whereType<String>().toSet();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _ignoreRemoteCalendar(String url) async {
+    final set = await _ignoredRemoteCalendars();
+    set.add(url);
+    await AppDatabase.instance.setSetting('ignored_remote_calendars', jsonEncode(set.toList()));
+  }
+
+  Future<void> unignoreRemoteCalendar(String url) async {
+    final set = await _ignoredRemoteCalendars();
+    if (set.remove(url)) {
+      await AppDatabase.instance.setSetting('ignored_remote_calendars', jsonEncode(set.toList()));
+    }
+  }
+
+  String _xmlEscape(String s) => s
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&apos;');
 }

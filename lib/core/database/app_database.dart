@@ -610,6 +610,21 @@ class AppDatabase {
     await db.update('calendars', {'visible': visible ? 1 : 0}, where: 'id = ?', whereArgs: [id]);
   }
 
+  /// v0.3.0：已禁用同步的日历分类（日程/任务）ID 集合；禁用的分类不拉取、不推送、不镜像到系统。
+  /// 未在 calendars 表中登记的未知分类按「默认启用」处理，避免历史/孤立条目被误判为停用。
+  Future<Set<String>> getDisabledCalendarIds() async {
+    final db = await database;
+    final rows = await db.query('calendars', columns: ['id'], where: 'sync_enabled = 0');
+    return rows.map((r) => r['id'] as String).toSet();
+  }
+
+  /// v0.3.0：启用/禁用某个日历分类的同步（仅本地配置，不影响远端集合与缓存数据）。
+  Future<void> setCalendarSyncEnabled(String id, bool enabled) async {
+    final db = await database;
+    await db.update('calendars', {'sync_enabled': enabled ? 1 : 0},
+        where: 'id = ?', whereArgs: [id]);
+  }
+
   Future<Map<String, Object?>?> getCalendar(String id) async {
     final db = await database;
     final rows = await db.query('calendars', where: 'id = ?', whereArgs: [id], limit: 1);

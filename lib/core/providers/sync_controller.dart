@@ -59,6 +59,7 @@ class SyncController extends Notifier<SyncState> {
   Timer? _sysDebounce;
   bool _sysAgain = false;
   DateTime? _lastRun;
+  final List<Future<void> Function()> _preTasks = [];
 
   SyncStatusStore get _status => ref.read(syncStatusStoreProvider);
 
@@ -105,8 +106,21 @@ class SyncController extends Notifier<SyncState> {
   /// 增删改实时同步：本地落库并刷新界面后排队。
   /// - 实时同步模式：防抖 300ms 推送全部远端同步源；
   /// - 定时同步模式：仅入队，等到下一个定时周期或手动同步时执行。
-  void triggerRealtime() {
+  /// [beforeSync] 用于远端元数据操作（如 MKCALENDAR / PROPPATCH / DELETE）。
+  void triggerRealtime({Future<void> Function()? beforeSync}) {
+    if (beforeSync != null) _preTasks.add(beforeSync);
     unawaited(_scheduleRealtimeIfAllowed());
+  }
+
+  Future<void> _drainPreTasks(List<String> messages) async {
+    while (_preTasks.isNotEmpty) {
+      final task = _preTasks.removeAt(0);
+      try {
+        await task();
+      } catch (e) {
+        messages.add('$e');
+      }
+    }
   }
 
   Future<void> _scheduleRealtimeIfAllowed() async {
@@ -133,6 +147,7 @@ class SyncController extends Notifier<SyncState> {
     var localChanged = false;
     String? fatalError;
     try {
+      await _drainPreTasks(messages);
       // v0.1.0：统一走三方同步总线，阶段与逐源状态实时广播
       final report = await ref.read(syncHubProvider).run(
             includeSystem: true,

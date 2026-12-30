@@ -49,9 +49,23 @@ final dataRefreshBridgeProvider = Provider<void>((ref) {
   });
 });
 
+/// 可见日历分类：隐藏或已禁用同步的分类都不显示（缓存保留，重新启用后恢复）。
 final visibleCalendarIdsProvider = Provider<List<String>>((ref) {
   final cals = ref.watch(calendarsProvider).value ?? [];
-  return cals.where((c) => (c['visible'] as int? ?? 1) == 1).map((c) => c['id'] as String).toList();
+  return cals
+      .where((c) =>
+          (c['visible'] as int? ?? 1) == 1 && (c['sync_enabled'] as int? ?? 1) == 1)
+      .map((c) => c['id'] as String)
+      .toList();
+});
+
+/// 启用同步的日历分类 ID 集合（含隐藏分类）。
+final enabledCalendarIdsProvider = Provider<Set<String>>((ref) {
+  final cals = ref.watch(calendarsProvider).value ?? [];
+  return cals
+      .where((c) => (c['sync_enabled'] as int? ?? 1) == 1)
+      .map((c) => c['id'] as String)
+      .toSet();
 });
 
 final itemsProvider = FutureProvider<List<ScheduleItem>>((ref) async {

@@ -522,13 +522,15 @@ class SystemAccountSyncService {
     return idx < 0 ? '' : desc.substring(idx + 1);
   }
 
-  bool _isLocalEventToMirror(ScheduleItem i) {
+  bool _isLocalEventToMirror(ScheduleItem i, Set<String> disabledCalendarIds) {
     if (i.kind != ItemKind.event && i.kind != ItemKind.task) return false;
     if (i.deleted) return false;
     if (i.uid.startsWith(kNativeImportUidPrefix) || i.uid.startsWith(kTaskProjectionUidPrefix)) {
       return false;
     }
     if (i.calendarId == kNativeImportCalendarId) return false;
+    // v0.3.0：已禁用同步的分类不镜像到系统日历（系统侧多余事件由全量对账推送移除）
+    if (disabledCalendarIds.contains(i.calendarId)) return false;
     if (i.kind == ItemKind.task) {
       return (i.startAt ?? i.effectiveStart ?? i.dueAt) != null;
     }
@@ -763,6 +765,7 @@ class SystemAccountSyncService {
     // 2) 系统侧删除传播：曾同步过的事件在本次拉取中缺失 → 本地软删除（拉取异常时跳过）
     if (pullUsable) {
       final latestStates = await db.getSyncStates(accountId);
+      final disabledCalIds = await db.getDisabledCalendarIds();
       for (final s in latestStates) {
         final uid = s['item_uid'] as String? ?? '';
         if (uid.isEmpty || seen.contains(uid)) continue;
@@ -773,7 +776,7 @@ class SystemAccountSyncService {
           continue;
         }
         if (local.deleted) continue;
-        if (!_isLocalEventToMirror(local)) continue;
+        if (!_isLocalEventToMirror(local, disabledCalIds)) continue;
         await db.deleteItem(cacheUid);
         await db.deleteSyncState(accountId, uid);
         deleted++;
@@ -782,7 +785,19 @@ class SystemAccountSyncService {
 
     // 3) 本地 → 系统：全量对账推送
     final all = await db.getItems();
-    final toMirror = all.where(_isLocalEventToMirror).toList();
+    final disabledCalIds = await db.getDisabledCalendarIds();
+    final toMirror = all.where((i) => _isLocalEventToMirror(i, disabledCalIds)).toList();
+    // v0.3.0：已禁用分类的条目清除系统账号同步快照，避免重新启用时被误判为「系统侧删除」
+    final byUid = {for (final i in all) i.uid: i};
+    for (final s in await db.getSyncStates(accountId)) {
+      final uid = s['item_uid'] as String? ?? '';
+      if (uid.isEmpty) continue;
+      final item = byUid[_cacheUidFromProjected(uid)];
+      if (item == null || item.deleted) continue;
+      if (disabledCalIds.contains(item.calendarId)) {
+        await db.deleteSyncState(accountId, uid);
+      }
+    }
     final payload = [for (final i in toMirror) _eventPayload(i)];
     await bridge.pushEvents(payload);
     final stateAfter = {
