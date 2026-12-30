@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/models/address_book.dart';
 import '../../core/models/contact.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/sync/sync_targets.dart';
@@ -268,8 +267,7 @@ class _AddressBooksDialog extends ConsumerWidget {
                     final isLocal = kind == 'local';
                     final isSystem = kind == 'system';
                     final isRemote = kind == 'carddav';
-                    final isDefaultLocal = id == AddressBook.localDefaultId;
-                    final alias = (b['alias'] as String?)?.trim() ?? '';
+                                    final alias = (b['alias'] as String?)?.trim() ?? '';
                     final readOnly = isReadOnlyBook(b);
                     final enabled = isEnabledBook(b);
                     final isDefaultRemote =
@@ -322,10 +320,6 @@ class _AddressBooksDialog extends ConsumerWidget {
                                         },
                                         c: c,
                                       ),
-                                      if (isDefaultLocal) ...[
-                                        const SizedBox(width: 4),
-                                        _Tag(label: '默认', c: c, color: c.primary),
-                                      ],
                                       if (readOnly) ...[
                                         const SizedBox(width: 4),
                                         _Tag(label: '只读', c: c, color: c.warning),
@@ -346,7 +340,7 @@ class _AddressBooksDialog extends ConsumerWidget {
                                   const SizedBox(height: 2),
                                   Text(
                                     '${counts[id] ?? 0} 位联系人'
-                                    '${!enabled ? ' · 已停用 · 不同步、不显示' : (isRemote ? ' · 上次同步：${formatLastSyncTime(b['last_synced_at'])}' : (isDefaultLocal ? ' · 默认通讯录，不可删除' : (isSystem ? ' · 由本机系统同步维护' : ' · 本地通讯录')))}',
+                                    '${!enabled ? ' · 已停用 · 不同步、不显示' : (isRemote ? ' · 上次同步：${formatLastSyncTime(b['last_synced_at'])}' : (isSystem ? ' · 按系统账号缓存，不推远程' : ' · 本地清单'))}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -422,7 +416,7 @@ class _AddressBooksDialog extends ConsumerWidget {
                                 ),
                               ),
                             ],
-                            if (isLocal && !isDefaultLocal)
+                            if (isLocal)
                               IconButton(
                                 key: Key('book-delete-$id'),
                                 tooltip: '删除通讯录',
@@ -509,7 +503,7 @@ class _AddressBooksDialog extends ConsumerWidget {
         title: Text('删除通讯录「${addressBookDisplayName(b)}」？'),
         content: Text(
             '将解除 $count 位联系人与该通讯录的归属关系，不会删除联系人；'
-            '仅属于该通讯录的联系人会自动归入「本地通讯录」。此操作不可恢复。'),
+            '解除归属后联系人仍可在「全部」中看到，但不再含任何远程落点。此操作不可恢复。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(

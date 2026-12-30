@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:magic_schedule/core/database/app_database.dart';
-import 'package:magic_schedule/core/models/address_book.dart';
 import 'package:magic_schedule/core/models/contact.dart';
 import 'package:magic_schedule/core/models/schedule_item.dart';
 import 'package:magic_schedule/core/platform/system_account.dart';
@@ -196,7 +195,7 @@ void main() {
     expect(fake.pushedContacts.any((c) => c['uid'] == local.uid), isTrue);
     var contacts = await db.getContacts();
     expect(contacts.single.nativeSyncHash, isNotNull);
-    expect(contacts.single.bookIds.contains(AddressBook.systemDefaultId), isTrue);
+    expect(contacts.single.bookIds, isEmpty); // v0.3.4：不再归属「系统通讯录」占位通讯录
 
     // 系统侧新增联系人（在神奇日程账号下直接新建，SOURCE_ID 为空）
     fake.systemContacts.add(SystemContactRow(

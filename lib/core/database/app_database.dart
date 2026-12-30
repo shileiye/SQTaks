@@ -16,7 +16,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
   Database? _db;
 
-  static const int schemaVersion = 12;
+  static const int schemaVersion = 13;
 
   /// 内置日历清单（首装仅保留必要结构；ID 被代码兜底引用，不可更改）。
   static const List<Map<String, Object?>> builtinCalendars = [
@@ -246,8 +246,26 @@ class AppDatabase {
             }
           }
         }
+        if (oldV < 13) {
+          // v0.3.4：移除遗留的「本地通讯录」「系统通讯录」占位通讯录；
+          // 真实落点为 CardDAV 远程通讯录与按系统账号分建的 sysacc_* 缓存通讯录。
+          await _migrateV13RemoveLegacyBooks(db);
+        }
       },
     );
+  }
+
+  /// v0.3.4：移除历史内置占位通讯录（local_default / system_default）及其联系人归属，
+  /// 不删除任何联系人正文；联系人仍可由 CardDAV / sysacc_* / 用户自建本地清单归属。
+  static Future<void> _migrateV13RemoveLegacyBooks(Database db) async {
+    final legacy = [AddressBook.localDefaultId, AddressBook.systemDefaultId];
+    await db.transaction((txn) async {
+      for (final id in legacy) {
+        await txn.delete('contact_books', where: 'book_id = ?', whereArgs: [id]);
+        await txn.delete('contact_sync_state', where: 'book_id = ?', whereArgs: [id]);
+        await txn.delete('address_books', where: 'id = ?', whereArgs: [id]);
+      }
+    });
   }
 
   static Future<void> _createAddressBookTables(Database db) async {
@@ -528,25 +546,8 @@ class AppDatabase {
     for (final e in settings.entries) {
       await db.insert('settings', {'key': e.key, 'value': e.value});
     }
-    // 默认通讯录（本地 / 系统）：联系人可归属多个通讯录
-    await db.insert('address_books', {
-      'id': AddressBook.localDefaultId,
-      'name': '本地通讯录',
-      'alias': null,
-      'color_hex': '#2563EB',
-      'kind': 'local',
-      'enabled': 1,
-      'created_at': now,
-    }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    await db.insert('address_books', {
-      'id': AddressBook.systemDefaultId,
-      'name': '系统通讯录',
-      'alias': null,
-      'color_hex': '#16806A',
-      'kind': 'system',
-      'enabled': 1,
-      'created_at': now,
-    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    // v0.3.4：不再创建「本地通讯录」「系统通讯录」占位通讯录；
+    // 通讯录清单由 CardDAV 远程通讯录、sysacc_* 系统分账号缓存与用户自建本地清单组成。
   }
 
   /// v6 → v7：清理旧版本默认写入的演示数据（仅删可确认属于演示的记录，绝不动用户数据）。
@@ -851,6 +852,18 @@ class AppDatabase {
     return db.query('sync_state', where: 'account_id = ?', whereArgs: [accountId]);
   }
 
+  /// v0.3.4：全部同步状态（缓存对账与无效缓存清理用）。
+  Future<List<Map<String, Object?>>> getAllSyncStates() async {
+    final db = await database;
+    return db.query('sync_state');
+  }
+
+  /// v0.3.4：全部联系人同步状态（缓存对账与无效缓存清理用）。
+  Future<List<Map<String, Object?>>> getAllContactSyncStates() async {
+    final db = await database;
+    return db.query('contact_sync_state');
+  }
+
   Future<void> upsertSyncState(Map<String, Object?> state) async {
     final db = await database;
     await db.insert('sync_state', state, conflictAlgorithm: ConflictAlgorithm.replace);
@@ -1008,7 +1021,7 @@ class AppDatabase {
     await updateAddressBookFields(id, {'enabled': enabled ? 1 : 0});
   }
 
-  /// 重命名本地通讯录（直接修改其名称；默认通讯录允许改名但不允许删除）。
+  /// 重命名本地通讯录（直接修改其名称）。
   Future<bool> renameLocalAddressBook(String id, String name) async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return false;
@@ -1036,27 +1049,14 @@ class AppDatabase {
     });
   }
 
-  /// 删除本地通讯录：仅解除归属、不删除联系人；失去全部归属的联系人自动回落到本地默认通讯录。
-  /// 默认通讯录、系统通讯录与远程通讯录不可在此删除。
+  /// 删除本地通讯录：仅解除归属、不删除联系人；不再回落到任何占位通讯录。
+  /// 系统缓存与远程通讯录不可在此删除。
   Future<bool> deleteAddressBook(String id) async {
     final db = await database;
-    if (id == AddressBook.localDefaultId || id == AddressBook.systemDefaultId) return false;
     final book = await getAddressBook(id);
     if (book == null || book['kind'] != 'local') return false;
     await db.transaction((txn) async {
-      final members = await txn.query('contact_books',
-          columns: ['contact_uid'], where: 'book_id = ?', whereArgs: [id]);
       await txn.delete('contact_books', where: 'book_id = ?', whereArgs: [id]);
-      for (final m in members) {
-        final uid = m['contact_uid'] as String;
-        final rest = await txn.query('contact_books',
-            columns: ['book_id'], where: 'contact_uid = ?', whereArgs: [uid]);
-        if (rest.isEmpty) {
-          await txn.insert('contact_books',
-              {'contact_uid': uid, 'book_id': AddressBook.localDefaultId},
-              conflictAlgorithm: ConflictAlgorithm.ignore);
-        }
-      }
       await txn.delete('contact_sync_state', where: 'book_id = ?', whereArgs: [id]);
       await txn.delete('address_books', where: 'id = ?', whereArgs: [id]);
     });

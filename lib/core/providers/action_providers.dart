@@ -4,13 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../database/app_database.dart';
-import '../models/address_book.dart';
 import '../models/contact.dart';
 import '../models/schedule_item.dart';
 import '../notifications/notification_service.dart';
 import '../platform/system_account.dart';
 import '../sync/contact_schedule_sync.dart';
-import '../sync/sync_targets.dart';
 import '../sync/system_account_sync.dart';
 import '../sync/system_contact_cache.dart';
 import 'data_providers.dart';
@@ -359,9 +357,7 @@ class ContactActions {
           ? <String>{}
           : (await AppDatabase.instance.getContactBookIds(uid)).toSet();
       if (bookIds == null) {
-        // 新建联系人默认归属「本地通讯录」，可再同步到其它本地/远程通讯录
-        await AppDatabase.instance.addContactToBook(uid, AddressBook.localDefaultId);
-        membershipsChanged = true;
+        // v0.3.4：不再归属遗留的「本地通讯录」占位项；无勾选时不建立假归属
       } else {
         final books = await AppDatabase.instance.getAddressBooks();
         final target = <String>{};
@@ -378,13 +374,7 @@ class ContactActions {
             target.add(id);
           }
         }
-        if (target.isEmpty) {
-          // v0.3.0：未勾选任何远程通讯录时，Android 系统账号作为落点；无系统通道时回落到本地通讯录
-          final accounts = await AppDatabase.instance.getSyncAccounts();
-          target.add(SyncTargets.systemContactsAvailable(accounts)
-              ? AddressBook.systemDefaultId
-              : AddressBook.localDefaultId);
-        }
+        // v0.3.4：不再自动回落到遗留的「本地通讯录」「系统通讯录」占位项
         final removed = current.difference(target);
         final added = target.difference(current);
         if (removed.isNotEmpty || added.isNotEmpty) {

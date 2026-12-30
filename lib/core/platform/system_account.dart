@@ -50,6 +50,9 @@ class SystemAccountStatus {
   /// 为 false 时「神奇通讯录」不会出现在系统通讯录的「分账号显示」列表。旧版原生未上报时按 true 处理。
   final bool contactsSettingsVisible;
 
+  /// v0.3.4：是否已为「神奇通讯录」建立可见默认分组（MIUI 分账号显示还依赖 IN_VISIBLE_GROUP）。
+  final bool contactsGroupVisible;
+
   const SystemAccountStatus({
     this.supported = false,
     this.accountExists = false,
@@ -69,6 +72,7 @@ class SystemAccountStatus {
     this.contactsAccountName = kContactsAccountName,
     this.contactsPermission = true,
     this.contactsSettingsVisible = true,
+    this.contactsGroupVisible = true,
   });
 
   factory SystemAccountStatus.fromMap(Map<Object?, Object?> m) => SystemAccountStatus(
@@ -91,6 +95,7 @@ class SystemAccountStatus {
         contactsAccountName: m['contactsAccountName']?.toString() ?? kContactsAccountName,
         contactsPermission: m['contactsPermission'] != false,
         contactsSettingsVisible: m['contactsSettingsVisible'] != false,
+        contactsGroupVisible: m['contactsGroupVisible'] != false,
       );
 }
 

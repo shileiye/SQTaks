@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/navigation/navigation_provider.dart';
 import 'core/platform/desktop_shell_service.dart';
 import 'core/providers/app_providers.dart';
+import 'core/sync/cache_reconcile.dart';
 import 'core/theme/app_theme.dart';
 import 'core/update/update_controller.dart';
 import 'features/console/cache_browse_view.dart';
@@ -68,7 +69,11 @@ class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserv
       );
       unawaited(ref.read(autoSyncSchedulerProvider).start());
       ref.read(updateControllerProvider.notifier).scheduleAutoCheck();
-      unawaited(ref.read(syncControllerProvider.notifier).startSystemAccountWatch());
+      unawaited(ref.read(syncControllerProvider.notifier).startSystemAccountWatch().then((_) async {
+        // v0.3.4：启动后对账缓存，清理无系统权限/无远程账户支撑的历史脏数据
+        final r = await ref.read(cacheReconcileProvider).reconcile();
+        if (r.hasChanges) ref.read(syncRevisionProvider.notifier).state++;
+      }).catchError((_) {}));
     });
   }
 

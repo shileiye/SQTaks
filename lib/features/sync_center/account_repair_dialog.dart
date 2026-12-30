@@ -134,10 +134,10 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
       ),
       (
         '分账号显示',
-        (st?.contactsSettingsVisible ?? false)
-            ? '已开启 · 神奇通讯录可见'
-            : '未写入显示设置 · 点击「立即修复账号」',
-        st?.contactsSettingsVisible ?? false,
+        (st?.contactsSettingsVisible ?? false) && (st?.contactsGroupVisible ?? false)
+            ? '已开启 · 神奇通讯录可见（含可见分组）'
+            : '未写入显示设置/可见分组 · 点击「立即修复账号」',
+        (st?.contactsSettingsVisible ?? false) && (st?.contactsGroupVisible ?? false),
       ),
       (
         '系统日历',
@@ -206,7 +206,7 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
             for (final s in const [
               ('1', '以字符串资源注册「神奇日程」（日历）与「神奇通讯录」（联系人）账号名称与图标'),
               ('2', '校验并修复系统日历「神奇日程」名称、可见性与同步开关'),
-              ('3', '写入「神奇通讯录」通讯录显示设置（分账号显示可见）并重新下发自动同步与周期'),
+              ('3', '写入「神奇通讯录」显示设置（UNGROUPED_VISIBLE / 取消隐藏）与可见默认分组，下发自动同步与周期'),
               ('4', '若仍受系统限制，前往自启动 / 后台运行 / 省电白名单'),
             ])
               Padding(

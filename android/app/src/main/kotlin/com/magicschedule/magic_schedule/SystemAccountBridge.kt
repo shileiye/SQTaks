@@ -129,6 +129,8 @@ object SystemAccountBridge {
         // v0.3.2：通讯录账号的 Settings 行是否已写入并可见（分账号显示依赖它）
         val settingsVisible = contactsAccount != null && contactsPermission &&
             contactsSettingsVisible(ctx, contactsAccount)
+        val groupVisible = contactsAccount != null && contactsPermission &&
+            contactsVisibleGroupExists(ctx, contactsAccount)
         val calendarSyncable = account != null && ContentResolver.getIsSyncable(account, CalendarContract.AUTHORITY) > 0
         val autoSync = (contactsAccount != null && ContentResolver.getSyncAutomatically(contactsAccount, ContactsContract.AUTHORITY)) ||
             (account != null && ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
@@ -141,6 +143,7 @@ object SystemAccountBridge {
             "contactsAccountName" to (contactsAccount?.name ?: CONTACTS_ACCOUNT_NAME),
             "contactsPermission" to contactsPermission,
             "contactsSettingsVisible" to settingsVisible,
+            "contactsGroupVisible" to groupVisible,
             "calendarId" to calId,
             "calendarDisplayName" to calDisplayName,
             "contactsCount" to contactsCount,
@@ -480,46 +483,248 @@ object SystemAccountBridge {
             .appendQueryParameter(ContactsContract.Settings.ACCOUNT_TYPE, account.type)
             .build()
 
+    /** v0.3.4：联系人分组 URI（SyncAdapter 身份写 Groups，避免被标记 DIRTY）。 */
+    private fun contactsGroupsSyncUri(account: Account): Uri =
+        ContactsContract.Groups.CONTENT_URI.buildUpon()
+            .appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true")
+            .appendQueryParameter(ContactsContract.Settings.ACCOUNT_NAME, account.name)
+            .appendQueryParameter(ContactsContract.Settings.ACCOUNT_TYPE, account.type)
+            .build()
+
     /**
-     * v0.3.2：写入本账号的 ContactsContract.Settings 行（UNGROUPED_VISIBLE=1、SHOULD_SYNC=1）。
-     * Android/MIUI 通讯录的「分账号显示」只列出可见的通讯录账号；第三方账号默认
-     * UNGROUPED_VISIBLE=0，且没有分组的联系人会被隐藏，导致「神奇通讯录」既不出现在
-     * 分账号显示列表，其联系人也不可见。先 update 再 insert（Settings 行可能已被 provider 自动创建）。
+     * v0.3.4：为「神奇通讯录」建立可见默认分组，并把该账号下所有 raw contact 加入该分组。
+     * MIUI 联系人「分账号显示」以可见联系人（Contacts.IN_VISIBLE_GROUP=1）统计账号来源；
+     * 仅设置 Settings.UNGROUPED_VISIBLE 在部分 HyperOS/MIUI 版本上仍不足以让账号进入列表，
+     * 需要一个 GROUP_VISIBLE=1 的默认分组及 GroupMembership 行。
+     */
+    private fun ensureContactsVisibleGroup(ctx: Context, account: Account): Long? {
+        val resolver = ctx.contentResolver
+        val uri = contactsGroupsSyncUri(account)
+        val title = CONTACTS_ACCOUNT_NAME
+        val systemId = "sqtaks_contacts_visible_group"
+        var groupId: Long? = null
+        try {
+            resolver.query(
+                uri,
+                arrayOf(ContactsContract.Groups._ID, ContactsContract.Groups.GROUP_VISIBLE, ContactsContract.Groups.SHOULD_SYNC),
+                "${ContactsContract.Groups.DELETED} = 0 AND ${ContactsContract.Groups.TITLE} = ?",
+                arrayOf(title), null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    if (groupId == null) groupId = id
+                    if ((c.isNull(1) || c.getInt(1) == 0) || (c.isNull(2) || c.getInt(2) == 0)) {
+                        val cv = ContentValues().apply {
+                            put(ContactsContract.Groups.GROUP_VISIBLE, 1)
+                            put(ContactsContract.Groups.SHOULD_SYNC, 1)
+                        }
+                        try {
+                            resolver.update(ContentUris.withAppendedId(uri, id), cv, null, null)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        if (groupId == null) {
+            try {
+                val cv = ContentValues().apply {
+                    put(ContactsContract.Settings.ACCOUNT_NAME, account.name)
+                    put(ContactsContract.Settings.ACCOUNT_TYPE, account.type)
+                    put(ContactsContract.Groups.TITLE, title)
+                    put(ContactsContract.Groups.GROUP_VISIBLE, 1)
+                    put(ContactsContract.Groups.SHOULD_SYNC, 1)
+                    put(ContactsContract.Groups.SYSTEM_ID, systemId)
+                }
+                val inserted = resolver.insert(uri, cv)
+                if (inserted != null) groupId = ContentUris.parseId(inserted)
+            } catch (_: Throwable) {
+            }
+        }
+        val gid = groupId ?: return null
+        // 补齐本账号已存在 raw contact 的 GroupMembership（升级用户无需重新同步即可显示）
+        val dataUri = dataSyncUri(account)
+        val membership = ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE
+        val existing = HashSet<Long>()
+        try {
+            resolver.query(
+                dataUri,
+                arrayOf(ContactsContract.Data.RAW_CONTACT_ID),
+                "${ContactsContract.Data.MIMETYPE} = ? AND ${ContactsContract.Data.DATA1} = ?",
+                arrayOf(membership, gid.toString()), null
+            )?.use { c ->
+                while (c.moveToNext()) existing.add(c.getLong(0))
+            }
+        } catch (_: Throwable) {
+            return gid
+        }
+        try {
+            resolver.query(
+                rawContactsSyncUri(account),
+                arrayOf(RawContacts._ID),
+                "${RawContacts.DELETED} = 0", null, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val rawId = c.getLong(0)
+                    if (existing.contains(rawId)) continue
+                    val cv = ContentValues().apply {
+                        put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                        put(ContactsContract.Data.MIMETYPE, membership)
+                        put(ContactsContract.Data.DATA1, gid.toString())
+                    }
+                    try {
+                        resolver.insert(dataUri, cv)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return gid
+    }
+
+    /** v0.3.4：Android 16+（API 37）账号属性：声明云端来源与双向同步，部分 ROM 据此枚举联系人账号。
+     * 该 API 高于部分 compileSdk，使用纯反射避免编译期依赖。 */
+    private fun applyContactsAccountAttributes(ctx: Context, account: Account) {
+        if (android.os.Build.VERSION.SDK_INT < 37) return
+        try {
+            val resolver = ctx.contentResolver
+            val attrs = Class.forName("android.provider.ContactsContract\$Settings\$AccountAttributes")
+            val cloud = attrs.getField("ATTRIBUTE_DATA_ORIGIN_CLOUD").getLong(null)
+            val down = attrs.getField("ATTRIBUTE_SYNC_MODE_DOWN_SYNC").getLong(null)
+            val up = attrs.getField("ATTRIBUTE_SYNC_MODE_UP_SYNC").getLong(null)
+            val settings = Class.forName("android.provider.ContactsContract\$Settings")
+            val method = settings.getMethod(
+                "setAccountAttributes",
+                ContentResolver::class.java,
+                Account::class.java,
+                String::class.java,
+                java.lang.Long.TYPE
+            )
+            method.invoke(null, resolver, account, null, cloud or down or up)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * v0.3.2/v0.3.4：写入本账号的 ContactsContract.Settings 行
+     * （UNGROUPED_VISIBLE=1、SHOULD_SYNC=1、ACCOUNT_HIDDEN=0）+ 可见分组 + 云端账号属性。
+     * Android/MIUI 通讯录的「分账号显示」只列出可见且可同步的通讯录账号；第三方账号默认
+     * UNGROUPED_VISIBLE=0，且部分 ROM 默认隐藏无可见分组的账号。多重策略保证账号可见。
      */
     private fun ensureContactsSettings(ctx: Context, account: Account): Boolean {
         if (!hasContactsPermission(ctx)) return false
+        markSelfWrite()
         val resolver = ctx.contentResolver
         val uri = contactsSettingsUri(account)
         val cv = ContentValues().apply {
             put(ContactsContract.Settings.UNGROUPED_VISIBLE, 1)
             put(ContactsContract.Settings.SHOULD_SYNC, 1)
+            // 部分 Android / HyperOS 的隐藏列；不支持该列时 ROM 会忽略或抛异常，单独保护
+            put("account_hidden", 0)
         }
+        var changed = false
         try {
-            if (resolver.update(uri, cv, null, null) > 0) return true
+            if (resolver.update(uri, cv, null, null) > 0) changed = true
         } catch (_: Throwable) {
+            // 老版本不认识 account_hidden 列：去掉该列重试 update
+            val cv2 = ContentValues().apply {
+                put(ContactsContract.Settings.UNGROUPED_VISIBLE, 1)
+                put(ContactsContract.Settings.SHOULD_SYNC, 1)
+            }
+            try {
+                if (resolver.update(uri, cv2, null, null) > 0) changed = true
+            } catch (_: Throwable) {
+            }
         }
-        return try {
-            cv.put(ContactsContract.Settings.ACCOUNT_NAME, account.name)
-            cv.put(ContactsContract.Settings.ACCOUNT_TYPE, account.type)
-            resolver.insert(uri, cv)
-            true
-        } catch (_: Throwable) {
-            false
+        if (!contactsSettingsVisible(ctx, account)) {
+            val insertValues = ContentValues().apply {
+                put(ContactsContract.Settings.ACCOUNT_NAME, account.name)
+                put(ContactsContract.Settings.ACCOUNT_TYPE, account.type)
+                put(ContactsContract.Settings.UNGROUPED_VISIBLE, 1)
+                put(ContactsContract.Settings.SHOULD_SYNC, 1)
+                put("account_hidden", 0)
+            }
+            try {
+                if (resolver.insert(uri, insertValues) != null) changed = true
+            } catch (_: Throwable) {
+                // 部分 ROM 不接受 SyncAdapter 参数的 Settings insert：退回普通 URI
+                val plain = ContentValues().apply {
+                    put(ContactsContract.Settings.ACCOUNT_NAME, account.name)
+                    put(ContactsContract.Settings.ACCOUNT_TYPE, account.type)
+                    put(ContactsContract.Settings.UNGROUPED_VISIBLE, 1)
+                    put(ContactsContract.Settings.SHOULD_SYNC, 1)
+                }
+                try {
+                    if (resolver.insert(ContactsContract.Settings.CONTENT_URI, plain) != null) changed = true
+                } catch (_: Throwable) {
+                }
+            }
         }
+        ensureContactsVisibleGroup(ctx, account)
+        applyContactsAccountAttributes(ctx, account)
+        if (changed) {
+            try {
+                ContentResolver.requestSync(account, ContactsContract.AUTHORITY, Bundle())
+            } catch (_: Throwable) {
+            }
+        }
+        return contactsSettingsVisible(ctx, account)
     }
 
     private fun contactsSettingsVisible(ctx: Context, account: Account): Boolean {
+        val projection = arrayOf(
+            ContactsContract.Settings.UNGROUPED_VISIBLE,
+            ContactsContract.Settings.SHOULD_SYNC,
+            "account_hidden"
+        )
+        val withHidden: Boolean? = try {
+            ctx.contentResolver.query(
+                contactsSettingsUri(account), projection, null, null, null
+            )?.use { c ->
+                if (!c.moveToFirst()) {
+                    false
+                } else {
+                    val ungrouped = if (c.isNull(0)) 0 else c.getInt(0)
+                    val shouldSync = if (c.isNull(1)) 1 else c.getInt(1)
+                    val hidden = if (c.columnCount > 2 && !c.isNull(2)) c.getInt(2) else 0
+                    ungrouped != 0 && shouldSync != 0 && hidden == 0
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        if (withHidden != null) return withHidden
+        // 老版本 ROM 无 account_hidden 列：退回公开列查询
         return try {
             ctx.contentResolver.query(
                 contactsSettingsUri(account),
                 arrayOf(ContactsContract.Settings.UNGROUPED_VISIBLE, ContactsContract.Settings.SHOULD_SYNC),
                 null, null, null
             )?.use { c ->
-                if (!c.moveToFirst()) return false
-                val ungrouped = if (c.isNull(0)) 0 else c.getInt(0)
-                val shouldSync = if (c.isNull(1)) 1 else c.getInt(1)
-                ungrouped != 0 && shouldSync != 0
+                if (!c.moveToFirst()) {
+                    false
+                } else {
+                    val ungrouped = if (c.isNull(0)) 0 else c.getInt(0)
+                    val shouldSync = if (c.isNull(1)) 1 else c.getInt(1)
+                    ungrouped != 0 && shouldSync != 0
+                }
             } ?: false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** v0.3.4：诊断「神奇通讯录」是否已建立可见分组（MIUI 分账号显示依赖 Contacts.IN_VISIBLE_GROUP）。 */
+    private fun contactsVisibleGroupExists(ctx: Context, account: Account): Boolean {
+        return try {
+            ctx.contentResolver.query(
+                contactsGroupsSyncUri(account),
+                arrayOf(ContactsContract.Groups._ID),
+                "${ContactsContract.Groups.DELETED} = 0 AND ${ContactsContract.Groups.GROUP_VISIBLE} = 1",
+                null, null
+            )?.use { c -> c.moveToFirst() } ?: false
         } catch (_: Throwable) {
             false
         }

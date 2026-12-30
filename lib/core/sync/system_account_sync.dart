@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import '../database/app_database.dart';
-import '../models/address_book.dart';
 import '../models/contact.dart';
 import '../models/schedule_item.dart';
 import '../platform/system_account.dart';
@@ -166,8 +165,9 @@ class SystemAccountSyncService {
     // v0.3.1：联系人账号「神奇通讯录」本次是否缺失——缺失意味着系统侧镜像为空（新建/被清理），
     // 不能当作「用户在系统侧删除了联系人」而传播删除。
     final contactsAccountMissing = !st.contactsAccountExists;
-    // v0.3.2：联系人账号存在但显示设置缺失（系统通讯录「分账号显示」看不到「神奇通讯录」）时同样自愈
-    final contactsSettingsMissing = st.contactsPermission && !st.contactsSettingsVisible;
+    // v0.3.2/v0.3.4：联系人账号存在但显示设置或可见分组缺失（MIUI「分账号显示」看不到「神奇通讯录」）时同样自愈
+    final contactsSettingsMissing = st.contactsPermission &&
+        (!st.contactsSettingsVisible || !st.contactsGroupVisible);
     if (!st.accountExists || contactsAccountMissing || contactsSettingsMissing) {
       try {
         await bridge.ensureAccount(accountName: kSystemAccountName);
@@ -384,7 +384,7 @@ class SystemAccountSyncService {
         await db.saveContact(created, bumpVersion: false);
         await db.updateContactNativeMeta(created.uid,
             nativeId: n.providerId, nativeSyncHash: nativeHash);
-        await db.addContactToBook(created.uid, AddressBook.systemDefaultId);
+        // v0.3.4：不再归属遗留的「系统通讯录」占位项
         // v0.3.1：系统通讯录「神奇通讯录」中新建的联系人 → 落到默认写入的远程 CardDAV 通讯录，
         // 由 SyncEngine 推送到远端；无可用远程通讯录时仅保留系统与缓存。
         final targetBook = await _defaultRemoteContactBookId();
@@ -448,7 +448,6 @@ class SystemAccountSyncService {
         await db.saveContact(merged);
         await db.updateContactNativeMeta(local.uid,
             nativeId: n.providerId, nativeSyncHash: nativeHash);
-        await db.addContactToBook(local.uid, AddressBook.systemDefaultId);
         updated++;
       }
       // 否则保持本地内容：在随后的推送阶段覆盖回系统账号
@@ -494,9 +493,6 @@ class SystemAccountSyncService {
           nativeSyncHash: hash,
         );
         pushed++;
-      }
-      if (!c.bookIds.contains(AddressBook.systemDefaultId)) {
-        await db.addContactToBook(c.uid, AddressBook.systemDefaultId);
       }
     }
     await bridge.ackContacts();

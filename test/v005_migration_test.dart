@@ -115,18 +115,19 @@ void main() {
     await old.close();
   });
 
-  test('v4 数据库升级到 v5：别名列、默认通讯录、历史归属与同步状态迁移', () async {
+  test('v4 数据库升级到 v13：别名列、历史归属与同步状态迁移并移除遗留占位通讯录', () async {
     final db = AppDatabase.instance;
-    await db.database; // 触发 onUpgrade(4 -> 5)
+    await db.database; // 触发 onUpgrade(4 -> 13)
 
-    // 1) 默认通讯录已建立，历史联系人绑定本地通讯录
+    // 1) v0.3.4 移除遗留的「本地通讯录」「系统通讯录」占位项，但联系人正文保留
     final books = await db.getAddressBooks();
-    expect(books.any((b) => b['id'] == AddressBook.localDefaultId), isTrue);
-    expect(books.any((b) => b['id'] == AddressBook.systemDefaultId), isTrue);
+    expect(books.any((b) => b['id'] == AddressBook.localDefaultId), isFalse);
+    expect(books.any((b) => b['id'] == AddressBook.systemDefaultId), isFalse);
     final local = await db.getContactByUid('local_contact');
-    expect(local!.bookIds, contains(AddressBook.localDefaultId));
+    expect(local, isNotNull);
+    expect(local!.bookIds.contains(AddressBook.localDefaultId), isFalse);
     final synced = await db.getContactByUid('synced_contact');
-    expect(synced!.bookIds, contains(AddressBook.localDefaultId));
+    expect(synced, isNotNull);
 
     // 2) CardDAV 账户历史通讯录与归属、同步状态迁移到 book_id 维度
     final remote = books.firstWhere((b) => b['kind'] == 'carddav');
@@ -134,7 +135,7 @@ void main() {
         'acc_card', 'https://nas.example.com/carddav/u/addrA/');
     expect(remote['id'], expectedBookId);
     expect(remote['url'], 'https://nas.example.com/carddav/u/addrA/');
-    expect(synced.bookIds, contains(expectedBookId));
+    expect(synced!.bookIds, contains(expectedBookId));
     final state = await db.getContactSyncState('acc_card', expectedBookId, 'synced_contact');
     expect(state, isNotNull);
     expect(state!['remote_etag'], '"e1"');

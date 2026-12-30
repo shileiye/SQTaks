@@ -330,7 +330,7 @@ void main() {
     final r = await service.sync(contacts: true, calendar: false, importOther: false);
     expect(r.contactsPulled, 1);
     final created = (await db.getContacts()).firstWhere((c) => c.displayName == '系统新建联系人');
-    expect(created.bookIds.contains(AddressBook.systemDefaultId), isTrue);
+    expect(created.bookIds.contains(AddressBook.systemDefaultId), isFalse); // v0.3.4：移除占位通讯录
     expect(created.bookIds.contains('bookB'), isTrue);
     expect(created.bookIds.contains('bookA'), isFalse);
 

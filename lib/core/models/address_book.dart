@@ -1,4 +1,4 @@
-/// 通讯录（地址簿）模型：本地默认通讯录、系统通讯录、CardDAV 远程通讯录统一建模。
+/// 通讯录（地址簿）模型：用户自建本地清单、系统分账号缓存通讯录、CardDAV 远程通讯录统一建模。
 /// 远程日程清单（CalDAV 集合）与通讯录均支持本地别名（alias），展示时别名优先。
 class AddressBook {
   final String id;
@@ -27,6 +27,7 @@ class AddressBook {
     this.createdAt = 0,
   });
 
+  /// v0.3.4 起已移除的历史占位通讯录 ID（仅用于迁移与测试断言其不存在）。
   static const localDefaultId = 'local_default';
   static const systemDefaultId = 'system_default';
 
