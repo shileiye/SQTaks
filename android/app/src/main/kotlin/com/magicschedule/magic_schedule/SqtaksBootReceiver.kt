@@ -14,7 +14,8 @@ class SqtaksBootReceiver : BroadcastReceiver() {
         ) return
         try {
             SystemAccountBridge.appContext = context.applicationContext
-            if (SystemAccountBridge.findAccount(context) != null &&
+            if ((SystemAccountBridge.findAccount(context) != null ||
+                    SystemAccountBridge.findContactsAccount(context) != null) &&
                 SqtaksResidentService.isEnabled(context)
             ) {
                 SqtaksResidentService.start(context)

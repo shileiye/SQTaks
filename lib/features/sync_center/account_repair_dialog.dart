@@ -98,7 +98,19 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
     final calName = st?.calendarDisplayName;
     final exists = st?.accountExists ?? false;
     final diagnostics = <(String, String, bool)>[
-      ('账号标签', exists ? (st?.accountName ?? kSystemAccountName) : '未接入', exists),
+      ('日历账号', exists ? (st?.accountName ?? kSystemAccountName) : '未接入', exists),
+      (
+        '通讯录账号',
+        (st?.contactsAccountExists ?? false)
+            ? (st?.contactsAccountName ?? kContactsAccountName)
+            : '未创建',
+        st?.contactsAccountExists ?? false,
+      ),
+      (
+        '通讯录权限',
+        (st?.contactsPermission ?? false) ? '已授权' : '未授权 · 联系人同步已跳过',
+        st?.contactsPermission ?? false,
+      ),
       (
         '系统日历',
         exists
@@ -164,7 +176,7 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: c.text)),
             const SizedBox(height: 8),
             for (final s in const [
-              ('1', '以字符串资源注册账号名称与图标，刷新系统账号列表'),
+              ('1', '以字符串资源注册「神奇日程」（日历）与「神奇通讯录」（联系人）账号名称与图标'),
               ('2', '校验并修复系统日历「神奇日程」名称、可见性与同步开关'),
               ('3', '重新下发同步适配器自动同步与周期，MIUI 账号与同步即可见'),
               ('4', '若仍受系统限制，前往自启动 / 后台运行 / 省电白名单'),

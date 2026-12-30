@@ -93,11 +93,15 @@ class SystemAccountPlugin(
         }
     }
 
+    private fun hasOwnAccount(): Boolean =
+        SystemAccountBridge.findAccount(context) != null ||
+            SystemAccountBridge.findContactsAccount(context) != null
+
     private fun onSystemChanged(area: String) {
         if (SystemAccountBridge.isSuppressed()) return
-        if (SystemAccountBridge.findAccount(context) == null) return
+        if (!hasOwnAccount()) return
         val runnable = Runnable {
-            if (!SystemAccountBridge.isSuppressed() && SystemAccountBridge.findAccount(context) != null) {
+            if (!SystemAccountBridge.isSuppressed() && hasOwnAccount()) {
                 SystemAccountBridge.notifyDart(area)
             }
         }

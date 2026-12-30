@@ -9,6 +9,10 @@ import '../models/contact.dart';
 /// 桌面端（Windows/macOS/Linux）不启用系统账号，仍走 `NativeCalendarBridge` 原生日历桥接。
 const String kSystemAccountName = '神奇日程';
 const String kSystemAccountType = 'com.magicschedule.magic_schedule.account';
+/// v0.3.1：联系人镜像使用独立账号「神奇通讯录」，与日历账号「神奇日程」分离，
+/// 这样 MIUI 通讯录的账号列表会单独展示「神奇通讯录」，日历只展示「神奇日程」。
+const String kContactsAccountName = '神奇通讯录';
+const String kContactsAccountType = 'com.magicschedule.magic_schedule.contacts';
 const String kSystemAccountChannel = 'com.magicschedule/system_account';
 
 /// 只读导入的「系统其他日历」在本应用中的内置日历清单。
@@ -35,6 +39,13 @@ class SystemAccountStatus {
   final bool pendingCalendar;
   final String? lastError;
 
+  /// v0.3.1：「神奇通讯录」联系人账号是否存在（旧版原生未上报时按日历账号推断）。
+  final bool contactsAccountExists;
+  final String contactsAccountName;
+
+  /// v0.3.1：是否已授予读/写通讯录权限；false 时联系人同步必须整体跳过（不得当作系统侧为空）。
+  final bool contactsPermission;
+
   const SystemAccountStatus({
     this.supported = false,
     this.accountExists = false,
@@ -50,6 +61,9 @@ class SystemAccountStatus {
     this.pendingContacts = false,
     this.pendingCalendar = false,
     this.lastError,
+    this.contactsAccountExists = true,
+    this.contactsAccountName = kContactsAccountName,
+    this.contactsPermission = true,
   });
 
   factory SystemAccountStatus.fromMap(Map<Object?, Object?> m) => SystemAccountStatus(
@@ -67,6 +81,10 @@ class SystemAccountStatus {
         pendingContacts: m['pendingContacts'] == true,
         pendingCalendar: m['pendingCalendar'] == true,
         lastError: m['lastError']?.toString(),
+        contactsAccountExists: m['contactsAccountExists'] == true ||
+            (m['contactsAccountExists'] == null && m['accountExists'] == true),
+        contactsAccountName: m['contactsAccountName']?.toString() ?? kContactsAccountName,
+        contactsPermission: m['contactsPermission'] != false,
       );
 }
 
@@ -242,8 +260,10 @@ abstract class SystemAccountBridge {
   /// 返回 uid → 系统联系人 providerId 映射。
   Future<Map<String, String>> pushContacts(List<Map<String, Object?>> contacts);
 
-  /// 读取系统账号下的全部联系人。
-  Future<List<SystemContactRow>> pullContacts();
+  /// 读取「神奇通讯录」账号下的全部联系人。
+  /// v0.3.1：通道不可用/调用失败返回 null（区别于「系统侧确实没有联系人」的空列表），
+  /// 调用方不得把 null 当作系统侧清空而传播删除。
+  Future<List<SystemContactRow>?> pullContacts();
 
   /// 读取系统通讯录中其他账号的联系人（不归属「神奇日程」账号），用于显式一次性导入。
   Future<List<SystemContactRow>> pullOtherContacts();
@@ -354,9 +374,9 @@ class MethodChannelSystemAccountBridge implements SystemAccountBridge {
   }
 
   @override
-  Future<List<SystemContactRow>> pullContacts() async {
+  Future<List<SystemContactRow>?> pullContacts() async {
     final raw = await _call<List<Object?>>('pullContacts');
-    if (raw == null) return const [];
+    if (raw == null) return null;
     return raw.whereType<Map>().map(SystemContactRow.fromMap).toList();
   }
 

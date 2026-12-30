@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<account-authenticator xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accountType="com.magicschedule.magic_schedule.contacts"
+    android:icon="@mipmap/ic_launcher"
+    android:label="@string/account_label_contacts"
+    android:smallIcon="@drawable/ic_account_small" />

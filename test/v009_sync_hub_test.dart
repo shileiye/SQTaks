@@ -87,7 +87,7 @@ class _LoggingSystemBridge implements SystemAccountBridge {
   }
 
   @override
-  Future<List<SystemContactRow>> pullContacts() async {
+  Future<List<SystemContactRow>?> pullContacts() async {
     log.add('system.pullContacts');
     return systemContacts;
   }

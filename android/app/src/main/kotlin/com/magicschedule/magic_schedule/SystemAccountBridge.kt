@@ -38,6 +38,9 @@ object SystemAccountBridge {
     const val ACCOUNT_TYPE = "com.magicschedule.magic_schedule.account"
     const val DEFAULT_ACCOUNT_NAME = "神奇日程"
     const val CALENDAR_DISPLAY_NAME = "神奇日程"
+    /** v0.3.1：联系人镜像独立账号「神奇通讯录」（与日历账号「神奇日程」分离，MIUI 通讯录账号列表单独展示）。 */
+    const val CONTACTS_ACCOUNT_TYPE = "com.magicschedule.magic_schedule.contacts"
+    const val CONTACTS_ACCOUNT_NAME = "神奇通讯录"
     private const val BACKGROUND_SYNC_WORK = "sqtaks_periodic_sync"
     private const val NATIVE_EVENT_UID_PREFIX = "sysacc_event_"
 
@@ -99,6 +102,10 @@ object SystemAccountBridge {
     fun findAccount(ctx: Context): Account? =
         AccountManager.get(ctx).getAccountsByType(ACCOUNT_TYPE).firstOrNull()
 
+    /** v0.3.1：联系人账号「神奇通讯录」。 */
+    fun findContactsAccount(ctx: Context): Account? =
+        AccountManager.get(ctx).getAccountsByType(CONTACTS_ACCOUNT_TYPE).firstOrNull()
+
     private fun hasContactsPermission(ctx: Context): Boolean =
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_CONTACTS) == PackageManager.PERMISSION_GRANTED
@@ -111,21 +118,25 @@ object SystemAccountBridge {
 
     fun status(ctx: Context): Map<String, Any?> {
         val account = findAccount(ctx)
+        val contactsAccount = findContactsAccount(ctx)
+        val contactsPermission = hasContactsPermission(ctx)
         val calId = if (account != null) findCalendarId(ctx, account) else null
         val calDisplayName = if (calId != null) calendarDisplayName(ctx, calId) else null
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val contactsCount = if (account != null && hasContactsPermission(ctx)) countContacts(ctx, account) else 0
+        val contactsCount = if (contactsAccount != null && contactsPermission) countContacts(ctx, contactsAccount) else 0
         val eventsCount = if (calId != null && hasCalendarPermission(ctx)) countEvents(ctx, calId) else 0
-        val contactsSyncable = account != null && ContentResolver.getIsSyncable(account, ContactsContract.AUTHORITY) > 0
+        val contactsSyncable = contactsAccount != null && ContentResolver.getIsSyncable(contactsAccount, ContactsContract.AUTHORITY) > 0
         val calendarSyncable = account != null && ContentResolver.getIsSyncable(account, CalendarContract.AUTHORITY) > 0
-        val autoSync = account != null &&
-            (ContentResolver.getSyncAutomatically(account, ContactsContract.AUTHORITY) ||
-                ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
+        val autoSync = (contactsAccount != null && ContentResolver.getSyncAutomatically(contactsAccount, ContactsContract.AUTHORITY)) ||
+            (account != null && ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
         return mapOf<String, Any?>(
             "supported" to true,
             "accountExists" to (account != null),
             "accountName" to (account?.name ?: DEFAULT_ACCOUNT_NAME),
             "accountType" to ACCOUNT_TYPE,
+            "contactsAccountExists" to (contactsAccount != null),
+            "contactsAccountName" to (contactsAccount?.name ?: CONTACTS_ACCOUNT_NAME),
+            "contactsPermission" to contactsPermission,
             "calendarId" to calId,
             "calendarDisplayName" to calDisplayName,
             "contactsCount" to contactsCount,
@@ -154,15 +165,37 @@ object SystemAccountBridge {
             }
         }
         val acc = account ?: return status(ctx)
+        // v0.3.1：联系人镜像使用独立账号「神奇通讯录」
+        var contactsAccount = findContactsAccount(ctx)
+        if (contactsAccount == null) {
+            val createdContacts = Account(CONTACTS_ACCOUNT_NAME, CONTACTS_ACCOUNT_TYPE)
+            try {
+                if (am.addAccountExplicitly(createdContacts, null, null)) {
+                    contactsAccount = createdContacts
+                } else {
+                    contactsAccount = findContactsAccount(ctx)
+                }
+            } catch (_: Throwable) {
+                contactsAccount = findContactsAccount(ctx)
+            }
+        }
         try {
-            ContentResolver.setIsSyncable(acc, ContactsContract.AUTHORITY, 1)
             ContentResolver.setIsSyncable(acc, CalendarContract.AUTHORITY, 1)
-            ContentResolver.setSyncAutomatically(acc, ContactsContract.AUTHORITY, true)
             ContentResolver.setSyncAutomatically(acc, CalendarContract.AUTHORITY, true)
+            // v0.3.1：日历账号不再承载联系人同步（联系人已迁到「神奇通讯录」账号）
+            ContentResolver.setIsSyncable(acc, ContactsContract.AUTHORITY, -1)
             val interval = if (periodSeconds > 0L) periodSeconds.coerceAtLeast(900L) else 3600L
-            ContentResolver.addPeriodicSync(acc, ContactsContract.AUTHORITY, Bundle(), interval)
             ContentResolver.addPeriodicSync(acc, CalendarContract.AUTHORITY, Bundle(), interval)
         } catch (_: Throwable) {
+        }
+        if (contactsAccount != null) {
+            try {
+                ContentResolver.setIsSyncable(contactsAccount, ContactsContract.AUTHORITY, 1)
+                ContentResolver.setSyncAutomatically(contactsAccount, ContactsContract.AUTHORITY, true)
+                val interval = if (periodSeconds > 0L) periodSeconds.coerceAtLeast(900L) else 3600L
+                ContentResolver.addPeriodicSync(contactsAccount, ContactsContract.AUTHORITY, Bundle(), interval)
+            } catch (_: Throwable) {
+            }
         }
         if (hasCalendarPermission(ctx)) {
             ensureCalendar(ctx, acc)?.let { repairCalendar(ctx, acc, it) }
@@ -172,11 +205,14 @@ object SystemAccountBridge {
 
     /** v0.0.9：按应用设置重新下发系统账号的周期同步间隔（秒，下限 900 秒由系统约束兜底）。 */
     fun updatePeriodicSync(ctx: Context, minutes: Int) {
-        val account = findAccount(ctx) ?: return
         val seconds = (minutes.coerceAtLeast(15) * 60L).coerceAtLeast(900L)
         try {
-            ContentResolver.addPeriodicSync(account, ContactsContract.AUTHORITY, Bundle(), seconds)
-            ContentResolver.addPeriodicSync(account, CalendarContract.AUTHORITY, Bundle(), seconds)
+            findAccount(ctx)?.let {
+                ContentResolver.addPeriodicSync(it, CalendarContract.AUTHORITY, Bundle(), seconds)
+            }
+            findContactsAccount(ctx)?.let {
+                ContentResolver.addPeriodicSync(it, ContactsContract.AUTHORITY, Bundle(), seconds)
+            }
         } catch (_: Throwable) {
         }
     }
@@ -246,25 +282,32 @@ object SystemAccountBridge {
     }
 
     fun removeAccount(ctx: Context) {
-        val account = findAccount(ctx) ?: return
+        val account = findAccount(ctx)
+        val contactsAccount = findContactsAccount(ctx)
+        if (account == null && contactsAccount == null) return
         markSelfWrite()
         try {
             if (hasContactsPermission(ctx)) {
                 val resolver = ctx.contentResolver
-                resolver.delete(rawContactsSyncUri(account), null, null)
-                // 兜底：逐条删除账号下的 raw contact
-                val ids = ArrayList<Long>()
-                resolver.query(rawContactsSyncUri(account), arrayOf(RawContacts._ID), null, null, null)?.use { c ->
-                    while (c.moveToNext()) ids.add(c.getLong(0))
-                }
-                for (id in ids) {
-                    resolver.delete(ContentUris.withAppendedId(rawContactsSyncUri(account), id), null, null)
+                // v0.3.1：清理联系人账号与旧版日历账号下的联系人镜像
+                for (acc in listOfNotNull(contactsAccount, account)) {
+                    try {
+                        resolver.delete(rawContactsSyncUri(acc), null, null)
+                        val ids = ArrayList<Long>()
+                        resolver.query(rawContactsSyncUri(acc), arrayOf(RawContacts._ID), null, null, null)?.use { c ->
+                            while (c.moveToNext()) ids.add(c.getLong(0))
+                        }
+                        for (id in ids) {
+                            resolver.delete(ContentUris.withAppendedId(rawContactsSyncUri(acc), id), null, null)
+                        }
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         } catch (_: Throwable) {
         }
         try {
-            if (hasCalendarPermission(ctx)) {
+            if (account != null && hasCalendarPermission(ctx)) {
                 val resolver = ctx.contentResolver
                 val calId = findCalendarId(ctx, account)
                 if (calId != null) {
@@ -275,21 +318,21 @@ object SystemAccountBridge {
         } catch (_: Throwable) {
         }
         try {
-            AccountManager.get(ctx).removeAccountExplicitly(account)
+            if (account != null) AccountManager.get(ctx).removeAccountExplicitly(account)
+            if (contactsAccount != null) AccountManager.get(ctx).removeAccountExplicitly(contactsAccount)
         } catch (_: Throwable) {
         }
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
     fun requestSync(ctx: Context) {
-        val account = findAccount(ctx) ?: return
         try {
             val extras = Bundle().apply {
                 putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)
                 putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true)
             }
-            ContentResolver.requestSync(account, ContactsContract.AUTHORITY, extras)
-            ContentResolver.requestSync(account, CalendarContract.AUTHORITY, extras)
+            findContactsAccount(ctx)?.let { ContentResolver.requestSync(it, ContactsContract.AUTHORITY, extras) }
+            findAccount(ctx)?.let { ContentResolver.requestSync(it, CalendarContract.AUTHORITY, extras) }
         } catch (_: Throwable) {
         }
     }
@@ -435,7 +478,7 @@ object SystemAccountBridge {
     }
 
     fun pushContacts(ctx: Context, contacts: List<Map<String, Any?>>): Map<String, String> {
-        val account = findAccount(ctx) ?: return emptyMap()
+        val account = findContactsAccount(ctx) ?: return emptyMap()
         if (!hasContactsPermission(ctx)) return emptyMap()
         markSelfWrite()
         val resolver = ctx.contentResolver
@@ -522,6 +565,35 @@ object SystemAccountBridge {
             if (!wanted.contains(sourceId)) {
                 try {
                     resolver.delete(ContentUris.withAppendedId(rawContactsSyncUri(account), prev.first), null, null)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        // v0.3.1：迁移旧版「神奇日程」账号下的联系人镜像——新账号已写入的联系人，删除其旧 raw contact
+        // （仅当本次确有本地联系人可推送时执行，避免本地为空时误删旧镜像）
+        if (contacts.isNotEmpty() && out.isNotEmpty()) {
+            val legacy = findAccount(ctx)
+            if (legacy != null && legacy.type != account.type) {
+                try {
+                    val legacyUri = rawContactsSyncUri(legacy)
+                    val legacyRows = ArrayList<Pair<Long, String>>()
+                    resolver.query(
+                        legacyUri, arrayOf(RawContacts._ID, RawContacts.SOURCE_ID),
+                        "${RawContacts.DELETED} = 0", null, null
+                    )?.use { c ->
+                        while (c.moveToNext()) {
+                            legacyRows.add(Pair(c.getLong(0), c.getString(1) ?: ""))
+                        }
+                    }
+                    for ((rawId, src) in legacyRows) {
+                        if (src.isEmpty() || out.containsKey(src)) {
+                            try {
+                                resolver.delete(ContentUris.withAppendedId(legacyUri, rawId), null, null)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
                 } catch (_: Throwable) {
                 }
             }
@@ -623,13 +695,15 @@ object SystemAccountBridge {
     fun pullContacts(ctx: Context, excludeOwnAccount: Boolean): List<Map<String, Any?>> {
         val out = ArrayList<Map<String, Any?>>()
         if (!hasContactsPermission(ctx)) return out
-        val account = findAccount(ctx)
+        val account = findContactsAccount(ctx)
+        // v0.3.1：旧版日历账号下的联系人镜像（迁移前）也视为本应用账号联系人，不计入「其他账号联系人」
+        val legacyAccount = findAccount(ctx)
         val ownContactIds = HashSet<Long>()
         val resolver = ctx.contentResolver
-        if (account != null) {
+        for (acc in listOfNotNull(account, legacyAccount)) {
             try {
                 resolver.query(
-                    rawContactsSyncUri(account),
+                    rawContactsSyncUri(acc),
                     arrayOf(RawContacts.CONTACT_ID),
                     "${RawContacts.DELETED} = 0", null, null
                 )?.use { c ->
@@ -883,7 +957,7 @@ object SystemAccountBridge {
     }
 
     fun ackContacts(ctx: Context) {
-        val account = findAccount(ctx) ?: return
+        val account = findContactsAccount(ctx) ?: return
         if (!hasContactsPermission(ctx)) return
         markSelfWrite()
         val resolver = ctx.contentResolver

@@ -4,4 +4,6 @@
     <!-- v0.0.9：账号认证器标签必须引用字符串资源，字面量会导致 AuthenticatorDescription.labelId=0，
          系统「账号与同步」不显示账号、联系人分账号显示为 null（MIUI 复现） -->
     <string name="account_label">神奇日程</string>
+    <!-- v0.3.1：联系人账号「神奇通讯录」标签 -->
+    <string name="account_label_contacts">神奇通讯录</string>
 </resources>

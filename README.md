@@ -1,8 +1,8 @@
-# SQTaks（v0.3.0）
+# SQTaks（v0.3.1）
 
 **系统通讯录 / 日程与远程 DAV 的中介同步工具** — Flutter 构建，支持 Android 与 Windows。
 
-应用本身不提供独立的通讯录与日程业务：远程日程、任务、通讯录经本应用同步到系统，本地 SQLite 仅作为缓存与对账索引；配置完成后即便不打开应用，也能在后台自动监听本地与远端变动并双向同步。v0.3.0 起恢复 V1 的内容管理（通讯录 / 日历 / 日程 / 任务 / 时间线的增删改查）与分类同步开关，但每一次写入都经三方同步总线传播，不引入独立的本地数据。
+应用本身不提供独立的通讯录与日程业务：远程日程、任务、通讯录经本应用同步到系统，本地 SQLite 仅作为缓存与对账索引；配置完成后即便不打开应用，也能在后台自动监听本地与远端变动并双向同步。v0.3.0 起恢复 V1 的内容管理（通讯录 / 日历 / 日程 / 任务 / 时间线的增删改查）与分类同步开关，但每一次写入都经三方同步总线传播，不引入独立的本地数据。v0.3.1 将联系人镜像拆分到独立系统账号「神奇通讯录」（日历仍用「神奇日程」），并修复退出应用后误删远程联系人的问题。
 
 [![Build & Release](https://github.com/shileiye/SQTaks/actions/workflows/release.yml/badge.svg)](https://github.com/shileiye/SQTaks/actions/workflows/release.yml)
 [![Release](https://img.shields.io/github/v/release/shileiye/SQTaks)](https://github.com/shileiye/SQTaks/releases)
@@ -23,16 +23,19 @@
 - **分类同步开关（v0.3.0 恢复）**：远程通讯录与日程/任务分类可逐项启停；停用后清系统镜像、缓存保留且隐藏，不拉取不推送不删除远端；重新启用自动恢复。
 - **远端集合 CRUD 与生日派生（v0.3.0 恢复）**：CalDAV 集合新建 / 改名改色 / 删除；联系人「生日同步到日程」派生到专用分类「生日与纪念日」（需绑定 CalDAV 远程集合）。
 - **无日期任务**：允许保存但仅存缓存并标记未同步，补填日期后自动补推系统与远端。
+- **神奇通讯录账号（v0.3.1）**：Android 系统联系人镜像落在独立账号「神奇通讯录」（日历仍是「神奇日程」）；系统原生通讯录的增 / 改 / 删同步到对应远程联系人，系统新建联系人写入「默认写入通讯录」（通讯录管理里星标指定）。
+- **误删防护（v0.3.1）**：通道失败、权限缺失、账号重建、拉取为空、批量缺失超半数均触发熔断，不传播删除并重建系统镜像；正常单条删除仍三端同步。
+- **远程服务器二维码（v0.3.1）**：远程账户可展示二维码 / 复制加密字符串 / 下载 PNG；添加账户支持导入字符串、Android 扫码、上传二维码图片（沿用 V1 AES-256-GCM 格式）。
 
 ## 界面
 
-- **同步控制台**：同步状态、系统↔缓存↔远端通道、免打开后台开关、分类同步卡片（日程分类 / 任务分类 / 远程通讯录）、同步来源与待裁决入口
+- **同步控制台**：同步状态、系统↔缓存↔远端通道、免打开后台开关、分类同步卡片（日程分类 / 任务分类 / 远程通讯录）、同步来源（远程账户支持二维码）与待裁决入口
 - **内容**（v0.3.0 新增）：联系人 / 日历 / 日程 / 任务 / 时间线五个分段，含新建、编辑、删除、分类与通讯录管理
 - **差异审阅**：逐条比对与裁决、批量应用
 - **缓存检索**：只读查看缓存中的日程、任务与联系人
 - **后台与设置**：同步开关/间隔、桌面托盘与开机启动、差异提醒、主题、在线更新
 
-设计规范：`docs/24-v0.3.0功能恢复设计规范.md`　Ardot 设计稿（v0.2.0 控制台）：https://ardot.tencent.com/file/763385090322270
+设计规范：`docs/24-v0.3.0功能恢复设计规范.md`、`docs/25-v0.3.1-误删修复与神奇通讯录.md`　Ardot 设计稿（v0.2.0 控制台）：https://ardot.tencent.com/file/763385090322270
 
 ## 下载
 
@@ -40,8 +43,8 @@
 
 | 平台 | 产物 | 说明 |
 |---|---|---|
-| Windows x64 | `SQTaks-v0.3.0-windows-x64.zip` | 解压后运行 `SQTaks.exe` |
-| Android | `SQTaks-v0.3.0-android.apk` | 通用 APK，侧载安装 |
+| Windows x64 | `SQTaks-v0.3.1-windows-x64.zip` | 解压后运行 `SQTaks.exe` |
+| Android | `SQTaks-v0.3.1-android.apk` | 通用 APK，侧载安装 |
 
 ## 本地开发
 
@@ -60,7 +63,7 @@ Android 构建需 JDK 17 与 Android SDK；Windows 构建需 Visual Studio C++ �
 
 `.github/workflows/release.yml`：
 
-1. **Analyze & Test**：静态分析与 127 项单元 / Widget / 同步测试
+1. **Analyze & Test**：静态分析与 137 项单元 / Widget / 同步测试
 2. **Build Windows Desktop**：`windows-latest` 上 `flutter build windows --release` 并打包 zip
 3. **Build Android APK**：`ubuntu-latest` + JDK 17 + Android SDK 构建通用 APK
 4. **Publish GitHub Release**：推送 `v*` 标签时自动创建 Release 并附带 Windows / Android 产物与 `SHA256SUMS.txt`
@@ -68,21 +71,21 @@ Android 构建需 JDK 17 与 Android SDK；Windows 构建需 Visual Studio C++ �
 发布新版本：
 
 ```bash
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.3.1
+git push origin v0.3.1
 ```
 
 ## 项目结构
 
 ```
 lib/
-├── core/          # 数据库（缓存/冲突队列）、模型、主题、同步引擎与差异裁决、后台调度、平台桥接、Provider
-├── features/      # console / content（内容页五分段）/ contacts / calendar / calendars / agenda / tasks / timeline / editor / settings
+├── core/          # 数据库（缓存/冲突队列）、模型、主题、同步引擎与差异裁决、后台调度、平台桥接、Provider、二维码工具
+├── features/      # console / content（内容页五分段）/ contacts / calendar / calendars / agenda / tasks / timeline / editor / sync_center（系统账号诊断、服务器二维码）/ settings
 ├── shared/        # 自适应脚手架、通用与状态组件
 └── main.dart      # 常规入口 + --background-sync 无界面入口 + backgroundSyncMain
-android/ ios/ macos/ windows/   # 各端工程与原生桥接（Android SyncAdapter + 常驻服务）
-docs/                           # 历史产品规划、UI 规范与阶段交付记录（24 为 v0.3.0 设计规范）
-test/                           # 127 项单元与 Widget 测试
+android/ ios/ macos/ windows/   # 各端工程与原生桥接（Android SyncAdapter + 常驻服务 + 神奇日程/神奇通讯录账号）
+docs/                           # 历史产品规划、UI 规范与阶段交付记录（24 为 v0.3.0，25 为 v0.3.1）
+test/                           # 137 项单元与 Widget 测试
 sqtaks-020-refactor-decisions.md # v0.2.0 重构决策记录
 ```
 

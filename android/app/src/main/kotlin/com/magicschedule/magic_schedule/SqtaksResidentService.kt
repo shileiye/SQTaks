@@ -129,12 +129,16 @@ class SqtaksResidentService : Service() {
         }
     }
 
+    private fun hasOwnAccount(): Boolean =
+        SystemAccountBridge.findAccount(applicationContext) != null ||
+            SystemAccountBridge.findContactsAccount(applicationContext) != null
+
     private fun onLocalChanged(area: String) {
         if (SystemAccountBridge.isSuppressed()) return
-        if (SystemAccountBridge.findAccount(applicationContext) == null) return
+        if (!hasOwnAccount()) return
         val task = Runnable {
             if (SystemAccountBridge.isSuppressed()) return@Runnable
-            if (SystemAccountBridge.findAccount(applicationContext) == null) return@Runnable
+            if (!hasOwnAccount()) return@Runnable
             SystemAccountBridge.recordPending(area)
             SystemAccountBridge.requestSync(applicationContext)
         }

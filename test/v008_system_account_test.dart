@@ -97,7 +97,7 @@ class FakeSystemAccountBridge implements SystemAccountBridge {
   }
 
   @override
-  Future<List<SystemContactRow>> pullContacts() async => systemContacts;
+  Future<List<SystemContactRow>?> pullContacts() async => systemContacts;
 
   @override
   Future<List<SystemContactRow>> pullOtherContacts() async => otherContacts;

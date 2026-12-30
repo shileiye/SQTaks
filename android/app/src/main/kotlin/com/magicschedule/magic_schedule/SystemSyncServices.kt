@@ -131,8 +131,11 @@ open class SystemAreaSyncAdapter(
     ) {
         val app = getContext().applicationContext
         SystemAccountBridge.appContext = app
-        // 只处理本应用注册的账号；其它触发忽略
-        if (account != null && account.type != SystemAccountBridge.ACCOUNT_TYPE) return
+        // 只处理本应用注册的账号（日历账号「神奇日程」或联系人账号「神奇通讯录」）；其它触发忽略
+        if (account != null &&
+            account.type != SystemAccountBridge.ACCOUNT_TYPE &&
+            account.type != SystemAccountBridge.CONTACTS_ACCOUNT_TYPE
+        ) return
         try {
             Log.i("SqtaksSync", "SyncAdapter onPerformSync area=$area authority=$authority")
             // 本应用自身写入触发的 SyncAdapter 回调不再通知 Dart / 重复拉起无界面引擎，

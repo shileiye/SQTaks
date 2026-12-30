@@ -13,6 +13,7 @@ import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/adaptive_scaffold.dart';
 import '../../shared/widgets/sync_status.dart';
 import '../sync_center/account_repair_dialog.dart';
+import '../sync_center/sync_source_qr.dart';
 import '../calendars/calendar_lists_dialog.dart';
 import '../contacts/address_books_dialog.dart';
 import 'remote_account_dialog.dart';
@@ -320,9 +321,9 @@ class _SystemAccountTile extends ConsumerWidget {
           Icon(Icons.phone_android, size: 18, color: c.primary),
           const SizedBox(width: 10),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('系统账号 · 神奇日程',
+            Text('系统账号 · 神奇日程（日历）/ 神奇通讯录（联系人）',
                 style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text)),
-            Text(nativeAcc == null ? '未启用，点击启用后自动同步系统通讯录/日历/任务' : '已启用 · 本地监听 + 周期兜底',
+            Text(nativeAcc == null ? '未启用，点击启用后自动同步系统通讯录/日历/任务' : '已启用 · 联系人镜像到「神奇通讯录」账号，本地监听 + 周期兜底',
                 style: TextStyle(fontSize: 10, color: c.textSub)),
           ])),
           if (nativeAcc == null)
@@ -393,6 +394,12 @@ class _RemoteAccountTile extends ConsumerWidget {
                 maxLines: 1, overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 10, color: error == null ? c.textSub : c.danger)),
           ])),
+          IconButton(
+            key: Key('remote-qr-${account['id']}'),
+            tooltip: '服务器二维码（另一台设备扫码导入）',
+            icon: Icon(Icons.qr_code_2, size: 18, color: c.textSub),
+            onPressed: () => showSyncSourceQrDialog(context, ref, account),
+          ),
           IconButton(
             tooltip: '同步此账户',
             icon: Icon(Icons.sync, size: 18, color: c.primary),

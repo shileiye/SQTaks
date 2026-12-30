@@ -67,3 +67,17 @@ class SystemAccountAuthenticatorService : Service() {
         return if (intent?.action == AccountManager.ACTION_AUTHENTICATOR_INTENT) binder else null
     }
 }
+
+/**
+ * v0.3.1：「神奇通讯录」联系人账号类型（CONTACTS_ACCOUNT_TYPE）的认证器服务。
+ * 与「神奇日程」账号同用一个桩认证器，仅通过 res/xml/authenticator_contacts.xml 声明独立类型与显示名，
+ * 让 MIUI 通讯录的账号列表里单独出现「神奇通讯录」。
+ */
+class SystemContactsAccountAuthenticatorService : Service() {
+    private val authenticator by lazy { SqtaksAuthenticator(applicationContext) }
+    private val binder by lazy { authenticator.getIBinder() }
+
+    override fun onBind(intent: Intent?): IBinder? {
+        return if (intent?.action == AccountManager.ACTION_AUTHENTICATOR_INTENT) binder else null
+    }
+}

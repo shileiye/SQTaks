@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models/address_book.dart';
 import '../../core/models/contact.dart';
 import '../../core/providers/app_providers.dart';
+import '../../core/sync/sync_targets.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/common.dart';
 
@@ -189,6 +190,9 @@ class _AddressBooksDialog extends ConsumerWidget {
     // v0.3.0：展示全部通讯录（含已停用的远程通讯录），远程通讯录可在此启用/停用同步
     final books = ref.watch(addressBooksProvider).value ?? const <Map<String, Object?>>[];
     final contacts = ref.watch(contactsProvider).value ?? const <Contact>[];
+    final settings = ref.watch(settingsProvider).value ?? const <String, String>{};
+    // v0.3.1：系统通讯录「神奇通讯录」中新建的联系人默认写入的远程通讯录
+    final defaultRemoteId = SyncTargets.defaultRemoteBook(settings, books);
     final width = MediaQuery.sizeOf(context).width;
     final dialogWidth = width < 600 ? width - 24 : 540.0;
     final counts = <String, int>{};
@@ -219,7 +223,7 @@ class _AddressBooksDialog extends ConsumerWidget {
                         Text('通讯录管理',
                             style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: c.text)),
                         const SizedBox(height: 3),
-                        Text('长按整行或左侧把手拖动调整顺序；远程通讯录可启用/停用同步、设置别名，停用后不再拉取/推送且不显示',
+                        Text('长按整行或左侧把手拖动调整顺序；远程通讯录可启用/停用同步、设置别名，停用后不再拉取/推送且不显示；星标可指定系统通讯录新建联系人的默认写入通讯录',
                             style: TextStyle(fontSize: 11, color: c.textSub, height: 1.35)),
                       ],
                     ),
@@ -268,6 +272,8 @@ class _AddressBooksDialog extends ConsumerWidget {
                     final alias = (b['alias'] as String?)?.trim() ?? '';
                     final readOnly = isReadOnlyBook(b);
                     final enabled = isEnabledBook(b);
+                    final isDefaultRemote =
+                        isRemote && enabled && !readOnly && id == defaultRemoteId;
                     return ReorderableDelayedDragStartListener(
                       key: ValueKey('book-row-$id'),
                       index: i,
@@ -324,6 +330,10 @@ class _AddressBooksDialog extends ConsumerWidget {
                                         const SizedBox(width: 4),
                                         _Tag(label: '只读', c: c, color: c.warning),
                                       ],
+                                      if (isDefaultRemote) ...[
+                                        const SizedBox(width: 4),
+                                        _Tag(label: '默认写入', c: c, color: c.primary),
+                                      ],
                                     ],
                                   ),
                                   if (isRemote && alias.isNotEmpty && alias != b['name']) ...[
@@ -352,6 +362,21 @@ class _AddressBooksDialog extends ConsumerWidget {
                                 value: enabled,
                                 onChanged: (v) =>
                                     ref.read(addressBookActionsProvider).setEnabled(id, v),
+                              ),
+                            if (isRemote && enabled && !readOnly)
+                              IconButton(
+                                key: Key('book-default-$id'),
+                                tooltip: isDefaultRemote ? '系统新建联系人默认写入此通讯录' : '设为默认写入通讯录',
+                                visualDensity: VisualDensity.compact,
+                                icon: Icon(
+                                  isDefaultRemote ? Icons.star : Icons.star_border,
+                                  size: 18,
+                                  color: isDefaultRemote ? c.primary : c.textSub,
+                                ),
+                                onPressed: isDefaultRemote
+                                    ? null
+                                    : () => updateAppSetting(ref,
+                                        SyncTargets.defaultContactBookSettingKey, id),
                               ),
                             if (isRemote)
                               IconButton(

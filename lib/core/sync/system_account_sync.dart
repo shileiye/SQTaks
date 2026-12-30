@@ -9,6 +9,7 @@ import '../models/schedule_item.dart';
 import '../platform/system_account.dart';
 import '../utils/date_utils.dart';
 import 'dedupe.dart';
+import 'sync_targets.dart';
 
 class SystemAccountSyncResult {
   final int contactsPulled;
@@ -114,7 +115,15 @@ class SystemAccountSyncService {
       return const SystemAccountSyncResult(error: '仅 Android 支持系统账号同步');
     }
     final st = await bridge.status();
-    if (!st.accountExists) {
+    // v0.3.1：原生通道不可用（后台无界面引擎插件未就绪、通道异常等）时 status() 会退化为
+    // supported:false / contactsCount:0，绝不能据此判定「系统侧为空」而传播删除。
+    if (!st.supported) {
+      return const SystemAccountSyncResult(error: '系统账号通道不可用，已跳过本次系统同步（不会删除任何数据）');
+    }
+    // v0.3.1：联系人账号「神奇通讯录」本次是否缺失——缺失意味着系统侧镜像为空（新建/被清理），
+    // 不能当作「用户在系统侧删除了联系人」而传播删除。
+    final contactsAccountMissing = !st.contactsAccountExists;
+    if (!st.accountExists || contactsAccountMissing) {
       try {
         await bridge.ensureAccount(accountName: kSystemAccountName);
       } catch (e) {
@@ -126,7 +135,7 @@ class SystemAccountSyncService {
     var imported = 0;
     try {
       if (contacts) {
-        c = await _syncContacts();
+        c = await _syncContacts(freshContactsAccount: contactsAccountMissing);
       }
       if (calendar) {
         e = await _syncCalendar();
@@ -146,6 +155,10 @@ class SystemAccountSyncService {
         error: '$err',
       );
     }
+    final errs = <String>[
+      if (c.error != null && c.error!.isNotEmpty) '联系人：${c.error}',
+      if (e.error != null && e.error!.isNotEmpty) '日历：${e.error}',
+    ];
     return SystemAccountSyncResult(
       contactsPulled: c.pulled,
       contactsUpdated: c.updated,
@@ -156,6 +169,7 @@ class SystemAccountSyncService {
       eventsPushed: e.pushed,
       eventsDeleted: e.deleted,
       imported: imported,
+      error: errs.isEmpty ? null : errs.join('；'),
     );
   }
 
@@ -200,11 +214,20 @@ class SystemAccountSyncService {
 
   // ---------------- 联系人 ----------------
 
-  Future<_Counter> _syncContacts() async {
-    final rows = await bridge.pullContacts();
+  Future<_Counter> _syncContacts({bool freshContactsAccount = false}) async {
     final stBefore = await bridge.status();
-    // 拉取失败（返回空但系统账号仍有联系人）时不执行删除传播，避免误删本地联系人
-    final pullUsable = rows.isNotEmpty || stBefore.contactsCount == 0;
+    // v0.3.1：通道不可用 / 无通讯录权限时，pullContacts 无法区分「系统侧为空」与「读取失败」，
+    // 必须整体跳过联系人同步（不拉取、不推送、不删除）。
+    if (!stBefore.supported) {
+      return const _Counter(error: '系统账号通道不可用，已跳过联系人同步');
+    }
+    if (!stBefore.contactsPermission) {
+      return const _Counter(error: '未授予通讯录权限，已跳过联系人同步');
+    }
+    final rows = await bridge.pullContacts();
+    if (rows == null) {
+      return const _Counter(error: '读取系统通讯录失败，已跳过联系人同步');
+    }
     final localsSnapshot = await db.getContacts();
     final locals = <Contact>[...localsSnapshot];
     final now = DateTime.now().toUtc();
@@ -250,6 +273,12 @@ class SystemAccountSyncService {
         await db.updateContactNativeMeta(created.uid,
             nativeId: n.providerId, nativeSyncHash: nativeHash);
         await db.addContactToBook(created.uid, AddressBook.systemDefaultId);
+        // v0.3.1：系统通讯录「神奇通讯录」中新建的联系人 → 落到默认写入的远程 CardDAV 通讯录，
+        // 由 SyncEngine 推送到远端；无可用远程通讯录时仅保留系统与缓存。
+        final targetBook = await _defaultRemoteContactBookId();
+        if (targetBook != null) {
+          await db.addContactToBook(created.uid, targetBook);
+        }
         locals.add(created);
         seen.add(created.uid);
         pulled++;
@@ -318,11 +347,21 @@ class SystemAccountSyncService {
         .where((r) => r.sourceId.isNotEmpty)
         .map((r) => r.sourceId)
         .toSet();
-    if (pullUsable) {
-      for (final c in locals) {
-        if (seen.contains(c.uid)) continue;
-        if (c.nativeSyncHash == null) continue; // 未推送过的本地联系人，不视为系统侧删除
-        if (rowUids.contains(c.uid)) continue;
+    final mirrored = locals.where((c) => c.nativeSyncHash != null).toList();
+    final missing = [
+      for (final c in mirrored)
+        if (!seen.contains(c.uid) && !rowUids.contains(c.uid)) c,
+    ];
+    // v0.3.1 误删熔断：以下任一情况都不得传播删除，改为把本地联系人重新推回系统镜像（下方全量对账推送）：
+    //  1) 本次同步刚重建「神奇通讯录」账号（系统镜像为空，不是用户在系统侧删除）；
+    //  2) 拉取结果为空（系统侧全部联系人一次性消失视为异常/读取失败，而非用户操作）；
+    //  3) 单次拉取缺失超过已镜像联系人的一半（≥3 条时生效），视为批量异常。
+    // 正常的单条 / 少量删除仍会三端同步删除。
+    final deleteFuse = freshContactsAccount ||
+        rows.isEmpty ||
+        (mirrored.length >= 3 && missing.length * 2 > mirrored.length);
+    if (missing.isNotEmpty && !deleteFuse) {
+      for (final c in missing) {
         await db.deleteContact(c.uid);
         deleted++;
       }
@@ -397,6 +436,13 @@ class SystemAccountSyncService {
       deleted: deleted,
       skipped: skipped,
     );
+  }
+
+  /// v0.3.1：系统侧新建联系人默认写入的远程 CardDAV 通讯录（设置项 → 首个启用且可写）。
+  Future<String?> _defaultRemoteContactBookId() async {
+    final settings = await db.allSettings();
+    final books = await db.getAddressBooks();
+    return SyncTargets.defaultRemoteBook(settings, books);
   }
 
   Contact _contactFromRow(SystemContactRow n) => Contact(
@@ -890,11 +936,13 @@ class _Counter {
   final int pushed;
   final int deleted;
   final int skipped;
+  final String? error;
   const _Counter({
     this.pulled = 0,
     this.updated = 0,
     this.pushed = 0,
     this.deleted = 0,
     this.skipped = 0,
+    this.error,
   });
 }

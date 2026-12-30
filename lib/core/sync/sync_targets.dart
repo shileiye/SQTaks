@@ -75,4 +75,25 @@ class SyncTargets {
       List<Map<String, Object?>> books, List<Map<String, Object?>> accounts) {
     return systemContactsAvailable(accounts) || usableContactBooks(books).isNotEmpty;
   }
+
+  /// v0.3.1：设置项「默认写入通讯录」的 key。
+  static const String defaultContactBookSettingKey = 'default_contact_book_id';
+
+  /// v0.3.1：系统通讯录新建联系人默认写入的远程 CardDAV 通讯录。
+  ///
+  /// 优先取设置项 [defaultContactBookSettingKey] 指向的通讯录；若该通讯录不存在、
+  /// 已停用、只读或不是 CardDAV，则回退到第一个启用且可写的 CardDAV 通讯录；
+  /// 一个都没有时返回 null（仅保留系统 + 缓存，不推远端）。
+  static String? defaultRemoteBook(
+      Map<String, String> settings, List<Map<String, Object?>> books) {
+    final usable = usableContactBooks(books);
+    if (usable.isEmpty) return null;
+    final wanted = (settings[defaultContactBookSettingKey] ?? '').trim();
+    if (wanted.isNotEmpty) {
+      for (final b in usable) {
+        if (b['id'] == wanted) return wanted;
+      }
+    }
+    return usable.first['id'] as String?;
+  }
 }
