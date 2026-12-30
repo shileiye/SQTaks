@@ -1,7 +1,7 @@
 name: magic_schedule
 description: "SQTaks — 系统通讯录/日程与远程 DAV 的中介同步工具，本地 SQLite 仅作缓存与对账，支持免打开后台自动双向同步。"
 publish_to: 'none'
-version: 0.3.4+1
+version: 0.3.5+1
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

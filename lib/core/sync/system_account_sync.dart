@@ -165,10 +165,9 @@ class SystemAccountSyncService {
     // v0.3.1：联系人账号「神奇通讯录」本次是否缺失——缺失意味着系统侧镜像为空（新建/被清理），
     // 不能当作「用户在系统侧删除了联系人」而传播删除。
     final contactsAccountMissing = !st.contactsAccountExists;
-    // v0.3.2/v0.3.4：联系人账号存在但显示设置或可见分组缺失（MIUI「分账号显示」看不到「神奇通讯录」）时同样自愈
-    final contactsSettingsMissing = st.contactsPermission &&
-        (!st.contactsSettingsVisible || !st.contactsGroupVisible);
-    if (!st.accountExists || contactsAccountMissing || contactsSettingsMissing) {
+    // v0.3.5：恢复 v0.3.1 的自愈条件——仅在账号缺失时修复账号，
+    // 不因 Settings / 分组诊断值反复调用 ensureAccount（避免自写触发同步循环）。
+    if (!st.accountExists || contactsAccountMissing) {
       try {
         await bridge.ensureAccount(accountName: kSystemAccountName);
       } catch (e) {

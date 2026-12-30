@@ -46,11 +46,10 @@ class SystemAccountStatus {
   /// v0.3.1：是否已授予读/写通讯录权限；false 时联系人同步必须整体跳过（不得当作系统侧为空）。
   final bool contactsPermission;
 
-  /// v0.3.2：通讯录账号的显示设置（ContactsContract.Settings）是否已写入且可见；
-  /// 为 false 时「神奇通讯录」不会出现在系统通讯录的「分账号显示」列表。旧版原生未上报时按 true 处理。
+  /// v0.3.2（v0.3.5 起不再主动写入 Settings，保留字段兼容旧诊断）：协议默认 true。
   final bool contactsSettingsVisible;
 
-  /// v0.3.4：是否已为「神奇通讯录」建立可见默认分组（MIUI 分账号显示还依赖 IN_VISIBLE_GROUP）。
+  /// v0.3.4（v0.3.5 起不再主动建立分组，保留字段兼容旧诊断）：协议默认 true。
   final bool contactsGroupVisible;
 
   const SystemAccountStatus({

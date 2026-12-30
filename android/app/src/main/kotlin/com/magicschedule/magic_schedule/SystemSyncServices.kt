@@ -141,7 +141,8 @@ open class SystemAreaSyncAdapter(
             // 本应用自身写入触发的 SyncAdapter 回调不再通知 Dart / 重复拉起无界面引擎，
             // 避免「推送 → 系统通知 → 同步 → 再推送」自激循环
             if (SystemAccountBridge.isSuppressed()) {
-                SystemAccountBridge.recordPending(area)
+                // v0.3.5：本应用自写触发的 SyncAdapter 回调不再记录 pending，
+                // 否则下次启动会 consumePending() 误判为系统侧变更而再同步一轮
                 return
             }
             SystemAccountBridge.markSelfWrite()

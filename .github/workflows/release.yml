@@ -15,7 +15,7 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.3.4'
+  APP_VERSION: '0.3.5'
   APP_BUILD: '1'
 
 jobs:
@@ -98,10 +98,9 @@ jobs:
           grep -q 'android:label="@string/account_label"' android/app/src/main/res/xml/authenticator.xml
           grep -q '<string name="account_label">' android/app/src/main/res/values/strings.xml
           grep -q 'android:label="@string/account_label_contacts"' android/app/src/main/res/xml/authenticator_contacts.xml
-          grep -q 'android.provider.CONTACTS_STRUCTURE' android/app/src/main/AndroidManifest.xml
-          test -f android/app/src/main/res/xml/contacts.xml
-          grep -q 'ContactsAccountType' android/app/src/main/res/xml/contacts.xml
-          grep -q 'ensureContactsVisibleGroup' android/app/src/main/kotlin/com/magicschedule/magic_schedule/SystemAccountBridge.kt
+          grep -q 'android:contentAuthority="com.android.contacts"' android/app/src/main/res/xml/sync_contacts.xml
+          test -f android/app/src/main/kotlin/com/magicschedule/magic_schedule/CameraPermissionPlugin.kt
+          grep -q 'com.magicschedule/camera_permission' android/app/src/main/kotlin/com/magicschedule/magic_schedule/CameraPermissionPlugin.kt
       - name: Build Android release APK
         id: build_apk
         run: |
@@ -172,24 +171,24 @@ jobs:
           draft: false
           prerelease: false
           body: |
-            ## SQTaks v${{ env.APP_VERSION }} — 小米分账号显示修复、移除遗留通讯录与缓存对账清理
+            ## SQTaks v${{ env.APP_VERSION }} — 恢复 v0.3.1 分账号显示、修复重启同步循环与扫码黑屏
 
-            补齐 MIUI / HyperOS「分账号显示」列出「神奇通讯录」所需的全部可见性条件；移除内容管理联系人清单中遗留的「本地通讯录」「系统通讯录」占位项；本地 SQLite 只保留有系统账号或远程服务器真实内容支撑的缓存，启动时自动清理历史脏数据。
+            回退 v0.3.2–v0.3.4 对「神奇通讯录」的 Settings/分组/CONTACTS_STRUCTURE 主动改写，恢复 v0.3.1 由系统通讯录自动维护账号可见性的行为；切断重启后持续同步的自激循环；修复添加远程账户扫码时相机黑屏。
 
             ### 下载
             - **Windows 桌面版（x64）**：`SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip`，解压后运行 `SQTaks.exe`
             - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装
             - 校验文件：`SHA256SUMS.txt`（应用内更新同时核对 GitHub API 资产摘要）
 
-            ### v0.3.4 核心变更
-            - **小米分账号显示修复**：除 `Settings.UNGROUPED_VISIBLE=1` / `SHOULD_SYNC=1` 外，补写 `account_hidden=0`（支持该隐藏列的 ROM）、为「神奇通讯录」建立 `GROUP_VISIBLE=1` 的可见默认分组并给全部镜像 raw contact 补 `GroupMembership`（满足 MIUI 依赖的 `Contacts.IN_VISIBLE_GROUP`），API 37+ 反射声明云端来源与双向同步属性；Settings 写入采用「SyncAdapter URI 更新/插入 → 普通 URI 插入」多重降级，并触发 `requestSync` 刷新账号列表；诊断新增「可见分组」项，缺失时同步自动自愈
-            - **移除遗留通讯录**：从通讯录清单与通讯录管理中移除 `local_default`「本地通讯录」与 `system_default`「系统通讯录」两个占位项；真实清单为 CardDAV 远程通讯录、`sysacc_*` 系统分账号缓存与用户自建本地清单
-            - **缓存对账与脏数据清理**：新增 `CacheReconcileService`，仅保留具备系统镜像/缓存元数据或有效远程 `sync_state` 支撑的联系人与日程任务；未授权系统通讯录且未添加任何远程服务器时缓存为空，启动时对账并清理历史脏数据（含归属、同步状态、提醒与冲突队列），缓存检索页提供只读过滤、来源说明与手动清理入口
-            - **兼容性**：数据库 schema 升至 v13，迁移时移除遗留占位通讯录及其归属，不删除联系人正文；既有账户、缓存与冲突队列保留
+            ### v0.3.5 核心变更
+            - **恢复小米分账号显示**：移除 v0.3.2–v0.3.4 新增的 `Settings`（`UNGROUPED_VISIBLE` / `account_hidden`）、`Groups` 可见分组与 `GroupMembership`、`CONTACTS_STRUCTURE` / `contacts.xml` 主动写入与同步自愈（这些改写导致 MIUI 分账号显示反而消失）；恢复 v0.3.1 原生账号与 SyncAdapter 行为，并在「神奇通讯录」账号首次创建时触发一次系统同步，让 MIUI 分账号显示延迟刷新出该账号
+            - **修复重启后持续同步**：常驻服务在前台引擎存活时不再重复注册同一组 ContentObserver 触发 `requestSync`；自写触发的 SyncAdapter 回调不再记录 pending（避免下次启动误判系统变更）；同步中与完成后 5 秒内的系统通知回声直接忽略，`_sysAgain` 连续重入限制为 1 次，并对后台 observer 触发的 `requestSync` 做 5 秒节流
+            - **修复扫码相机黑屏**：新增原生 `CameraPermissionPlugin`（检查 / 申请 / 跳转应用设置），扫码页先检查权限再启动相机，提供权限引导、`errorBuilder` 错误详情、重试与「手动粘贴同步码」兜底，从系统设置返回后自动恢复预览
+            - **兼容性**：数据库 schema 仍为 v13，无需额外迁移；既有账户、缓存与冲突队列保留
 
             ### 测试与设计
-            - `flutter analyze` 无问题，`flutter test` 153 项全部通过（新增 5 项可见分组、缓存对账与清理用例）
-            - 设计规范：`docs/28-v0.3.4-分账号显示与缓存清理.md`
+            - `flutter analyze` 无问题，`flutter test` 157 项全部通过（新增 4 项分账号显示回退与相机权限通道用例）
+            - 设计规范：`docs/29-v0.3.5-分账号显示回退、同步循环与扫码修复.md`
           files: |
             dist/SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip
             dist/SQTaks-v${{ env.APP_VERSION }}-android.apk

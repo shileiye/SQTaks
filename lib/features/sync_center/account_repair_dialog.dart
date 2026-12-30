@@ -82,7 +82,7 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
       final st = await ref.read(syncControllerProvider.notifier).repairSystemAccount();
       if (mounted) setState(() => _status = st);
       message = st.accountExists
-          ? '已修复系统账号、日历与通讯录显示设置。请重新打开 系统设置 → 账号与同步 / 通讯录 → 分账号显示 查看；如仍不可见，请在系统设置中允许自启动与后台运行。'
+          ? '已修复系统账号、日历与「神奇通讯录」联系人同步。请稍候或重新打开 系统设置 → 账号与同步 / 通讯录 → 分账号显示 查看；如仍不可见，请在系统设置中允许自启动与后台运行。'
           : '尚未接入系统账号，请先在同步中心接入。';
     } catch (e) {
       message = '修复失败：$e';
@@ -134,10 +134,10 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
       ),
       (
         '分账号显示',
-        (st?.contactsSettingsVisible ?? false) && (st?.contactsGroupVisible ?? false)
-            ? '已开启 · 神奇通讯录可见（含可见分组）'
-            : '未写入显示设置/可见分组 · 点击「立即修复账号」',
-        (st?.contactsSettingsVisible ?? false) && (st?.contactsGroupVisible ?? false),
+        (st?.contactsAccountExists ?? false) && (st?.contactsSyncable ?? false)
+            ? '账号「神奇通讯录」已启用同步，系统联系人刷新后会出现在分账号显示'
+            : '账号或同步未就绪 · 点击「立即修复账号」',
+        (st?.contactsAccountExists ?? false) && (st?.contactsSyncable ?? false),
       ),
       (
         '系统日历',
@@ -206,7 +206,7 @@ class _RepairPanelState extends ConsumerState<_RepairPanel> {
             for (final s in const [
               ('1', '以字符串资源注册「神奇日程」（日历）与「神奇通讯录」（联系人）账号名称与图标'),
               ('2', '校验并修复系统日历「神奇日程」名称、可见性与同步开关'),
-              ('3', '写入「神奇通讯录」显示设置（UNGROUPED_VISIBLE / 取消隐藏）与可见默认分组，下发自动同步与周期'),
+              ('3', '启用「神奇通讯录」联系人同步并下发自动同步与周期（由系统通讯录自动维护账号可见性）'),
               ('4', '若仍受系统限制，前往自启动 / 后台运行 / 省电白名单'),
             ])
               Padding(

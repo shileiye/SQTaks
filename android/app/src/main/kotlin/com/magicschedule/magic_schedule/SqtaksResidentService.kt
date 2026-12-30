@@ -26,6 +26,7 @@ class SqtaksResidentService : Service() {
     private var calendarObserver: ContentObserver? = null
     private var pendingContacts: Runnable? = null
     private var pendingCalendar: Runnable? = null
+    private var lastRequestSyncMs: Long = 0L
 
     companion object {
         private const val CHANNEL_ID = "sqtaks_resident_sync"
@@ -134,11 +135,18 @@ class SqtaksResidentService : Service() {
             SystemAccountBridge.findContactsAccount(applicationContext) != null
 
     private fun onLocalChanged(area: String) {
+        // v0.3.5：前台引擎已通过 SystemAccountPlugin 注册同一组 ContentObserver，
+        // 常驻服务不再重复触发 requestSync，避免「双观察者 → 双同步 → 自写回声」循环。
+        if (SystemAccountBridge.onChanged != null) return
         if (SystemAccountBridge.isSuppressed()) return
         if (!hasOwnAccount()) return
         val task = Runnable {
             if (SystemAccountBridge.isSuppressed()) return@Runnable
             if (!hasOwnAccount()) return@Runnable
+            // v0.3.5：对 observer 触发的 requestSync 做节流，避免自写回声连续拉起同步
+            val now = System.currentTimeMillis()
+            if (now - lastRequestSyncMs < 5000L) return@Runnable
+            lastRequestSyncMs = now
             SystemAccountBridge.recordPending(area)
             SystemAccountBridge.requestSync(applicationContext)
         }

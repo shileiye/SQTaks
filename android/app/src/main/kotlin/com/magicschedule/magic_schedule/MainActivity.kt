@@ -7,6 +7,7 @@ class MainActivity : FlutterActivity() {
     private lateinit var nativeCalendar: NativeCalendarPlugin
     private lateinit var nativeUpdater: NativeUpdaterPlugin
     private lateinit var systemAccount: SystemAccountPlugin
+    private lateinit var cameraPermission: CameraPermissionPlugin
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -16,6 +17,8 @@ class MainActivity : FlutterActivity() {
         nativeUpdater.configure()
         systemAccount = SystemAccountPlugin(this, flutterEngine.dartExecutor.binaryMessenger)
         systemAccount.configure()
+        cameraPermission = CameraPermissionPlugin(this, flutterEngine.dartExecutor.binaryMessenger)
+        cameraPermission.configure()
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
@@ -30,6 +33,9 @@ class MainActivity : FlutterActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (::nativeCalendar.isInitialized) {
             nativeCalendar.onRequestPermissionsResult(requestCode, grantResults)
+        }
+        if (::cameraPermission.isInitialized) {
+            cameraPermission.onRequestPermissionsResult(requestCode, grantResults)
         }
     }
 }

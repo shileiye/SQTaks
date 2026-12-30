@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
@@ -7,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../core/platform/camera_permission.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/sync/sync_source_share.dart';
 import '../../core/theme/app_theme.dart';
@@ -359,17 +361,94 @@ class _QrScanPage extends StatefulWidget {
   State<_QrScanPage> createState() => _QrScanPageState();
 }
 
-class _QrScanPageState extends State<_QrScanPage> {
-  final MobileScannerController _controller = MobileScannerController(
-    detectionSpeed: DetectionSpeed.noDuplicates,
-    formats: const [BarcodeFormat.qrCode],
-  );
+class _QrScanPageState extends State<_QrScanPage> with WidgetsBindingObserver {
+  MobileScannerController? _controller;
   bool _handled = false;
+  bool _checking = true;
+  bool _permissionGranted = false;
+  String? _lastError;
 
   @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _prepare(request: false);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    // 从系统设置返回后重新检查权限并恢复预览
+    _prepare(request: false);
+  }
+
+  Future<void> _prepare({required bool request}) async {
+    if (!mounted) return;
+    setState(() {
+      _checking = true;
+      _lastError = null;
+    });
+    var granted = await CameraPermission.check();
+    if (!granted && request) {
+      granted = await CameraPermission.request();
+    }
+    if (!mounted) return;
+    if (!granted) {
+      setState(() {
+        _checking = false;
+        _permissionGranted = false;
+      });
+      return;
+    }
+    _startScanner();
+  }
+
+  void _startScanner() {
+    final old = _controller;
+    _controller = MobileScannerController(
+      detectionSpeed: DetectionSpeed.noDuplicates,
+      formats: const [BarcodeFormat.qrCode],
+    );
+    if (old != null) {
+      unawaited(old.dispose());
+    }
+    if (!mounted) return;
+    setState(() {
+      _checking = false;
+      _permissionGranted = true;
+      _lastError = null;
+    });
+  }
+
+  Future<void> _retryCamera() async {
+    final controller = _controller;
+    if (controller != null) {
+      try {
+        await controller.stop();
+      } catch (_) {}
+      try {
+        await controller.start();
+      } catch (e) {
+        if (mounted) setState(() => _lastError = '$e');
+      }
+    } else {
+      await _prepare(request: true);
+    }
+  }
+
+  Future<void> _manualInput() async {
+    final token = await showDialog<String>(
+      context: context,
+      builder: (_) => const _TokenInputDialog(),
+    );
+    if (!mounted) return;
+    final text = token?.trim() ?? '';
+    if (text.isEmpty) return;
+    _handled = true;
+    try {
+      await _controller?.stop();
+    } catch (_) {}
+    if (mounted) Navigator.pop(context, text);
   }
 
   void _onDetect(BarcodeCapture capture) {
@@ -378,10 +457,25 @@ class _QrScanPageState extends State<_QrScanPage> {
       final text = b.rawValue ?? b.displayValue ?? '';
       if (text.trim().isEmpty) continue;
       _handled = true;
-      _controller.stop();
+      try {
+        _controller?.stop();
+      } catch (_) {}
       if (mounted) Navigator.pop(context, text.trim());
       return;
     }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    final controller = _controller;
+    _controller = null;
+    if (controller != null) {
+      try {
+        controller.dispose();
+      } catch (_) {}
+    }
+    super.dispose();
   }
 
   @override
@@ -392,32 +486,168 @@ class _QrScanPageState extends State<_QrScanPage> {
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         title: const Text('扫描同步源二维码', style: TextStyle(fontSize: 16)),
+        actions: [
+          TextButton(
+            key: const Key('qr-manual-input'),
+            onPressed: _manualInput,
+            child: const Text('手动粘贴', style: TextStyle(color: Colors.white, fontSize: 12)),
+          ),
+        ],
       ),
       body: Stack(
         fit: StackFit.expand,
         children: [
-          MobileScanner(controller: _controller, onDetect: _onDetect),
-          IgnorePointer(
-            child: Center(
-              child: Container(
-                width: 240,
-                height: 240,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.white, width: 2),
+          if (_checking)
+            const Center(child: CircularProgressIndicator(color: Colors.white))
+          else if (!_permissionGranted)
+            _buildPermissionPanel()
+          else if (_controller != null)
+            MobileScanner(
+              controller: _controller,
+              onDetect: _onDetect,
+              placeholderBuilder: (_, __) => const Center(
+                child: CircularProgressIndicator(color: Colors.white),
+              ),
+              errorBuilder: (_, error, __) => _buildCameraError(error),
+            ),
+          if (_permissionGranted)
+            IgnorePointer(
+              child: Center(
+                child: Container(
+                  width: 240,
+                  height: 240,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: Colors.white, width: 2),
+                  ),
                 ),
               ),
             ),
-          ),
-          const Positioned(
-            left: 20,
-            right: 20,
-            bottom: 36,
-            child: Text('将另一台设备上的「同步源二维码」放入框内',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white, fontSize: 12)),
-          ),
+          if (_permissionGranted)
+            const Positioned(
+              left: 20,
+              right: 20,
+              bottom: 36,
+              child: Text('将另一台设备上的「同步源二维码」放入框内',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white, fontSize: 12)),
+            ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildPermissionPanel() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.no_photography_outlined, color: Colors.white70, size: 40),
+            const SizedBox(height: 12),
+            const Text(
+              '需要相机权限才能扫描二维码',
+              style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              '若已在系统设置中禁止相机权限，请点击「打开系统设置」允许后返回本页。',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                FilledButton(
+                  key: const Key('qr-request-camera'),
+                  onPressed: () => _prepare(request: true),
+                  child: const Text('允许使用相机'),
+                ),
+                const SizedBox(width: 10),
+                OutlinedButton(
+                  key: const Key('qr-open-settings'),
+                  onPressed: () async {
+                    await CameraPermission.openSettings();
+                  },
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    side: const BorderSide(color: Colors.white54),
+                  ),
+                  child: const Text('打开系统设置'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: _manualInput,
+              child: const Text('无法使用相机？手动粘贴同步码',
+                  style: TextStyle(color: Colors.white70, fontSize: 12)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCameraError(MobileScannerException error) {
+    final isPermission = error.errorCode == MobileScannerErrorCode.permissionDenied;
+    final detail = _lastError ?? error.errorDetails?.message ?? error.errorCode.name;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(isPermission ? Icons.no_photography_outlined : Icons.videocam_off_outlined,
+                color: Colors.white70, size: 40),
+            const SizedBox(height: 12),
+            Text(
+              isPermission ? '相机权限被拒绝，无法启动扫码' : '相机启动失败',
+              style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              detail,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isPermission)
+                  FilledButton(
+                    onPressed: () => _prepare(request: true),
+                    child: const Text('重新授权'),
+                  )
+                else
+                  FilledButton(
+                    onPressed: _retryCamera,
+                    child: const Text('重试'),
+                  ),
+                const SizedBox(width: 10),
+                OutlinedButton(
+                  onPressed: () async {
+                    await CameraPermission.openSettings();
+                  },
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    side: const BorderSide(color: Colors.white54),
+                  ),
+                  child: const Text('打开系统设置'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: _manualInput,
+              child: const Text('手动粘贴同步码',
+                  style: TextStyle(color: Colors.white70, fontSize: 12)),
+            ),
+          ],
+        ),
       ),
     );
   }

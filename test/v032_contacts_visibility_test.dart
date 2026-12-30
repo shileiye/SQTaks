@@ -181,13 +181,12 @@ void main() {
     expect(hidden.contactsSettingsVisible, isFalse);
   });
 
-  test('分账号显示设置缺失时同步会自动自愈（调用 ensureAccount 写回显示设置）', () async {
+  test('v0.3.5：显示设置诊断值缺失时同步不再调用 ensureAccount（恢复 v0.3.1 行为，避免同步循环）', () async {
     final fake = _VisibilityBridge()..contactsSettingsVisible = false;
     final service = SystemAccountSyncService(bridge: fake);
     final r = await service.sync(contacts: true, calendar: false, importOther: false);
     expect(r.ok, isTrue);
-    expect(fake.ensureCalls, 1);
-    expect(fake.contactsSettingsVisible, isTrue);
+    expect(fake.ensureCalls, 0);
   });
 
   test('显示设置正常且账号存在时不重复调用 ensureAccount', () async {

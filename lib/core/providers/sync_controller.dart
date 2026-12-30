@@ -58,6 +58,7 @@ class SyncController extends Notifier<SyncState> {
   bool _syncing = false;
   Timer? _sysDebounce;
   bool _sysAgain = false;
+  int _sysAgainCount = 0;
   DateTime? _lastRun;
   final List<Future<void> Function()> _preTasks = [];
 
@@ -306,16 +307,17 @@ class SyncController extends Notifier<SyncState> {
   }
 
   /// 系统侧数据变化回调（ContentObserver / SyncAdapter 通知，可能在任意 isolate 时刻触发）。
-  /// v0.1.0：自写抑制窗口——刚完成同步 2 秒内的系统通知视为自身写入回声，直接忽略，
-  /// 避免「推送 → 系统通知 → 再次同步」无限循环。
+  /// v0.3.5：同步进行中或刚完成 5 秒内的系统通知视为自身写入回声，直接忽略；
+  /// 不再在同步中置位 `_sysAgain` 造成「同步 → 自写回声 → 再同步」无限链。
   void onSystemDataChanged(String area) {
+    if (_syncing) return;
     final last = _lastRun;
-    if (last != null && DateTime.now().difference(last) < const Duration(seconds: 2)) {
+    if (last != null && DateTime.now().difference(last) < const Duration(seconds: 5)) {
       return;
     }
     _sysDebounce?.cancel();
     _sysDebounce = Timer(const Duration(milliseconds: 300), () {
-      unawaited(_runSystemAccountSync());
+      if (!_syncing) unawaited(_runSystemAccountSync());
     });
   }
 
@@ -326,7 +328,11 @@ class SyncController extends Notifier<SyncState> {
         .toList();
     if (accounts.isEmpty) return;
     if (_syncing) {
-      _sysAgain = true;
+      // v0.3.5：限制连续重入次数，防止异常回声导致首页一直处于同步中
+      if (_sysAgainCount < 1) {
+        _sysAgainCount++;
+        _sysAgain = true;
+      }
       return;
     }
     _syncing = true;
@@ -369,6 +375,8 @@ class SyncController extends Notifier<SyncState> {
       if (_sysAgain) {
         _sysAgain = false;
         unawaited(_runSystemAccountSync());
+      } else {
+        _sysAgainCount = 0;
       }
     }
   }
