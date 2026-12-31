@@ -345,10 +345,10 @@ class _TaskCard extends ConsumerWidget {
           padding: const EdgeInsets.only(left: 32),
           child: Row(children: [
             if (item.dueAt != null)
-              Text(_dueText(),
+              Flexible(child: Text(_dueText(), maxLines: 1, overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11.5,
                       color: (timeOverdue || dayOverdue) ? c.danger : c.textSub,
-                      fontWeight: (timeOverdue || dayOverdue) ? FontWeight.w700 : FontWeight.w400))
+                      fontWeight: (timeOverdue || dayOverdue) ? FontWeight.w700 : FontWeight.w400)))
             else
               Text('无日期', style: TextStyle(fontSize: 11.5, color: c.textFaint)),
             if (item.isCompleted) ...[

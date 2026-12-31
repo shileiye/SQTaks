@@ -144,16 +144,20 @@ class _OverviewRow extends StatelessWidget {
           ]),
         );
 
-    return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Expanded(child: metric('日程', '$events 项', '点按进入日程页', Icons.event_note_outlined, c.primary,
-          () => context.goTab(AppView.schedule))),
-      const SizedBox(width: 10),
-      Expanded(child: metric('任务', '$tasks 条', '点按进入任务页', Icons.checklist_rounded, c.gold,
-          () => context.goTab(AppView.tasks))),
-      const SizedBox(width: 10),
-      Expanded(child: metric('联系人', '$contacts 位', '点按进入联系人页', Icons.diversity_3_outlined, c.success,
-          () => context.goTab(AppView.contacts))),
-    ]);
+    // 滚动上下文内高度无界：Row 的 CrossAxisAlignment.stretch 会触发布局崩溃（v0.4.1 修复），
+    // 改用 IntrinsicHeight 保持三卡等高。
+    return IntrinsicHeight(
+      child: Row(children: [
+        Expanded(child: metric('$events 项', '日程', '点按进入日程页', Icons.event_note_outlined, c.primary,
+            () => context.goTab(AppView.schedule))),
+        const SizedBox(width: 10),
+        Expanded(child: metric('$tasks 条', '任务', '点按进入任务页', Icons.checklist_rounded, c.gold,
+            () => context.goTab(AppView.tasks))),
+        const SizedBox(width: 10),
+        Expanded(child: metric('$contacts 位', '联系人', '点按进入联系人页', Icons.diversity_3_outlined, c.success,
+            () => context.goTab(AppView.contacts))),
+      ]),
+    );
   }
 }
 
@@ -281,10 +285,13 @@ class _EventRow extends ConsumerWidget {
               ],
             ]),
             const SizedBox(height: 2),
-            Text(_timeLine(), style: TextStyle(fontSize: 11.5, color: ended ? c.textFaint : c.textSub)),
+            Text(_timeLine(), maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, color: ended ? c.textFaint : c.textSub)),
           ])),
-          if (showDate)
+          if (showDate) ...[
+            const SizedBox(width: 6),
             Text(_dateTag(), style: TextStyle(fontSize: 11, color: c.textFaint)),
+          ],
         ]),
       ),
     );
@@ -372,8 +379,9 @@ class _TaskRow extends ConsumerWidget {
             const SizedBox(height: 2),
             Row(children: [
               if (item.dueAt != null)
-                Text(_dueText(), style: TextStyle(fontSize: 11.5,
-                    color: overdue ? c.danger : c.textSub, fontWeight: overdue ? FontWeight.w700 : FontWeight.w400))
+                Flexible(child: Text(_dueText(), maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5,
+                        color: overdue ? c.danger : c.textSub, fontWeight: overdue ? FontWeight.w700 : FontWeight.w400)))
               else
                 Text('无日期', style: TextStyle(fontSize: 11.5, color: c.textFaint)),
               if (item.priority > 0) ...[
