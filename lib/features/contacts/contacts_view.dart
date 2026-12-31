@@ -1189,8 +1189,10 @@ class ContactDetailPanel extends ConsumerWidget {
               onPressed: () async {
                 // v0.3.0：待裁决差异条目禁止直接编辑，先到差异审阅裁决
                 final allowed = await guardConflictEdit(context, contact.uid,
-                    onGoReview: () =>
-                        ref.read(appViewProvider.notifier).state = AppView.review);
+                    onGoReview: () {
+                      ref.read(appViewProvider.notifier).state = AppView.more;
+                      ref.read(moreRouteProvider.notifier).state = 'review';
+                    });
                 if (!allowed || !context.mounted) return;
                 showContactEditorDialog(context, contact: contact);
               },

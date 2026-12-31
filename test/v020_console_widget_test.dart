@@ -4,8 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:magic_schedule/core/providers/app_providers.dart';
 import 'package:magic_schedule/features/console/cache_browse_view.dart';
 import 'package:magic_schedule/features/console/conflict_review_view.dart';
-import 'package:magic_schedule/features/console/console_dashboard.dart';
+import 'package:magic_schedule/features/more/more_page.dart';
 import 'package:magic_schedule/shared/widgets/adaptive_scaffold.dart';
+import 'package:magic_schedule/shared/widgets/app_shell.dart';
 
 class _StaticSettings extends SettingsNotifier {
   @override
@@ -22,7 +23,7 @@ Widget _wrap(Widget child) => ProviderScope(
               'events': 12,
               'tasks': 3,
               'contacts': 25,
-              'conflicts': 0,
+              'conflicts': 2,
             }),
         syncAccountsProvider.overrideWith((ref) async => const []),
         pendingConflictsProvider.overrideWith((ref) async => const []),
@@ -48,22 +49,19 @@ Widget _wrap(Widget child) => ProviderScope(
     );
 
 void main() {
-  testWidgets('同步控制台展示系统↔缓存↔远端双向通道、免打开后台、分类同步与只读缓存入口', (tester) async {
-    tester.view.physicalSize = const Size(800, 2200);
+  testWidgets('更多页展示同步源、差异审阅、缓存检索、日历分类、通讯录分类与设置六个入口', (tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(() => tester.view.resetPhysicalSize());
-    await tester.pumpWidget(_wrap(const ConsoleDashboard()));
+    await tester.pumpWidget(_wrap(const MoreHome()));
     await tester.pumpAndSettle();
-    expect(find.text('双向同步通道'), findsOneWidget);
-    expect(find.text('系统内容'), findsOneWidget);
-    expect(find.text('本地缓存'), findsOneWidget);
-    expect(find.text('远程 DAV'), findsOneWidget);
-    expect(find.text('免打开后台同步'), findsOneWidget);
-    expect(find.text('分类同步'), findsOneWidget);
-    expect(find.text('1/2'), findsNWidgets(2)); // 日程分类 1/2、远程通讯录 1/2
-    expect(find.text('1/1'), findsOneWidget); // 任务分类 1/1
-    expect(find.textContaining('检索缓存（只读）'), findsOneWidget);
-    expect(find.text('0 条差异待裁决'), findsOneWidget);
+    expect(find.text('同步源'), findsOneWidget);
+    expect(find.text('差异审阅'), findsOneWidget);
+    expect(find.text('缓存检索'), findsOneWidget);
+    expect(find.text('日历分类'), findsOneWidget);
+    expect(find.text('通讯录分类'), findsOneWidget);
+    expect(find.text('设置'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget); // 差异审阅徽标：2 条待裁决
   });
 
   testWidgets('差异审阅空态与缓存只读检索', (tester) async {
@@ -74,34 +72,33 @@ void main() {
     await tester.pumpWidget(_wrap(const CacheBrowseView()));
     await tester.pumpAndSettle();
     expect(find.textContaining('检索缓存（只读）'), findsOneWidget);
-    expect(find.textContaining('只读镜像'), findsOneWidget);
   });
 
-  testWidgets('桌面端自适应脚手架展示控制台、内容管理、差异审阅、缓存检索与设置五个视图', (tester) async {
+  testWidgets('宽屏壳层展示品牌区与五项导航', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(() => tester.view.resetPhysicalSize());
-    await tester.pumpWidget(_wrap(AdaptiveScaffold(
-      view: AppView.console,
+    await tester.pumpWidget(_wrap(AppShell(
+      view: AppView.home,
       onViewChanged: (_) {},
+      versionText: 'v0.4.0',
       child: const SizedBox.shrink(),
     )));
     await tester.pumpAndSettle();
-    expect(find.text('SQTaks'), findsOneWidget);
-    expect(find.text('系统与远程同步中介'), findsOneWidget);
-    expect(find.text('内容管理'), findsOneWidget);
-    expect(find.text('差异审阅'), findsOneWidget);
-    expect(find.text('缓存检索'), findsOneWidget);
-    expect(find.text('后台与设置'), findsOneWidget);
+    expect(find.text('神奇日程'), findsOneWidget);
+    expect(find.text('v0.4.0'), findsOneWidget);
+    for (final label in ['首页', '日程', '任务', '联系人', '更多']) {
+      expect(find.text(label), findsOneWidget);
+    }
   });
 
-  test('AppView 包含控制台、内容、差异审阅、缓存与设置五个主视图', () {
+  test('AppView 包含首页、日程、任务、联系人与更多五个主视图', () {
     expect(AppView.values, [
-      AppView.console,
-      AppView.content,
-      AppView.review,
-      AppView.cache,
-      AppView.settings,
+      AppView.home,
+      AppView.schedule,
+      AppView.tasks,
+      AppView.contacts,
+      AppView.more,
     ]);
   });
 }

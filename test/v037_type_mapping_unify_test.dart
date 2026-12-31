@@ -245,9 +245,14 @@ void main() {
       ],
       child: MaterialApp(
         theme: AppTheme.build('clear_sky', ThemeMode.light),
-        home: const Scaffold(body: SettingsView()),
+        home: const Scaffold(body: SettingsPage()),
       ),
     ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    // v0.4.0：设置页按分组展示，先切到「字段映射」分组
+    final groupTab = find.text('字段映射').first;
+    await tester.tap(groupTab);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     final entry = find.byKey(const Key('open-contact-type-mapping'));
