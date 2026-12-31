@@ -10,6 +10,7 @@ import '../../core/sync/sync_status.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/date_utils.dart';
 import '../../shared/widgets/adaptive_scaffold.dart';
+import '../../shared/widgets/app_shell.dart';
 import '../../shared/widgets/sq.dart';
 import '../schedule/item_detail.dart';
 
@@ -91,18 +92,24 @@ class _SyncCard extends StatelessWidget {
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(sync.running ? '正在同步…' : (ok ? '同步一切正常' : '同步需要关注'),
+                maxLines: 1, overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: c.text)),
             const SizedBox(height: 3),
             Text('最近同步 $time · $result',
+                maxLines: 1, overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 12, color: c.textFaint)),
           ]),
         ),
+        const SizedBox(width: 8),
         FilledButton.icon(
           onPressed: sync.running ? null : onSyncNow,
           icon: Icon(sync.running ? Icons.hourglass_top_rounded : Icons.sync_rounded, size: 16),
-          label: Text(sync.running ? '同步中' : '立即同步'),
+          label: Text(sync.running ? '同步中' : '立即同步', maxLines: 1),
           style: FilledButton.styleFrom(
-              backgroundColor: tone, minimumSize: const Size(0, 38)),
+              backgroundColor: tone,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              minimumSize: const Size(0, 38),
+              textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
         ),
       ]),
     );
@@ -121,28 +128,60 @@ class _OverviewRow extends StatelessWidget {
     final events = stats['events'] ?? 0;
     final tasks = stats['tasks'] ?? 0;
     final contacts = stats['contacts'] ?? 0;
-    Widget metric(String valueText, String label, String sub, IconData icon, Color accent, VoidCallback onTap) =>
-        SqCard(
+    final compact = MediaQuery.sizeOf(context).width < AppShell.wideBreakpoint;
+
+    Widget iconBox(IconData icon, Color accent, {double size = 38}) => Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(11)),
+          child: Icon(icon, size: size * 0.5, color: accent),
+        );
+
+    /// 数值行：FittedBox 缩放保证「N 项 / N 条 / N 位」永远单行不折行。
+    Widget valueLine(String valueText, Color accent, {double fontSize = 19}) => FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(valueText, maxLines: 1, style: TextStyle(
+              fontSize: fontSize, fontWeight: FontWeight.w800, color: accent, letterSpacing: 0.3)),
+        );
+
+    Widget metric(String valueText, String label, String sub, IconData icon, Color accent, VoidCallback onTap) {
+      if (compact) {
+        // 窄屏：纵向紧凑（图标行 + 数值 + 分类名），不显示会截断的副注
+        return SqCard(
           onTap: onTap,
-          child: Row(children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(color: accent.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(11)),
-              child: Icon(icon, size: 19, color: accent),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(valueText, style: TextStyle(
-                    fontSize: 19, fontWeight: FontWeight.w800, color: c.text, letterSpacing: 0.3)),
-                Text(label, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: c.textSub)),
-                const SizedBox(height: 2),
-                Text(sub, style: TextStyle(fontSize: 10.5, color: c.textFaint), maxLines: 1, overflow: TextOverflow.ellipsis),
-              ]),
-            ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              iconBox(icon, accent, size: 32),
+              Icon(Icons.chevron_right_rounded, size: 15, color: c.textFaint),
+            ]),
+            const SizedBox(height: 10),
+            valueLine(valueText, accent, fontSize: 18),
+            const SizedBox(height: 3),
+            Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: c.textSub)),
           ]),
         );
+      }
+      return SqCard(
+        onTap: onTap,
+        child: Row(children: [
+          iconBox(icon, accent),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              valueLine(valueText, c.text),
+              Text(label, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: c.textSub)),
+              const SizedBox(height: 2),
+              Text(sub, style: TextStyle(fontSize: 10.5, color: c.textFaint),
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+            ]),
+          ),
+        ]),
+      );
+    }
 
     // 滚动上下文内高度无界：Row 的 CrossAxisAlignment.stretch 会触发布局崩溃（v0.4.1 修复），
     // 改用 IntrinsicHeight 保持三卡等高。

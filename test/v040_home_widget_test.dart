@@ -41,7 +41,7 @@ Widget _wrap({required List<ScheduleItem> items}) => ProviderScope(
         cacheStatsProvider.overrideWith((ref) async => const {
               'events': 42,
               'tasks': 8,
-              'contacts': 24,
+              'contacts': 748, // 大数值：验证窄屏 FittedBox 不折行不溢出
               'conflicts': 2,
             }),
         itemsProvider.overrideWith((ref) async => items),
@@ -92,6 +92,9 @@ void main() {
     expect(find.text('今日评审'), findsOneWidget);
     expect(find.text('写周报'), findsOneWidget);
     expect(find.text('更多'), findsNWidgets(2));
+    // 窄屏概览卡：纵向紧凑布局，无「点按…」截断副注
+    expect(find.text('点按进入日程页'), findsNothing);
+    expect(find.text('748 位'), findsOneWidget);
   });
 
   testWidgets('首页：空数据与移动端窄屏不崩', (tester) async {

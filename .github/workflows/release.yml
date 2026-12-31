@@ -15,7 +15,7 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.50.4'
-  APP_VERSION: '0.4.1'
+  APP_VERSION: '0.4.2'
   APP_BUILD: '1'
 
 jobs:
@@ -181,24 +181,23 @@ jobs:
           draft: false
           prerelease: false
           body: |
-            ## SQTaks v${{ env.APP_VERSION }} — 首页移动端空白修复
+            ## SQTaks v${{ env.APP_VERSION }} — 移动端首页模块文字布局修复
 
-            修复 v0.4.0 升级后 Android 首页无法加载（空白）的布局崩溃，并补齐全部一级页面的移动端冒烟回归。
+            修复 v0.4.1 移动端首页数据概览与同步卡的文字折行错乱。
 
             ### 下载
             - **Windows 桌面版（x64）**：`SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip`，解压后运行 `SQTaks.exe`
             - **Android 版**：`SQTaks-v${{ env.APP_VERSION }}-android.apk`，侧载安装
             - 校验文件：`SHA256SUMS.txt`（应用内更新同时核对 GitHub API 资产摘要）
 
-            ### v0.4.1 修复与变更
-            - **首页崩溃修复（v0.4.0 回归）**：数据概览三卡使用了 `Row(crossAxisAlignment: CrossAxisAlignment.stretch)`，在首页滚动上下文（高度无界）中触发布局异常，导致移动端首页空白；改为 `IntrinsicHeight` 保持等高，宽窄屏均正常
-            - **窄屏溢出修复**：任务截止信息行（逾期 N 天 · 日期）在 390px 宽度下溢出 2.5px，改为 Flexible + 单行截断；最近日程元信息与日期标注同样收敛
-            - **概览文案修正**：三卡大字正确显示「N 项 / N 条 / N 位」计数，小字显示分类名（v0.4.0 中参数顺序颠倒）
-            - **回归补强**：新增首页（含数据渲染 / 空态 / 390×844 窄屏）与日程、任务、联系人、更多四个一级页面的移动端冒烟测试，杜绝同类布局崩溃再次漏网
+            ### v0.4.2 修复与变更
+            - **数据概览三卡（窄屏）**：改为纵向紧凑布局（图标行 + 数值 + 分类名 + 右箭头）；数值行用 `FittedBox` 缩放，「N 项 / N 条 / N 位」任何数值都不再折行错排；移除窄屏下被截断的「点按…」副注；宽屏保持原横向布局并同样加 FittedBox 防折行
+            - **同步状态卡**：标题与「最近同步 … · 全部成功」改为单行截断，不再折成多行撑高卡片；「立即同步」按钮增加内边距约束避免挤压
+            - **回归补强**：首页测试增加 748 位联系人大数值场景与「窄屏无副注截断」断言
             - **兼容性**：无数据与 schema 变更，升级无缝
 
             ### 测试
-            - `flutter analyze` 无问题，`flutter test` 186 项全部通过（新增 v040 首页 2 项 + v041 页面冒烟 4 项）
+            - `flutter analyze` 无问题，`flutter test` 186 项全部通过
           files: |
             dist/SQTaks-v${{ env.APP_VERSION }}-windows-x64.zip
             dist/SQTaks-v${{ env.APP_VERSION }}-android.apk
